@@ -44,19 +44,24 @@ fn a_listing_page_has_entries_and_a_continuation() {
         .block_on(client.list_datasets(&UNCANCELLABLE, "p", 1, "", true))
         .ok()
         .unwrap();
-    assert_eq!(page.items, ["first".to_owned(), String::new()]);
+    let names: Vec<_> = page
+        .datasets
+        .iter()
+        .map(|dataset| dataset.reference.dataset_id.as_str())
+        .collect();
+    assert_eq!(names, ["first", ""]);
     assert_eq!(page.next_page_token, "page-2");
 
     let page = runtime
         .block_on(client.list_tables(&UNCANCELLABLE, DATASET, ""))
         .ok()
         .unwrap();
-    let reference = page.items[0].reference.as_ref().unwrap();
+    let reference = page.tables[0].reference.as_ref().unwrap();
     assert_eq!(
         (reference.dataset_id.as_str(), reference.table_id.as_str()),
         ("d", "events")
     );
-    assert_eq!(page.items[0].table_type, "VIEW");
+    assert_eq!(page.tables[0].table_type, "VIEW");
     assert!(page.next_page_token.is_empty());
     captured.served(2);
 }

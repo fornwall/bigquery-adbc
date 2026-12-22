@@ -1,23 +1,17 @@
 //! The BigQuery REST message shapes the driver builds and reads itself.
 //!
-//! Hand-written `serde` types keep only the needed fields, avoiding the duplicate-key sets and
-//! unknown-field maps of the types Google generates (allocations and binary size; see
-//! `docs/BINARY-SIZE.md`). Wire conventions match the generated types:
+//! They have only the fields the driver needs, and are decoded by [`messages`].
 //!
-//! * A defaulted field is omitted, never sent as `null`. `Option` marks fields whose empty value
-//!   is meaningful and must be sent, such as `description: Some("")`.
-//! * `int64` fields are written as decimal strings and read from a string or a number
-//!   ([`JsonInt`]).
-//! * JSON `null` reads as the field's default, the same as an omitted field.
-//! * Unknown fields never fail a decode. The two schema types keep them in a `#[serde(flatten)]`
-//!   map, because the whole-schema `tables.patch` (`src/dbt/table_mutation.rs`) is a
-//!   read-modify-write that would otherwise delete them; other types ignore them. Schema
-//!   properties the driver reads but does not interpret stay raw JSON so they round-trip exactly.
+//! * A field with its default value is not sent. `Option` marks fields whose empty value has a
+//!   meaning and must be sent, such as `description: Some("")`.
+//! * The two schema types keep unknown fields, because a `tables.patch` of a schema
+//!   (`src/dbt/table_mutation.rs`) deletes what it leaves out. Schema properties that the driver
+//!   reads but does not interpret stay JSON, so that they return unchanged.
 
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use serde_json::Value as JsonValue;
 
-use crate::rest::json::{JsonInt, optional_json_int};
+use crate::rest::json::{Decoded, FromJson, Json, JsonInt, messages};
 
 /// Job settings accepted by `jobs.query` and by the query, load and copy configurations in
 /// `jobs.insert`. Borrowed so building a request does not copy labels or the reservation name.
@@ -62,150 +56,125 @@ fn serialize_int64<S: serde::Serializer>(value: &i64, serializer: S) -> Result<S
     JsonInt(*value).serialize(serializer)
 }
 
-fn deserialize_int64<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<i64, D::Error> {
-    Ok(optional_json_int(deserializer)?.unwrap_or_default())
+messages! {
+    /// The columns of a table, as `tables.get` reports them and `tables.insert` and `tables.patch`
+    /// declare them.
+    #[derive(Clone, Debug, Default, PartialEq, Serialize)]
+    #[serde(rename_all = "camelCase")]
+    pub(crate) struct TableSchema {
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        "fields" => fields: Vec<TableFieldSchema>,
+        ..other
+    }
+
+    /// One column of a table schema, at any nesting depth.
+    #[derive(Clone, Debug, Default, PartialEq, Serialize)]
+    #[serde(rename_all = "camelCase")]
+    pub(crate) struct TableFieldSchema {
+        #[serde(skip_serializing_if = "String::is_empty")]
+        "name" => name: String,
+        /// The BigQuery type name, in either its REST or its GoogleSQL spelling.
+        #[serde(skip_serializing_if = "String::is_empty")]
+        "type" => r#type: String,
+        /// `NULLABLE`, `REQUIRED` or `REPEATED`; an absent mode means `NULLABLE`.
+        #[serde(skip_serializing_if = "String::is_empty")]
+        "mode" => mode: String,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        "fields" => fields: Vec<Self>,
+        /// The column description. Omitting it from a complete schema patch clears an existing one.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        "description" => description: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        "policyTags" => policy_tags: Option<PolicyTagList>,
+        /// The `STRING` or `BYTES` length constraint; zero when unconstrained.
+        #[serde(serialize_with = "serialize_int64", skip_serializing_if = "is_zero")]
+        "maxLength" => max_length: i64,
+        /// The `NUMERIC` or `BIGNUMERIC` precision; zero when unconstrained.
+        #[serde(serialize_with = "serialize_int64", skip_serializing_if = "is_zero")]
+        "precision" => precision: i64,
+        /// The `NUMERIC` or `BIGNUMERIC` scale; zero when unconstrained.
+        #[serde(serialize_with = "serialize_int64", skip_serializing_if = "is_zero")]
+        "scale" => scale: i64,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        "defaultValueExpression" => default_value_expression: Option<String>,
+        /// The element type of a `RANGE` column, required when the type is `RANGE`.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        "rangeElementType" => range_element_type: Option<FieldElementType>,
+        /// The collation specification, as raw JSON: read for the `BIGQUERY:collation` field
+        /// metadata (`src/types/schema.rs`), never interpreted.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        "collation" => collation: Option<JsonValue>,
+        /// The sub-second digits a temporal column declares, as raw JSON because BigQuery spells an
+        /// int64 as a string and a schema patch has to echo it back exactly
+        /// (`declared_subsecond_digits`, `src/types/schema.rs`).
+        #[serde(skip_serializing_if = "Option::is_none")]
+        "timestampPrecision" => timestamp_precision: Option<JsonValue>,
+        /// The generating expression, read only for `xdbc_is_generatedcolumn`
+        /// (`build_columns`, `src/connection/objects.rs`); its shape is never inspected.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        "generatedColumn" => generated_column: Option<JsonValue>,
+        ..other
+    }
+
+    /// The element type of a `RANGE` column: `DATE`, `DATETIME` or `TIMESTAMP`.
+    #[derive(Clone, Debug, Default, PartialEq, Serialize)]
+    #[serde(rename_all = "camelCase")]
+    pub(crate) struct FieldElementType {
+        #[serde(skip_serializing_if = "String::is_empty")]
+        "type" => r#type: String,
+    }
+
+    /// The Data Catalog policy tags attached to one column.
+    #[derive(Clone, Debug, Default, PartialEq, Serialize)]
+    #[serde(rename_all = "camelCase")]
+    pub(crate) struct PolicyTagList {
+        /// The fully qualified policy tag names.
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        "names" => names: Vec<String>,
+    }
 }
 
-fn null_as_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
-where
-    D: serde::Deserializer<'de>,
-    T: Deserialize<'de> + Default,
-{
-    Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
-}
+messages! {
+    /// One `jobs.query` query parameter: a name (empty when positional), a type, and a value.
+    #[derive(Clone, Debug, Default, PartialEq, Serialize)]
+    #[serde(rename_all = "camelCase")]
+    pub(crate) struct QueryParameter {
+        #[serde(skip_serializing_if = "String::is_empty")]
+        "name" => name: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        "parameterType" => parameter_type: Option<QueryParameterType>,
+        /// The parameter value. An `Option` because an empty value is SQL `NULL` and must be sent.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        "parameterValue" => parameter_value: Option<QueryParameterValue>,
+    }
 
-/// The columns of a table, as `tables.get` reports them and `tables.insert` and `tables.patch`
-/// declare them.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
-pub(crate) struct TableSchema {
-    #[serde(deserialize_with = "null_as_default", skip_serializing_if = "Vec::is_empty")]
-    pub(crate) fields: Vec<TableFieldSchema>,
-    #[serde(flatten)]
-    pub(crate) other: serde_json::Map<String, JsonValue>,
-}
+    /// The type of one query parameter, recursive through `ARRAY`, `STRUCT` and `RANGE`.
+    #[derive(Clone, Debug, Default, PartialEq, Serialize)]
+    #[serde(rename_all = "camelCase")]
+    pub(crate) struct QueryParameterType {
+        /// The GoogleSQL type name.
+        #[serde(skip_serializing_if = "String::is_empty")]
+        "type" => r#type: String,
+        /// The seconds precision BigQuery inferred for a `TIMESTAMP` parameter.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        "timestampPrecision" => timestamp_precision: Option<i64>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        "arrayType" => array_type: Option<Box<Self>>,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        "structTypes" => struct_types: Vec<QueryParameterStructType>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        "rangeElementType" => range_element_type: Option<Box<Self>>,
+    }
 
-/// One column of a table schema, at any nesting depth.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
-pub(crate) struct TableFieldSchema {
-    #[serde(deserialize_with = "null_as_default", skip_serializing_if = "String::is_empty")]
-    pub(crate) name: String,
-    /// The BigQuery type name, in either its REST or its GoogleSQL spelling.
-    #[serde(deserialize_with = "null_as_default", skip_serializing_if = "String::is_empty")]
-    pub(crate) r#type: String,
-    /// `NULLABLE`, `REQUIRED` or `REPEATED`; an absent mode means `NULLABLE`.
-    #[serde(deserialize_with = "null_as_default", skip_serializing_if = "String::is_empty")]
-    pub(crate) mode: String,
-    #[serde(deserialize_with = "null_as_default", skip_serializing_if = "Vec::is_empty")]
-    pub(crate) fields: Vec<Self>,
-    /// The column description. Omitting it from a complete schema patch clears an existing one.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) description: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) policy_tags: Option<PolicyTagList>,
-    /// The `STRING` or `BYTES` length constraint; zero when unconstrained.
-    #[serde(
-        deserialize_with = "deserialize_int64",
-        serialize_with = "serialize_int64",
-        skip_serializing_if = "is_zero"
-    )]
-    pub(crate) max_length: i64,
-    /// The `NUMERIC` or `BIGNUMERIC` precision; zero when unconstrained.
-    #[serde(
-        deserialize_with = "deserialize_int64",
-        serialize_with = "serialize_int64",
-        skip_serializing_if = "is_zero"
-    )]
-    pub(crate) precision: i64,
-    /// The `NUMERIC` or `BIGNUMERIC` scale; zero when unconstrained.
-    #[serde(
-        deserialize_with = "deserialize_int64",
-        serialize_with = "serialize_int64",
-        skip_serializing_if = "is_zero"
-    )]
-    pub(crate) scale: i64,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) default_value_expression: Option<String>,
-    /// The element type of a `RANGE` column, required when the type is `RANGE`.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) range_element_type: Option<FieldElementType>,
-    /// The collation specification, as raw JSON: read for the `BIGQUERY:collation` field
-    /// metadata (`src/types/schema.rs`), never interpreted.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) collation: Option<JsonValue>,
-    /// The sub-second digits a temporal column declares, as raw JSON because BigQuery spells an
-    /// int64 as a string and a schema patch has to echo it back exactly
-    /// (`declared_subsecond_digits`, `src/types/schema.rs`).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) timestamp_precision: Option<JsonValue>,
-    /// The generating expression, read only for `xdbc_is_generatedcolumn`
-    /// (`build_columns`, `src/connection/objects.rs`); its shape is never inspected.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) generated_column: Option<JsonValue>,
-    #[serde(flatten)]
-    pub(crate) other: serde_json::Map<String, JsonValue>,
-}
-
-/// The element type of a `RANGE` column: `DATE`, `DATETIME` or `TIMESTAMP`.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
-pub(crate) struct FieldElementType {
-    #[serde(deserialize_with = "null_as_default", skip_serializing_if = "String::is_empty")]
-    pub(crate) r#type: String,
-}
-
-/// The Data Catalog policy tags attached to one column.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
-pub(crate) struct PolicyTagList {
-    /// The fully qualified policy tag names.
-    #[serde(deserialize_with = "null_as_default", skip_serializing_if = "Vec::is_empty")]
-    pub(crate) names: Vec<String>,
-}
-
-/// One `jobs.query` query parameter: a name (empty when positional), a type, and a value.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
-pub(crate) struct QueryParameter {
-    #[serde(deserialize_with = "null_as_default", skip_serializing_if = "String::is_empty")]
-    pub(crate) name: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) parameter_type: Option<QueryParameterType>,
-    /// The parameter value. An `Option` because an empty value is SQL `NULL` and must be sent.
-    ///
-    /// Never decoded: the driver reads back only a dry run's `undeclaredQueryParameters`, which
-    /// have no value, and skipping the field keeps the recursive value decoder out of the binary.
-    #[serde(skip_serializing_if = "Option::is_none", skip_deserializing)]
-    pub(crate) parameter_value: Option<QueryParameterValue>,
-}
-
-/// The type of one query parameter, recursive through `ARRAY`, `STRUCT` and `RANGE`.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
-pub(crate) struct QueryParameterType {
-    /// The GoogleSQL type name.
-    #[serde(deserialize_with = "null_as_default", skip_serializing_if = "String::is_empty")]
-    pub(crate) r#type: String,
-    /// The seconds precision BigQuery inferred for a `TIMESTAMP` parameter.
-    #[serde(deserialize_with = "optional_json_int", skip_serializing_if = "Option::is_none")]
-    pub(crate) timestamp_precision: Option<i64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) array_type: Option<Box<Self>>,
-    #[serde(deserialize_with = "null_as_default", skip_serializing_if = "Vec::is_empty")]
-    pub(crate) struct_types: Vec<QueryParameterStructType>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) range_element_type: Option<Box<Self>>,
-}
-
-/// One member of a `STRUCT` parameter type.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
-pub(crate) struct QueryParameterStructType {
-    #[serde(deserialize_with = "null_as_default", skip_serializing_if = "String::is_empty")]
-    pub(crate) name: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) r#type: Option<Box<QueryParameterType>>,
+    /// One member of a `STRUCT` parameter type.
+    #[derive(Clone, Debug, Default, PartialEq, Serialize)]
+    #[serde(rename_all = "camelCase")]
+    pub(crate) struct QueryParameterStructType {
+        #[serde(skip_serializing_if = "String::is_empty")]
+        "name" => name: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        "type" => r#type: Option<Box<QueryParameterType>>,
+    }
 }
 
 /// The value of one query parameter. Every field absent is SQL `NULL`.
@@ -224,6 +193,13 @@ pub(crate) struct QueryParameterValue {
     pub(crate) range_value: Option<Box<RangeValue>>,
 }
 
+/// The only parameters BigQuery returns are the undeclared ones of a dry run, which have no value.
+impl FromJson for QueryParameterValue {
+    fn from_json(_: &mut dyn Json<'_>) -> Decoded<Self> {
+        Ok(Self::default())
+    }
+}
+
 /// The two bounds of a `RANGE` parameter value; an absent bound is unbounded.
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -234,51 +210,46 @@ pub(crate) struct RangeValue {
     pub(crate) end: Option<Box<QueryParameterValue>>,
 }
 
-/// The `project.dataset.table` triple that names one table in a request or response body.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
-pub(crate) struct TableReference {
-    #[serde(deserialize_with = "null_as_default", skip_serializing_if = "String::is_empty")]
-    pub(crate) project_id: String,
-    #[serde(deserialize_with = "null_as_default", skip_serializing_if = "String::is_empty")]
-    pub(crate) dataset_id: String,
-    #[serde(deserialize_with = "null_as_default", skip_serializing_if = "String::is_empty")]
-    pub(crate) table_id: String,
-}
+messages! {
+    /// The `project.dataset.table` triple that names one table in a request or response body.
+    #[derive(Clone, Debug, Default, PartialEq, Serialize)]
+    #[serde(rename_all = "camelCase")]
+    pub(crate) struct TableReference {
+        #[serde(skip_serializing_if = "String::is_empty")]
+        "projectId" => project_id: String,
+        #[serde(skip_serializing_if = "String::is_empty")]
+        "datasetId" => dataset_id: String,
+        #[serde(skip_serializing_if = "String::is_empty")]
+        "tableId" => table_id: String,
+    }
 
-/// One structured error entry, as every BigQuery job status and REST rejection carries it.
-///
-/// Decode-only: the driver reports these, never sends them.
-#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
-pub(crate) struct ErrorProto {
-    /// BigQuery's own machine-readable cause, such as `notFound` or `rateLimitExceeded`.
-    #[serde(deserialize_with = "null_as_default")]
-    pub(crate) reason: String,
-    /// Where the failure occurred, such as a query position or a field name.
-    #[serde(deserialize_with = "null_as_default")]
-    pub(crate) location: String,
-    /// The human-readable explanation.
-    #[serde(deserialize_with = "null_as_default")]
-    pub(crate) message: String,
-    // `debugInfo` is Google-internal troubleshooting text, never rendered, so it is not read.
-}
+    /// One structured error entry, as every BigQuery job status and REST rejection carries it.
+    ///
+    /// Decode-only: the driver reports these, never sends them.
+    #[derive(Debug, Default, PartialEq)]
+    pub(crate) struct ErrorProto {
+        /// BigQuery's own machine-readable cause, such as `notFound` or `rateLimitExceeded`.
+        "reason" => reason: String,
+        /// Where the failure occurred, such as a query position or a field name.
+        "location" => location: String,
+        /// The human-readable explanation.
+        "message" => message: String,
+        // `debugInfo` is Google-internal troubleshooting text, never rendered, so it is not read.
+    }
 
-/// The status of a BigQuery job, as every `jobs.*` response carries it.
-///
-/// Shared by the query path and the dbt load and copy jobs so only one deserializer is linked.
-/// Decode-only.
-#[derive(Debug, Default, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
-pub(crate) struct JobStatus {
-    /// The authoritative failure, when the job has one.
-    pub(crate) error_result: Option<ErrorProto>,
-    /// Every error and warning the job accumulated, the authoritative one among them.
-    #[serde(deserialize_with = "null_as_default")]
-    pub(crate) errors: Vec<ErrorProto>,
-    /// `PENDING`, `RUNNING` or `DONE`.
-    #[serde(deserialize_with = "null_as_default")]
-    pub(crate) state: String,
+    /// The status of a BigQuery job, as every `jobs.*` response carries it.
+    ///
+    /// Shared by the query path and the dbt load and copy jobs so only one deserializer is linked.
+    /// Decode-only.
+    #[derive(Debug, Default)]
+    pub(crate) struct JobStatus {
+        /// The authoritative failure, when the job has one.
+        "errorResult" => error_result: Option<ErrorProto>,
+        /// Every error and warning the job accumulated, the authoritative one among them.
+        "errors" => errors: Vec<ErrorProto>,
+        /// `PENDING`, `RUNNING` or `DONE`.
+        "state" => state: String,
+    }
 }
 
 impl JobStatus {
@@ -303,176 +274,136 @@ impl JobStatus {
     }
 }
 
-/// The clustering columns of a table, in order.
-#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
-pub(crate) struct Clustering {
-    #[serde(deserialize_with = "null_as_default")]
-    pub(crate) fields: Vec<String>,
-}
+messages! {
+    /// The clustering columns of a table, in order.
+    #[derive(Debug, Default)]
+    pub(crate) struct Clustering {
+        "fields" => fields: Vec<String>,
+    }
 
-/// A table's ingestion-time or column-based time partitioning.
-#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
-pub(crate) struct TimePartitioning {
-    /// The partition granularity: `HOUR`, `DAY`, `MONTH` or `YEAR`.
-    #[serde(deserialize_with = "null_as_default")]
-    pub(crate) r#type: String,
-    /// The partitioning column, absent for ingestion-time partitioning.
-    pub(crate) field: Option<String>,
-    /// How long a partition is kept, in milliseconds, absent when partitions never expire.
-    #[serde(deserialize_with = "optional_json_int")]
-    pub(crate) expiration_ms: Option<u64>,
-}
+    /// A table's ingestion-time or column-based time partitioning.
+    #[derive(Debug, Default)]
+    pub(crate) struct TimePartitioning {
+        /// The partition granularity: `HOUR`, `DAY`, `MONTH` or `YEAR`.
+        "type" => r#type: String,
+        /// The partitioning column, absent for ingestion-time partitioning.
+        "field" => field: Option<String>,
+        /// How long a partition is kept, in milliseconds, absent when partitions never expire.
+        "expirationMs" => expiration_ms: Option<u64>,
+    }
 
-/// A table's integer-range partitioning.
-#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
-pub(crate) struct RangePartitioning {
-    #[serde(deserialize_with = "null_as_default")]
-    pub(crate) field: String,
-    pub(crate) range: Option<PartitionRange>,
-}
+    /// A table's integer-range partitioning.
+    #[derive(Debug, Default)]
+    pub(crate) struct RangePartitioning {
+        "field" => field: String,
+        "range" => range: Option<PartitionRange>,
+    }
 
-/// The bounds and width of an integer-range partitioning.
-///
-/// BigQuery sends all three as `int64` strings, which the driver reports verbatim.
-#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
-pub(crate) struct PartitionRange {
-    /// The inclusive lower bound.
-    #[serde(deserialize_with = "null_as_default")]
-    pub(crate) start: String,
-    /// The exclusive upper bound.
-    #[serde(deserialize_with = "null_as_default")]
-    pub(crate) end: String,
-    #[serde(deserialize_with = "null_as_default")]
-    pub(crate) interval: String,
-}
+    /// The bounds and width of an integer-range partitioning.
+    ///
+    /// BigQuery sends all three as `int64` strings, which the driver reports verbatim.
+    #[derive(Debug, Default)]
+    pub(crate) struct PartitionRange {
+        /// The inclusive lower bound.
+        "start" => start: String,
+        /// The exclusive upper bound.
+        "end" => end: String,
+        "interval" => interval: String,
+    }
 
-/// A table's customer-managed encryption key.
-#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
-pub(crate) struct EncryptionConfiguration {
-    pub(crate) kms_key_name: Option<String>,
-}
+    /// A table's customer-managed encryption key.
+    #[derive(Debug, Default)]
+    pub(crate) struct EncryptionConfiguration {
+        "kmsKeyName" => kms_key_name: Option<String>,
+    }
 
-/// The refresh settings of a materialized view.
-#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
-pub(crate) struct MaterializedViewDefinition {
-    #[serde(deserialize_with = "null_as_default")]
-    pub(crate) query: String,
-    pub(crate) enable_refresh: Option<bool>,
-    /// The automatic refresh interval, in milliseconds.
-    #[serde(deserialize_with = "optional_json_int")]
-    pub(crate) refresh_interval_ms: Option<u64>,
-    /// Whether the definition may be one BigQuery cannot refresh incrementally.
-    pub(crate) allow_non_incremental_definition: Option<bool>,
-}
+    /// The refresh settings of a materialized view.
+    #[derive(Debug, Default)]
+    pub(crate) struct MaterializedViewDefinition {
+        "query" => query: String,
+        "enableRefresh" => enable_refresh: Option<bool>,
+        /// The automatic refresh interval, in milliseconds.
+        "refreshIntervalMs" => refresh_interval_ms: Option<u64>,
+        /// Whether the definition may be one BigQuery cannot refresh incrementally.
+        "allowNonIncrementalDefinition" => allow_non_incremental_definition: Option<bool>,
+    }
 
-/// The definition of a logical view.
-#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
-pub(crate) struct ViewDefinition {
-    #[serde(deserialize_with = "null_as_default")]
-    pub(crate) query: String,
-    /// Whether the query is legacy SQL. Reported, not acted on: it tells a caller why a visible
-    /// view cannot be read through this GoogleSQL-only driver.
-    pub(crate) use_legacy_sql: Option<bool>,
-}
+    /// The definition of a logical view.
+    #[derive(Debug, Default)]
+    pub(crate) struct ViewDefinition {
+        "query" => query: String,
+        /// Whether the query is legacy SQL. Reported, not acted on: it tells a caller why a visible
+        /// view cannot be read through this GoogleSQL-only driver.
+        "useLegacySql" => use_legacy_sql: Option<bool>,
+    }
 
-/// Where an external table's data lives and how BigQuery reads it.
-#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
-pub(crate) struct ExternalDataConfiguration {
-    /// The data format, such as `CSV`, `PARQUET` or `GOOGLE_SHEETS`.
-    #[serde(deserialize_with = "null_as_default")]
-    pub(crate) source_format: String,
-    #[serde(deserialize_with = "null_as_default")]
-    pub(crate) source_uris: Vec<String>,
-    /// Whether BigQuery infers the schema from the data. Spelled `autodetect` on the wire.
-    #[serde(rename = "autodetect")]
-    pub(crate) auto_detect: Option<bool>,
-    /// The compression of the source data, such as `GZIP`.
-    #[serde(deserialize_with = "null_as_default")]
-    pub(crate) compression: String,
-    /// Whether rows with extra values are read rather than rejected.
-    pub(crate) ignore_unknown_values: Option<bool>,
-    /// How many bad records a scan tolerates before it fails.
-    #[serde(deserialize_with = "optional_json_int")]
-    pub(crate) max_bad_records: Option<i64>,
-    pub(crate) hive_partitioning_options: Option<HivePartitioningOptions>,
-    /// The types a source decimal may be read as, in preference order.
-    #[serde(deserialize_with = "null_as_default")]
-    pub(crate) decimal_target_types: Vec<String>,
-    #[serde(deserialize_with = "null_as_default")]
-    pub(crate) connection_id: String,
-    /// The file whose schema describes the whole source, for self-describing formats.
-    #[serde(deserialize_with = "null_as_default")]
-    pub(crate) reference_file_schema_uri: String,
-    /// How long BigQuery may serve cached metadata for the source: `AUTOMATIC` or `MANUAL`.
-    #[serde(deserialize_with = "null_as_default")]
-    pub(crate) metadata_cache_mode: String,
-}
+    /// Where an external table's data lives and how BigQuery reads it.
+    #[derive(Debug, Default)]
+    pub(crate) struct ExternalDataConfiguration {
+        /// The data format, such as `CSV`, `PARQUET` or `GOOGLE_SHEETS`.
+        "sourceFormat" => source_format: String,
+        "sourceUris" => source_uris: Vec<String>,
+        /// Whether BigQuery infers the schema from the data. Spelled `autodetect` on the wire.
+        "autodetect" => auto_detect: Option<bool>,
+        /// The compression of the source data, such as `GZIP`.
+        "compression" => compression: String,
+        /// Whether rows with extra values are read rather than rejected.
+        "ignoreUnknownValues" => ignore_unknown_values: Option<bool>,
+        /// How many bad records a scan tolerates before it fails.
+        "maxBadRecords" => max_bad_records: Option<i64>,
+        "hivePartitioningOptions" => hive_partitioning_options: Option<HivePartitioningOptions>,
+        /// The types a source decimal may be read as, in preference order.
+        "decimalTargetTypes" => decimal_target_types: Vec<String>,
+        "connectionId" => connection_id: String,
+        /// The file whose schema describes the whole source, for self-describing formats.
+        "referenceFileSchemaUri" => reference_file_schema_uri: String,
+        /// How long BigQuery may serve cached metadata for the source: `AUTOMATIC` or `MANUAL`.
+        "metadataCacheMode" => metadata_cache_mode: String,
+    }
 
-/// How an external table's source URIs encode its partition columns.
-#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
-pub(crate) struct HivePartitioningOptions {
-    /// How the partition keys are detected: `AUTO`, `STRINGS` or `CUSTOM`.
-    #[serde(deserialize_with = "null_as_default")]
-    pub(crate) mode: String,
-    #[serde(deserialize_with = "null_as_default")]
-    pub(crate) source_uri_prefix: String,
-    pub(crate) require_partition_filter: Option<bool>,
-}
+    /// How an external table's source URIs encode its partition columns.
+    #[derive(Debug, Default)]
+    pub(crate) struct HivePartitioningOptions {
+        /// How the partition keys are detected: `AUTO`, `STRINGS` or `CUSTOM`.
+        "mode" => mode: String,
+        "sourceUriPrefix" => source_uri_prefix: String,
+        "requirePartitionFilter" => require_partition_filter: Option<bool>,
+    }
 
-/// A table's declared key constraints. BigQuery does not enforce them; it reports them.
-#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
-pub(crate) struct TableConstraints {
-    pub(crate) primary_key: Option<PrimaryKey>,
-    #[serde(deserialize_with = "null_as_default")]
-    pub(crate) foreign_keys: Vec<ForeignKey>,
-}
+    /// A table's declared key constraints. BigQuery does not enforce them; it reports them.
+    #[derive(Debug, Default)]
+    pub(crate) struct TableConstraints {
+        "primaryKey" => primary_key: Option<PrimaryKey>,
+        "foreignKeys" => foreign_keys: Vec<ForeignKey>,
+    }
 
-/// The columns of a declared primary key, in key order.
-#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
-pub(crate) struct PrimaryKey {
-    #[serde(deserialize_with = "null_as_default")]
-    pub(crate) columns: Vec<String>,
-}
+    /// The columns of a declared primary key, in key order.
+    #[derive(Debug, Default)]
+    pub(crate) struct PrimaryKey {
+        "columns" => columns: Vec<String>,
+    }
 
-/// One declared foreign key.
-#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
-pub(crate) struct ForeignKey {
-    /// The constraint name, empty when BigQuery reports none.
-    #[serde(deserialize_with = "null_as_default")]
-    pub(crate) name: String,
-    pub(crate) referenced_table: Option<TableReference>,
-    #[serde(deserialize_with = "null_as_default")]
-    pub(crate) column_references: Vec<ColumnReference>,
-}
+    /// One declared foreign key.
+    #[derive(Debug, Default)]
+    pub(crate) struct ForeignKey {
+        /// The constraint name, empty when BigQuery reports none.
+        "name" => name: String,
+        "referencedTable" => referenced_table: Option<TableReference>,
+        "columnReferences" => column_references: Vec<ColumnReference>,
+    }
 
-/// One referencing/referenced column pair of a foreign key.
-#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
-pub(crate) struct ColumnReference {
-    #[serde(deserialize_with = "null_as_default")]
-    pub(crate) referencing_column: String,
-    #[serde(deserialize_with = "null_as_default")]
-    pub(crate) referenced_column: String,
-}
+    /// One referencing/referenced column pair of a foreign key.
+    #[derive(Debug, Default)]
+    pub(crate) struct ColumnReference {
+        "referencingColumn" => referencing_column: String,
+        "referencedColumn" => referenced_column: String,
+    }
 
-/// The `project.dataset` pair one `datasets.list` entry names.
-#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
-pub(crate) struct DatasetReference {
-    #[serde(deserialize_with = "null_as_default")]
-    pub(crate) dataset_id: String,
+    /// The `project.dataset` pair one `datasets.list` entry names.
+    #[derive(Debug, Default)]
+    pub(crate) struct DatasetReference {
+        "datasetId" => dataset_id: String,
+    }
 }
 
 #[cfg(test)]

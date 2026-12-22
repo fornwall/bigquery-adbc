@@ -289,8 +289,8 @@ fn schema_and_statistics_request_their_own_fields() {
 
 #[test]
 fn view_and_external_table_metadata_keys() {
-    let view =
-        Table::decode(br#"{"type": "VIEW", "view": {"query": "SELECT 1 AS x", "useLegacySql": false}}"#).unwrap();
+    let decode = |json: &str| decode_message::<Table>(json.as_bytes(), "the table").unwrap();
+    let view = decode(r#"{"type": "VIEW", "view": {"query": "SELECT 1 AS x", "useLegacySql": false}}"#);
     assert_eq!(
         table_schema_metadata(view),
         Metadata::from([
@@ -300,8 +300,8 @@ fn view_and_external_table_metadata_keys() {
         ])
     );
 
-    let external = Table::decode(
-        br#"{
+    let external = decode(
+        r#"{
             "type": "EXTERNAL",
             "externalDataConfiguration": {
                 "sourceFormat": "CSV",
@@ -321,8 +321,7 @@ fn view_and_external_table_metadata_keys() {
                 "metadataCacheMode": "AUTOMATIC"
             }
         }"#,
-    )
-    .unwrap();
+    );
     assert_eq!(
         table_schema_metadata(external),
         Metadata::from([
@@ -355,7 +354,7 @@ fn view_and_external_table_metadata_keys() {
         ])
     );
 
-    let sparse = Table::decode(br#"{"type": "EXTERNAL", "externalDataConfiguration": {}}"#).unwrap();
+    let sparse = decode(r#"{"type": "EXTERNAL", "externalDataConfiguration": {}}"#);
     assert_eq!(table_schema_metadata(sparse), Metadata::from([("Type", "EXTERNAL")]));
 }
 

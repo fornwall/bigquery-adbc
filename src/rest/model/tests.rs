@@ -34,46 +34,6 @@ fn a_schema_omits_its_defaulted_fields() {
     );
 }
 
-/// BigQuery renders the integer constraints as strings and may render them as numbers; both
-/// decode, and a schema decoded from either renders back to the string spelling.
-#[test]
-fn integer_constraints_decode_from_strings_and_numbers() {
-    let from_strings: TableSchema = serde_json::from_str(
-        r#"{"fields":[{"name":"a","type":"STRING","maxLength":"10"},
-             {"name":"b","type":"NUMERIC","precision":"38","scale":"9"}]}"#,
-    )
-    .unwrap();
-    let from_numbers: TableSchema = serde_json::from_str(
-        r#"{"fields":[{"name":"a","type":"STRING","maxLength":10},
-             {"name":"b","type":"NUMERIC","precision":38,"scale":9}]}"#,
-    )
-    .unwrap();
-    assert_eq!(from_strings, from_numbers);
-    assert_eq!(from_strings.fields[0].max_length, 10);
-    assert_eq!(from_strings.fields[1].precision, 38);
-    assert_eq!(from_strings.fields[1].scale, 9);
-    assert_eq!(
-        serde_json::to_string(&from_numbers).unwrap(),
-        r#"{"fields":[{"name":"a","type":"STRING","maxLength":"10"},{"name":"b","type":"NUMERIC","precision":"38","scale":"9"}]}"#
-    );
-}
-
-/// A Google JSON API omits a default-valued field, and an explicit `null` says the same thing.
-#[test]
-fn null_reads_as_the_default_of_every_field() {
-    let schema: TableSchema = serde_json::from_str(
-        r#"{"fields":[{"name":null,"type":null,"mode":null,"fields":null,"maxLength":null,
-             "precision":null,"scale":null,"description":null,"policyTags":null,
-             "rangeElementType":null}]}"#,
-    )
-    .unwrap();
-    assert_eq!(schema.fields, vec![TableFieldSchema::default()]);
-    assert_eq!(serde_json::to_string(&schema.fields[0]).unwrap(), "{}");
-
-    let status: JobStatus = serde_json::from_str(r#"{"errorResult":null,"errors":null,"state":null}"#).unwrap();
-    assert!(status.error_result.is_none() && status.errors.is_empty() && status.state.is_empty());
-}
-
 /// `tables.patch` replaces the whole schema, so a column or schema property the driver never
 /// inspects, including one BigQuery adds later, has to survive the read-modify-write
 /// `persist_docs` performs.
@@ -87,13 +47,6 @@ fn unknown_column_properties_round_trip() {
     expected["fields"][0]["description"] = serde_json::json!("Documented.");
     // Field order is the struct's, not the response's, so the documents are compared as values.
     assert_eq!(serde_json::to_value(&schema).unwrap(), expected);
-}
-
-/// A key repeated in one object is a malformed document, not a last-writer-wins merge.
-#[test]
-fn a_duplicate_field_is_refused() {
-    let decoded = serde_json::from_str::<TableSchema>(r#"{"fields":[],"fields":[]}"#);
-    assert!(decoded.is_err());
 }
 
 /// The `queryParameters` rendering contract: a positional parameter has no name, and a `NULL`

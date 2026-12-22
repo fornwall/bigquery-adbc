@@ -316,16 +316,21 @@ impl TableWalk<'_> {
                 .map_err(|source| {
                     source.into_error(&format!("failed to list BigQuery datasets in project {project_id}"))
                 })?;
-            if page.items.iter().any(String::is_empty) {
-                return Err(invalid_data(format!(
-                    "BigQuery returned a dataset without an ID while listing project {project_id}"
-                )));
-            }
-            datasets.extend(page.items.into_iter().filter(|name| {
+            for dataset in page.datasets {
+                let name = dataset.reference.dataset_id;
+                if name.is_empty() {
+                    return Err(invalid_data(format!(
+                        "BigQuery returned a dataset without an ID while listing project {project_id}"
+                    )));
+                }
                 // Without `all=true` BigQuery leaves hidden datasets out; the check keeps the rule
                 // independent of that.
-                !self.hidden.hides_dataset(name) && self.listing.db_schema.is_none_or(|pattern| pattern.matches(name))
-            }));
+                if !self.hidden.hides_dataset(&name)
+                    && self.listing.db_schema.is_none_or(|pattern| pattern.matches(&name))
+                {
+                    datasets.push(name);
+                }
+            }
             if !tokens.advance(page.next_page_token, format_args!("datasets in project {project_id}"))? {
                 return Ok(datasets);
             }
@@ -378,7 +383,7 @@ impl TableWalk<'_> {
                     return Ok(DatasetScan::Unlistable);
                 }
             };
-            for table in page.items {
+            for table in page.tables {
                 let reference = table.reference.unwrap_or_default();
                 let name = reference.table_id;
                 if name.is_empty() {

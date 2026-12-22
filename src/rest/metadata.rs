@@ -5,11 +5,11 @@
 use adbc_core::error::Result;
 use reqwest::StatusCode;
 
-use super::model::{DatasetReference, TableReference, TableSchema};
+use super::model::TableSchema;
 use crate::cancellation::Operation;
 use crate::error::invalid_data;
 use crate::rest::client::RestClient;
-use crate::rest::json::encode_json;
+use crate::rest::json::{decode_message, encode_json};
 use crate::rest::rejection::{reason_message, service_message};
 use crate::rest::request::Request;
 use crate::rest::retry::{RequestFailure, RetryClass};
@@ -17,8 +17,7 @@ use crate::rest::{append_parameter, escape_url_component};
 
 mod document;
 
-use document::Document;
-pub(crate) use document::{Dataset, ListedTable, Page, Table};
+pub(crate) use document::{Dataset, DatasetPage, Table, TablePage};
 
 /// The `project.dataset` pair a dataset request names, serialized as a `DatasetReference`.
 #[derive(Clone, Copy, Debug, serde::Serialize)]
@@ -252,7 +251,7 @@ impl RestClient {
     ) -> MetadataResult<Table> {
         let url = self.table_get_url(table, view);
         let body = self.read(operation, &url).await?;
-        Ok(Table::decode(&body)?)
+        Ok(decode_message(&body, "BigQuery table metadata")?)
     }
 
     /// A table listing reports the canonical project ID even when requested with a project
@@ -268,12 +267,11 @@ impl RestClient {
             "tables(tableReference(projectId))",
         );
         let body = self.read(operation, &url).await?;
-        let page = Page::decode(&body, "BigQuery table listing", "tables", |document| {
-            Ok(document
-                .value::<TableReference>("tableReference")?
-                .map(|reference| reference.project_id))
-        })?;
-        Ok(page.items.into_iter().next().flatten())
+        let page: TablePage = decode_message(&body, "BigQuery table listing")?;
+        let table = page.tables.into_iter().next();
+        Ok(table
+            .and_then(|table| table.reference)
+            .map(|reference| reference.project_id))
     }
 
     /// `tables.insert` of an empty table with `schema`, resent only after a rate-limit
@@ -340,15 +338,10 @@ impl RestClient {
         max_results: u32,
         page_token: &str,
         hidden: bool,
-    ) -> MetadataResult<Page<String>> {
+    ) -> MetadataResult<DatasetPage> {
         let url = self.dataset_list_url(project_id, max_results, page_token, hidden);
         let body = self.read(operation, &url).await?;
-        Page::decode(&body, "BigQuery dataset listing", "datasets", |entry| {
-            Ok(entry
-                .value::<DatasetReference>("datasetReference")?
-                .map_or_default(|reference| reference.dataset_id))
-        })
-        .map_err(RequestFailure::from)
+        Ok(decode_message(&body, "BigQuery dataset listing")?)
     }
 
     /// One page of `tables.list`, continuing `page_token` when the caller has one.
@@ -357,16 +350,10 @@ impl RestClient {
         operation: &Operation,
         dataset: DatasetId<'_>,
         page_token: &str,
-    ) -> MetadataResult<Page<ListedTable>> {
+    ) -> MetadataResult<TablePage> {
         let url = self.table_list_url(dataset, page_token);
         let body = self.read(operation, &url).await?;
-        Page::decode(&body, "BigQuery table listing", "tables", |entry| {
-            Ok(ListedTable {
-                reference: entry.value("tableReference")?,
-                table_type: entry.value_or_default("type")?,
-            })
-        })
-        .map_err(RequestFailure::from)
+        Ok(decode_message(&body, "BigQuery table listing")?)
     }
 
     /// `datasets.get`, which proves that the named dataset exists and is readable.
@@ -376,9 +363,8 @@ impl RestClient {
     pub(crate) async fn get_dataset(&self, operation: &Operation, dataset: DatasetId<'_>) -> MetadataResult<String> {
         let url = response_fields(self.dataset_url(dataset), "datasetReference(datasetId)");
         let body = self.read(operation, &url).await?;
-        let reference =
-            Document::decode(&body, "BigQuery dataset metadata")?.value::<DatasetReference>("datasetReference")?;
-        Ok(reference.map_or_default(|reference| reference.dataset_id))
+        let dataset: Dataset = decode_message(&body, DATASET_METADATA)?;
+        Ok(dataset.reference.dataset_id)
     }
 
     /// `datasets.get` of the dataset's location, such as `US` or `asia-northeast1`.
@@ -389,11 +375,11 @@ impl RestClient {
     ) -> MetadataResult<String> {
         let url = response_fields(self.dataset_url(dataset), "location");
         let body = self.read(operation, &url).await?;
-        let location = Document::decode(&body, "BigQuery dataset metadata")?.value_or_default::<String>("location")?;
-        if location.is_empty() {
+        let dataset: Dataset = decode_message(&body, DATASET_METADATA)?;
+        if dataset.location.is_empty() {
             return Err(invalid_data("BigQuery returned dataset metadata without a location").into());
         }
-        Ok(location)
+        Ok(dataset.location)
     }
 
     /// `datasets.get` for the access-list read half of a guarded read-modify-write.
@@ -404,9 +390,11 @@ impl RestClient {
     ) -> MetadataResult<Dataset> {
         let url = response_fields(self.dataset_url(dataset), "access,etag");
         let body = self.read(operation, &url).await?;
-        Ok(Dataset::decode(&body)?)
+        Ok(decode_message(&body, DATASET_METADATA)?)
     }
 }
+
+const DATASET_METADATA: &str = "BigQuery dataset metadata";
 
 /// `url`, asking for a partial response with only `fields`.
 fn response_fields(mut url: String, fields: &str) -> String {

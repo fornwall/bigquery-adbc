@@ -7,12 +7,12 @@
 use std::fmt::Write as _;
 
 use adbc_core::error::Error;
-use serde::Deserialize;
 use serde_json::value::RawValue;
 
 use crate::error::{
     DETAIL_HTTP_STATUS, DETAIL_REASON, add_detail, bigquery_errors, error, named, record_code, service_status,
 };
+use crate::rest::json::{FromJson, decode_message, messages};
 use crate::rest::model::ErrorProto;
 
 #[cfg(test)]
@@ -76,34 +76,26 @@ pub(crate) fn service_message(body: &[u8]) -> Option<String> {
     Rejection::read(body).message
 }
 
-/// A Google error document.
-///
-/// The entries stay raw and are decoded with `from_slice`, not through a `serde_json::Value`:
-/// `from_value` would link a second `ErrorProto` deserializer beside the slice one `JobStatus`
-/// already links (measured in `BINARY-SIZE.md`).
-#[derive(Default, Deserialize)]
-struct ErrorDocument<'a> {
-    #[serde(default, borrow)]
-    error: Option<ErrorEnvelope<'a>>,
-}
+messages! {
+    /// A Google error document.
+    #[derive(Default)]
+    struct ErrorDocument {
+        "error" => error: ErrorEnvelope,
+    }
 
-#[derive(Deserialize)]
-struct ErrorEnvelope<'a> {
-    #[serde(default, borrow)]
-    errors: Option<&'a RawValue>,
-    #[serde(default)]
-    message: Option<String>,
-    #[serde(default, borrow)]
-    details: Option<&'a RawValue>,
-}
+    #[derive(Default)]
+    struct ErrorEnvelope {
+        "errors" => errors: Option<Box<RawValue>>,
+        "message" => message: Option<String>,
+        "details" => details: Option<Box<RawValue>>,
+    }
 
-/// A `google.rpc.Status` detail. Only `google.rpc.ErrorInfo` reasons classify failures.
-#[derive(Deserialize)]
-struct DetailReason {
-    #[serde(default, rename = "@type")]
-    type_url: String,
-    #[serde(default)]
-    reason: Option<String>,
+    /// A `google.rpc.Status` detail. Only `google.rpc.ErrorInfo` reasons classify failures.
+    #[derive(Default)]
+    struct DetailReason {
+        "@type" => type_url: String,
+        "reason" => reason: Option<String>,
+    }
 }
 
 /// The displayable parts of a Google error document.
@@ -123,14 +115,11 @@ impl Rejection {
     /// Reads one error document. A body that is not one (an HTML gateway page, a truncated
     /// response) yields neither part.
     fn read(body: &[u8]) -> Self {
-        let document = serde_json::from_slice::<ErrorDocument<'_>>(body).unwrap_or_default();
-        let Some(envelope) = document.error else {
-            return Self::default();
-        };
-        // A malformed `errors` drops only the entries.
-        let mut errors = envelope
+        let envelope = decode_message::<ErrorDocument>(body, "").unwrap_or_default().error;
+        // A malformed `errors` or `details` drops only itself.
+        let mut errors: Vec<ErrorProto> = envelope
             .errors
-            .and_then(|entries| serde_json::from_slice::<Vec<ErrorProto>>(entries.get().as_bytes()).ok())
+            .and_then(|json| FromJson::from_json(&mut Some(&*json)).ok())
             .unwrap_or_default();
         // An entry with only a reason would otherwise render the generic "BigQuery gave no
         // message".
@@ -139,15 +128,14 @@ impl Rejection {
                 message.clone_into(&mut entry.message);
             }
         }
-        let error_info_reason = envelope
+        let details: Vec<DetailReason> = envelope
             .details
-            .and_then(|details| serde_json::from_slice::<Vec<DetailReason>>(details.get().as_bytes()).ok())
-            .and_then(|details| {
-                details
-                    .into_iter()
-                    .filter(|detail| detail.type_url.rsplit('/').next() == Some("google.rpc.ErrorInfo"))
-                    .find_map(|detail| detail.reason)
-            });
+            .and_then(|json| FromJson::from_json(&mut Some(&*json)).ok())
+            .unwrap_or_default();
+        let error_info_reason = details
+            .into_iter()
+            .filter(|detail| detail.type_url.rsplit('/').next() == Some("google.rpc.ErrorInfo"))
+            .find_map(|detail| detail.reason);
         Self {
             errors,
             message: envelope.message,

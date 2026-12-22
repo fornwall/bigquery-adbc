@@ -14,6 +14,7 @@ use super::table_metadata::{ScannedCatalog, ScannedSchema, ScannedTable, reporte
 use super::{table_metadata_error, table_schema_metadata};
 use crate::BigQueryDriver;
 use crate::options::{AuthenticationType, BigQueryDatabaseOption};
+use crate::rest::json::decode_message;
 use crate::rest::metadata::{Table, TableId};
 use crate::rest::retry::RequestFailure;
 use crate::test_support::arrow::{child_structs, list, string_at, strings, typed};
@@ -82,7 +83,7 @@ fn described_table() -> serde_json::Value {
 
 /// A listing that found only `project.dataset.records`, described by `metadata`.
 pub(super) fn described_table_of(metadata: &serde_json::Value) -> ScannedCatalog {
-    let metadata = Table::decode(metadata.to_string().as_bytes()).unwrap();
+    let metadata = decode_message(metadata.to_string().as_bytes(), "the table").unwrap();
     ScannedCatalog {
         name: project("project"),
         db_schemas: Some(vec![ScannedSchema {

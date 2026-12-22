@@ -87,7 +87,7 @@ fn table_statistics(table: &ScannedTable) -> Vec<Statistic<'_>> {
     // `numRows` excludes the rows in a streaming buffer, which BigQuery estimates.
     let rows = metadata
         .num_rows
-        .map(|rows| rows.saturating_add(metadata.streaming_buffer_rows.unwrap_or(0)));
+        .map(|rows| rows.saturating_add(metadata.streaming_buffer.estimated_rows));
     let row_count = (
         Statistics::RowCount.into(),
         rows.and_then(|rows| i64::try_from(rows).ok()),

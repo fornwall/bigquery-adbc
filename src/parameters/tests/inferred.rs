@@ -2,14 +2,14 @@
 
 use super::*;
 
-fn inferred_schema(parameters: serde_json::Value) -> adbc_core::error::Result<Schema> {
-    let parameters: Vec<QueryParameter> = serde_json::from_value(parameters).unwrap();
+fn inferred_schema(parameters: &serde_json::Value) -> adbc_core::error::Result<Schema> {
+    let parameters: Vec<QueryParameter> = serde_json::from_str(&parameters.to_string()).unwrap();
     parameter_schema(&parameters)
 }
 
 #[test]
 fn converts_inferred_parameter_schema() {
-    let schema = inferred_schema(json!([
+    let schema = inferred_schema(&json!([
         {"name": "integer", "parameterType": {"type": "INT64"}},
         {"name": "unknown"},
         {"parameterType": {"type": "ARRAY", "arrayType": {
@@ -80,7 +80,7 @@ fn an_uninferable_parameter_says_how_to_fix_it() {
             "name": "moment", "parameterType": {"type": "TIMESTAMP", "timestampPrecision": precision}
         }])
     };
-    let failure = inferred_schema(timestamp(9)).unwrap_err();
+    let failure = inferred_schema(&timestamp(9)).unwrap_err();
     assert_eq!(failure.status, Status::NotImplemented);
     assert_eq!(
         failure.message,
@@ -89,11 +89,11 @@ fn an_uninferable_parameter_says_how_to_fix_it() {
     );
     // Microsecond precision is exactly what an Arrow timestamp carries, so it is accepted.
     assert_eq!(
-        inferred_schema(timestamp(6)).unwrap().field(0).data_type(),
+        inferred_schema(&timestamp(6)).unwrap().field(0).data_type(),
         &DataType::Timestamp(TimeUnit::Microsecond, Some("UTC".into()))
     );
 
-    let failure = inferred_schema(json!([{
+    let failure = inferred_schema(&json!([{
         "name": "span", "parameterType": {
             "type": "RANGE", "rangeElementType": {"type": "INT64"}
         }

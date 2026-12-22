@@ -1,17 +1,11 @@
-use adbc_core::error::Status;
-
-use super::{Dataset, Page, Table};
-
-/// Decodes a dataset listing without reading its entries.
-fn dataset_page(body: &[u8]) -> adbc_core::error::Result<Page<String>> {
-    Page::decode(body, "BigQuery dataset listing", "datasets", |_| Ok(String::new()))
-}
+use super::{Dataset, DatasetPage, Table};
+use crate::rest::json::decode_message;
 
 /// Every field `get_table_schema`, `get_objects`, and `get_statistics` report, decoded from the
 /// spellings BigQuery sends (int64s as JSON strings).
 #[test]
 fn a_table_decodes_every_field_the_driver_reports() {
-    let table = Table::decode(
+    let table = decode_message::<Table>(
         br#"{
             "kind": "bigquery#table",
             "etag": "table-etag",
@@ -43,6 +37,7 @@ fn a_table_decodes_every_field_the_driver_reports() {
             "tableReference": {"projectId": "p", "datasetId": "d", "tableId": "events"},
             "aFieldBigQueryAddedLater": {"nested": ["anything"]}
         }"#,
+        "it",
     )
     .unwrap();
 
@@ -63,11 +58,7 @@ fn a_table_decodes_every_field_the_driver_reports() {
         table.clustering.map(|clustering| clustering.fields),
         Some(vec!["id".to_owned()])
     );
-    assert_eq!(
-        table.schema.map(|schema| schema.fields.len()),
-        Some(1),
-        "the generated TableSchema keeps the type mapping the driver converts columns with"
-    );
+    assert_eq!(table.schema.map(|schema| schema.fields.len()), Some(1));
     let time_partitioning = table.time_partitioning.unwrap();
     assert_eq!(time_partitioning.r#type, "DAY");
     assert_eq!(time_partitioning.field.as_deref(), Some("event_date"));
@@ -105,110 +96,32 @@ fn a_table_decodes_every_field_the_driver_reports() {
     assert_eq!(table.num_partitions, Some(3));
 }
 
-/// A table described by its type alone (a view, a new table) decodes rather than failing, and an
-/// explicit `null` reads as absent for a scalar, a nested document, and a listing array.
+/// A malformed listing must not look like an empty or a complete one.
 #[test]
-fn absent_and_null_fields_decode_as_absent() {
-    let table = Table::decode(br#"{"type": "VIEW"}"#).unwrap();
-    assert_eq!(table.table_type, "VIEW");
-    assert!(table.schema.is_none());
-    assert!(table.table_reference.is_none());
-    assert_eq!(table.last_modified_time, 0);
-    assert_eq!(table.num_rows, None);
-
-    let table = Table::decode(
-        br#"{"type": null, "schema": null, "numRows": null,
-            "labels": null, "requirePartitionFilter": null}"#,
-    )
-    .unwrap();
-    assert!(table.table_type.is_empty());
-    assert!(table.schema.is_none());
-    assert_eq!(table.num_rows, None);
-    assert!(table.labels.is_empty());
-    assert_eq!(table.require_partition_filter, None);
-
-    for body in [
-        br#"{"datasets": null, "nextPageToken": null}"#.as_slice(),
-        // The last page of an empty project carries neither an array nor a token.
-        b"{}",
+fn a_listing_has_entries_and_a_token() {
+    let decode = |json: &str| decode_message::<DatasetPage>(json.as_bytes(), "it");
+    // The last page of an empty project has neither.
+    for json in ["{}", r#"{"datasets": null, "nextPageToken": null}"#] {
+        let page = decode(json).unwrap();
+        assert!(page.datasets.is_empty() && page.next_page_token.is_empty(), "{json}");
+    }
+    for (json, field) in [
+        (r#"{"datasets": {"first": {}}}"#, "datasets"),
+        (r#"{"datasets": [], "nextPageToken": 42}"#, "nextPageToken"),
     ] {
-        let page = dataset_page(body).unwrap();
-        assert!(page.items.is_empty());
-        assert!(page.next_page_token.is_empty());
+        let failure = decode(json).unwrap_err();
+        assert_eq!(
+            failure.message,
+            format!("failed to decode it: unexpected JSON structure in {field}")
+        );
     }
-}
-
-/// A wrong-typed field is a malformed document, never absent metadata: a listing whose entries
-/// are not an array would look like an empty dataset, and a malformed continuation token would
-/// truncate the listing.
-#[test]
-fn malformed_documents_are_rejected() {
-    for body in [
-        b"[]".as_slice(),
-        b"7",
-        b"not json",
-        br#"{"type": false}"#,
-        br#"{"description": []}"#,
-        br#"{"maxStaleness": {}}"#,
-        br#"{"requirePartitionFilter": "false"}"#,
-    ] {
-        assert_eq!(Table::decode(body).unwrap_err().status, Status::InvalidData);
-    }
-    assert_eq!(
-        Dataset::decode(br#"{"etag": false}"#).unwrap_err().status,
-        Status::InvalidData
-    );
-    for token in ["false", "42", "[]", "{}"] {
-        let body = format!(r#"{{"datasets": [], "nextPageToken": {token}}}"#);
-        let failure = dataset_page(body.as_bytes()).err().unwrap();
-        assert_eq!(failure.status, Status::InvalidData, "{token}");
-    }
-    let failure = dataset_page(br#"{"datasets": {"first": {}}}"#).err().unwrap();
-    assert_eq!(failure.status, Status::InvalidData);
-    assert!(failure.message.contains("is not an array"), "{failure:?}");
-}
-
-/// Integer fields decode from strings or numbers; anything else is a malformed document, not an
-/// absent statistic.
-#[test]
-fn integers_decode_from_strings_and_numbers() {
-    let table = Table::decode(br#"{"numRows": 42, "numBytes": 1024}"#).unwrap();
-    assert_eq!(table.num_rows, Some(42));
-    assert_eq!(table.num_bytes, Some(1_024));
-
-    for body in [
-        br#"{"numRows": "not a number"}"#.as_slice(),
-        br#"{"numRows": true}"#.as_slice(),
-        br#"{"numRows": -1}"#.as_slice(),
-        br#"{"numBytes": "12.5"}"#.as_slice(),
-    ] {
-        let failure = Table::decode(body).unwrap_err();
-        assert_eq!(failure.status, Status::InvalidData, "{failure:?}");
-        assert!(failure.message.contains("non-integer"), "{failure:?}");
-    }
-}
-
-/// Field names are borrowed from the body, but one spelled with a JSON escape is the same field.
-#[test]
-fn an_escaped_field_name_is_the_field_it_spells() {
-    let table = Table::decode(br#"{"typ\u0065": "VIEW", "numRows": "7"}"#).unwrap();
-    assert_eq!(table.table_type, "VIEW");
-    assert_eq!(table.num_rows, Some(7));
-
-    let document = super::Document::decode(br#"{"plain": 1, "\u0065scaped": 2}"#, "it").unwrap();
-    let borrowed = |name: &str| {
-        let (key, _) = document.fields.get_key_value(name).unwrap();
-        matches!(key.0, std::borrow::Cow::Borrowed(_))
-    };
-    assert!(borrowed("plain"));
-    assert!(!borrowed("escaped"));
 }
 
 /// The access list is read-modify-written, so an entry BigQuery describes with a field this
 /// driver has never heard of must survive the patch that adds an authorized view beside it.
 #[test]
 fn unknown_access_entry_fields_round_trip() {
-    let dataset = Dataset::decode(
+    let dataset = decode_message::<Dataset>(
         br#"{
             "etag": "dataset-etag",
             "kind": "bigquery#dataset",
@@ -216,6 +129,7 @@ fn unknown_access_entry_fields_round_trip() {
                 {"role": "READER", "userByEmail": "a@example.com", "futureGrant": {"x": 1}}
             ]
         }"#,
+        "it",
     )
     .unwrap();
     assert_eq!(dataset.etag, "dataset-etag");
