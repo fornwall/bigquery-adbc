@@ -69,6 +69,13 @@ handshake takes 231 µs instead of 131 µs with an RSA-2048 certificate and 482 
 with a P-256 one. The RSA-2048 signature for each service account token takes 590 µs instead of
 424 µs.
 
+**Timing jitter:** by default, AWS-LC seeds its random numbers from the jitter of the CPU's timing,
+which takes about 24 ms once per process. The option turns that off on all platforms. The seeds then
+come from the operating system, mixed with the CPU's own generator if AWS-LC uses it: on Intel, on AMD
+since Zen 3, and on AArch64 Linux with `RNDR`. Elsewhere the operating system is the only source. A
+process's first `AdbcDatabaseInit` takes 0.6 ms instead of 24 ms on a Ryzen 9 7950X3D, and the library
+is 15,952 bytes smaller.
+
 ## Release optimization level
 
 The release profile in [Cargo.toml](../Cargo.toml) uses `opt-level = "z"`. It keeps unwinding, which

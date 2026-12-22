@@ -18,6 +18,8 @@ Release notes for bigquery-adbc. The project is experimental and releases may br
   for a list of 1,000 tables.
 - Bulk ingest takes 27% to 76% fewer instructions to convert decimals, and 31% to 68% fewer to encode
   large batches.
+- The first database that a process opens is ready in under 1 ms instead of about 24 ms. AWS-LC takes
+  the seeds of its random numbers from the operating system, and no longer times the CPU for them.
 - The library is 353 KB, or 6%, smaller on x86-64 Linux.
 - Bulk ingest checks a decimal only against the precision and scale of its column. It used to refuse
   a value beyond the precision of its Arrow type even if the column could store it, such as the

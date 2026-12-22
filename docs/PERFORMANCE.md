@@ -88,9 +88,8 @@ A closed database passes its HTTP connections on to the next one that the same d
 | Extra time of a later database's first `SELECT 1` over its second, on BigQuery with user ADC | 160 ms | 125 ms |
 
 The first row is what 50 databases take beyond a single one, divided by 49. The first database takes
-458 million instructions, nearly all of them for the entropy that AWS-LC collects once per process.
-The second row is the median of four runs with eleven databases each. Both were measured on Linux
-x86-64.
+17 million instructions. The second row is the median of four runs with eleven databases each. Both
+were measured on Linux x86-64.
 
 To repeat the measurement without reuse, change `RestClient::new` in
 [rest/client.rs](../src/rest/client.rs) so that it always builds a new pool. For each build, run:
