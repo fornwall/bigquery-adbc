@@ -484,14 +484,11 @@ fn start(context: StatementQueryContext<'_>, previous: Option<Arc<str>>) -> (Opt
 /// the session for the caller, or ends it if the caller stops waiting first. The session's
 /// location falls back to that of the dataset `defaults` name.
 ///
-/// Cancelling the request could drop the only response that names the session, so the job runs
-/// to completion on the blocking pool, and cancellation or `timeout` ends only the caller's wait.
-/// Whichever side holds the session ID once the caller stops waiting ends the session, and with
-/// it the transaction. A `BEGIN` that fails, or whose outcome is unknown, returns no session to
-/// keep or end: BigQuery expires the session it may have created, which holds at most an empty
-/// transaction and so no locks.
+/// A `BEGIN` that fails, or whose outcome is unknown, returns no session to keep or end: BigQuery
+/// expires the session it may have created, which holds at most an empty transaction and so no
+/// locks.
 ///
-/// A failure keeps its own status, unlike one in an existing session (see [`run_to_verdict`]): no
+/// A failure keeps its own status, unlike one in an existing session (see [`run_within`]): no
 /// caller acts on whether this `BEGIN` took effect, and a failure before it is sent, such as a
 /// missing project, names what to fix.
 fn begin_in_new_session(
@@ -501,19 +498,38 @@ fn begin_in_new_session(
     timeout: Duration,
 ) -> Result<Arc<str>> {
     operation.check()?;
-    let mut context = execution.clone();
     let default_dataset = defaults
         .catalog
         .zip(defaults.db_schema)
         .map(|(project_id, dataset_id)| (project_id.clone(), Arc::from(dataset_id)));
-    let (created, mut receiver) = oneshot::channel();
-    execution.runtime.spawn_detached_blocking(move || {
+    let begin = |mut context: ExecutionContext| {
         if context.location.is_none() {
             context.location = default_dataset.and_then(|dataset| dataset_location(&context, &dataset));
         }
-        let session = query::begin_in_new_session(&context);
-        if let Err(Ok(session_id)) = created.send(session) {
-            abort(&context, &session_id);
+        query::begin_in_new_session(&context)
+    };
+    let end = |context: &ExecutionContext, session_id| {
+        abort(context, &session_id);
+    };
+    run_detached(execution, operation, timeout, "BEGIN TRANSACTION", begin, end)
+}
+
+/// Runs `work`, which sends `sql`, on the blocking pool, and waits for it until `operation` is
+/// cancelled or `timeout` passes. The work then goes on, since dropping its request could lose the
+/// only response that says what it did, and `abandoned` gets the result that no caller will.
+fn run_detached<T: Send + 'static>(
+    execution: &ExecutionContext,
+    operation: &Operation,
+    timeout: Duration,
+    sql: &str,
+    work: impl FnOnce(ExecutionContext) -> Result<T> + Send + 'static,
+    abandoned: fn(&ExecutionContext, T),
+) -> Result<T> {
+    let context = execution.clone();
+    let (finished, mut receiver) = oneshot::channel();
+    execution.runtime.spawn_detached_blocking(move || {
+        if let Err(Ok(result)) = finished.send(work(context.clone())) {
+            abandoned(&context, result);
         }
     });
     // The timer is created inside the runtime, which it needs.
@@ -522,19 +538,15 @@ fn begin_in_new_session(
         .block_on(async { tokio::time::timeout(timeout, operation.wait(&mut receiver)).await });
     let stopped = match waited {
         Ok(Ok(Ok(outcome))) => return outcome,
-        Ok(Ok(Err(_))) => {
-            return Err(driver_defect(format_args!(
-                "beginning a BigQuery transaction in a new session ended without a result"
-            )));
-        }
+        Ok(Ok(Err(_))) => return Err(driver_defect(format_args!("BigQuery {sql} ended without a result"))),
         Ok(Err(cancelled)) => cancelled,
-        Err(_) => control_timeout("BEGIN TRANSACTION", timeout),
+        Err(_) => control_timeout(sql, timeout),
     };
-    // A session sent before `close` is the caller's to end; a later one fails to send and the
-    // creating task ends it.
+    // A result sent before `close` is this side's to give up; a later one fails to send, and the
+    // task gives it up.
     receiver.close();
-    if let Ok(Ok(session_id)) = receiver.try_recv() {
-        abort(execution, &session_id);
+    if let Ok(Ok(result)) = receiver.try_recv() {
+        abandoned(execution, result);
     }
     Err(stopped)
 }
@@ -550,32 +562,19 @@ fn run_to_verdict(context: &ExecutionContext, session_id: &Arc<str>, sql: &str) 
     run_within(context, CONTROL_TIMEOUT, session_id, sql)
 }
 
-/// Runs `sql` in `session_id` on the blocking pool, waiting for at most `timeout`.
+/// Runs `sql` in `session_id`, waiting for at most `timeout`.
 fn run_within(execution: &ExecutionContext, timeout: Duration, session_id: &Arc<str>, sql: &str) -> Result<()> {
-    let context = execution.clone();
-    let session_id = session_id.clone();
-    let statement = sql.to_owned();
-    let (finished, receiver) = oneshot::channel();
-    execution.runtime.spawn_detached_blocking(move || {
-        let outcome = execute_driver_statement(&context, &UNCANCELLABLE, Some(&session_id), &statement, 0);
-        // The caller stopped waiting at the deadline and reports the outcome as unknown.
-        let _ = finished.send(outcome);
-    });
-    // The timer is created inside the runtime, which it needs.
-    match execution
-        .runtime
-        .block_on(async { tokio::time::timeout(timeout, receiver).await })
-    {
-        // Callers branch on the status, and one from a job lookup says nothing of `sql`.
-        Ok(Ok(outcome)) => outcome.map_err(|mut failure| {
+    let (session_id, statement) = (session_id.clone(), sql.to_owned());
+    let work = move |context: ExecutionContext| {
+        execute_driver_statement(&context, &UNCANCELLABLE, Some(&session_id), &statement, 0).map_err(|mut failure| {
+            // Callers branch on the status, and one from a job lookup says nothing of `sql`.
             if outcome_unknown(&failure) && !retryable_failure(failure.status) {
                 failure.status = Status::IO;
             }
             failure
-        }),
-        Ok(Err(_)) => Err(driver_defect(format_args!("BigQuery {sql} ended without a result"))),
-        Err(_) => Err(control_timeout(sql, timeout)),
-    }
+        })
+    };
+    run_detached(execution, &UNCANCELLABLE, timeout, sql, work, |_, ()| {})
 }
 
 /// Ends the session, waiting at most
