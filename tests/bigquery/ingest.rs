@@ -10,39 +10,28 @@ use adbc_driver_bigquery::metadata;
 use adbc_driver_bigquery::options::BigQueryStatementOption;
 use arrow_array::types::Int8Type;
 use arrow_array::{
-    Array, ArrayRef, Date32Array, Decimal32Array, Decimal64Array, Decimal128Array, Decimal256Array, DictionaryArray,
+    Array, Date32Array, Decimal32Array, Decimal64Array, Decimal128Array, Decimal256Array, DictionaryArray,
     DurationMicrosecondArray, DurationMillisecondArray, DurationNanosecondArray, DurationSecondArray,
     FixedSizeBinaryArray, Int8Array, Int64Array, IntervalDayTimeArray, IntervalMonthDayNanoArray,
     IntervalYearMonthArray, ListArray, NullArray, RecordBatch, RecordBatchIterator, StringArray, StructArray,
     TimestampMicrosecondArray, TimestampSecondArray, make_array,
 };
 use arrow_buffer::{IntervalDayTime, IntervalMonthDayNano, NullBuffer, OffsetBuffer, i256};
-use arrow_schema::{ArrowError, Field, Schema};
+use arrow_schema::ArrowError;
 
 use crate::support::{
-    DropTable, SCRATCH_DATASET, connect, connect_with_dataset, decimal_array, execute_sql, i64_at, ingest,
-    ingest_batch, int64_batch, project, query_batch, query_i64, query_string, scratch_fixture, scratch_table,
-    scratch_tables, set_option, str_value, strings,
+    Column, DropTable, SCRATCH_DATASET, batch_of, column, connect, connect_with_dataset, decimal_array, execute_sql,
+    i64_at, ingest, ingest_batch, int64_batch, project, query_batch, query_i64, query_string, scratch_fixture,
+    scratch_table, scratch_tables, set_option, str_value, strings,
 };
-
-type Column = (Field, ArrayRef);
-
-fn column(name: &str, values: impl Array + 'static) -> Column {
-    (Field::new(name, values.data_type().clone(), true), Arc::new(values))
-}
 
 fn annotated((mut field, values): Column, key: &str, value: &str) -> Column {
     field.metadata_mut().insert(key.to_owned(), value.to_owned());
     (field, values)
 }
 
-fn batch(columns: impl IntoIterator<Item = Column>) -> RecordBatch {
-    let (fields, columns): (Vec<_>, Vec<_>) = columns.into_iter().unzip();
-    RecordBatch::try_new(Arc::new(Schema::new(fields)), columns).unwrap()
-}
-
 fn structs(columns: impl IntoIterator<Item = Column>) -> StructArray {
-    batch(columns).into()
+    batch_of(columns).into()
 }
 
 /// One row, a list of all `values`.
@@ -91,7 +80,7 @@ fn ingests_in_every_mode() {
     ingest.bind(int64_batch("id", vec![7])).unwrap();
     assert_eq!(ingest.execute_update().unwrap(), Some(1));
     assert_eq!(query_string(&mut connection, &ids), r#"[{"id":7}]"#);
-    ingest.bind(batch([column("id", text("seven"))])).unwrap();
+    ingest.bind(batch_of([column("id", text("seven"))])).unwrap();
     assert_eq!(ingest.execute_update().unwrap(), Some(1));
     assert_eq!(query_string(&mut connection, &ids), r#"[{"id":"seven"}]"#);
 }
@@ -128,7 +117,7 @@ fn ingests_and_copies_every_type() {
 
     let max_length = |column, length| annotated(column, metadata::MAX_LENGTH, length);
     let bigquery = |column, type_name| annotated(column, "BIGQUERY:type", type_name);
-    let rows = batch([
+    let rows = batch_of([
         max_length(column("name", text("naïve")), "16"),
         max_length(column("category", DictionaryArray::<Int8Type>::from_iter(["odd"])), "8"),
         // A decimal is a NUMERIC if every value of its declared shape fits one.
@@ -252,7 +241,7 @@ fn ingests_batches_over_the_request_limit() {
     let (table, _drop_table, mut connection) = scratch_fixture("large_ingest");
     let batches = [(8_000_000, 3), (32 * 1024, 320)].map(|(row_bytes, rows)| {
         let value = "x".repeat(row_bytes);
-        Ok(batch([column(
+        Ok(batch_of([column(
             "payload",
             StringArray::from(vec![value.as_str(); rows]),
         )]))
@@ -284,7 +273,7 @@ fn create_append_into_an_explicit_namespace() {
     let table = scratch_table("namespace_ingest");
     let _drop_table = DropTable::table(&table);
     let mut connection = connect(project());
-    let rows = batch([
+    let rows = batch_of([
         column("id", Int64Array::from(vec![1, 2, 3])),
         column("label", StringArray::from(LABELS.to_vec())),
     ]);
@@ -323,7 +312,7 @@ fn ingests_many_small_batches() {
         .map(|index| {
             let ids = (index * ROWS_PER_BATCH..(index + 1) * ROWS_PER_BATCH).collect::<Vec<_>>();
             let labels = StringArray::from_iter_values(ids.iter().map(|id| format!("label-{id:012}")));
-            Ok(batch([column("id", Int64Array::from(ids)), column("label", labels)]))
+            Ok(batch_of([column("id", Int64Array::from(ids)), column("label", labels)]))
         })
         .collect::<Vec<_>>();
     let schema = batches[0].as_ref().unwrap().schema();
@@ -362,7 +351,7 @@ fn appends_resolve_columns_against_the_table() {
              js ARRAY<JSON>, nested STRUCT<j JSON, g GEOGRAPHY>)"
         ),
     );
-    let rows = batch([
+    let rows = batch_of([
         column("CUSTOMER", structs([column("Name", text("Ada"))])),
         column("amount", decimal_array(Decimal128Array::from(vec![123]), 5, 1)),
         column("ID", Int64Array::from(vec![1])),
@@ -402,7 +391,7 @@ fn appends_resolve_columns_against_the_table() {
 /// offering another batch. In between, another connection commits a row of 99.
 fn failed_ingest(connection: &mut BigQueryConnection, table: &str, mode: IngestMode, cancel: bool) -> Error {
     // Nullable, as the table's column must be for a `replace` to truncate it.
-    let row = || batch([column("id", Int64Array::from(vec![5]))]);
+    let row = || batch_of([column("id", Int64Array::from(vec![5]))]);
     let mut ingest = connection.new_statement().unwrap();
     set_option(&mut ingest, OptionStatement::TargetTable, table.to_owned());
     set_option(&mut ingest, OptionStatement::IngestMode, mode);

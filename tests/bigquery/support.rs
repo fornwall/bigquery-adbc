@@ -1,6 +1,5 @@
 //! Connection builders, scratch-resource guards and result accessors shared by every module.
 
-use std::collections::HashMap;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, OnceLock};
 
@@ -12,12 +11,11 @@ use adbc_driver_bigquery::options::{BigQueryDatabaseOption, BigQueryStatementOpt
 use adbc_driver_bigquery::{BigQueryConnection, BigQueryDatabase, BigQueryDriver, BigQueryStatement};
 use arrow_array::types::DecimalType;
 use arrow_array::{
-    Array, ArrayRef, BooleanArray, Date32Array, Decimal32Array, Decimal64Array, Decimal128Array, Decimal256Array,
-    Int64Array, IntervalMonthDayNanoArray, ListArray, PrimitiveArray, RecordBatch, RecordBatchReader, StringArray,
-    StructArray, TimestampMicrosecondArray,
+    Array, ArrayRef, BooleanArray, Date32Array, Int64Array, IntervalMonthDayNanoArray, ListArray, PrimitiveArray,
+    RecordBatch, RecordBatchReader, StringArray, StructArray, TimestampMicrosecondArray,
 };
-use arrow_buffer::{IntervalMonthDayNano, i256};
-use arrow_schema::{ArrowError, DataType, Field, Schema};
+use arrow_buffer::IntervalMonthDayNano;
+use arrow_schema::{ArrowError, Field, Schema};
 
 pub(crate) fn project() -> &'static str {
     static PROJECT: OnceLock<String> = OnceLock::new();
@@ -289,6 +287,18 @@ pub(crate) fn ingest_batch(connection: &mut BigQueryConnection, table: &str, bat
     ingest(connection, table, IngestMode::Create, batch).unwrap()
 }
 
+pub(crate) type Column = (Field, ArrayRef);
+
+/// A nullable column.
+pub(crate) fn column(name: &str, values: impl Array + 'static) -> Column {
+    (Field::new(name, values.data_type().clone(), true), Arc::new(values))
+}
+
+pub(crate) fn batch_of(columns: impl IntoIterator<Item = Column>) -> RecordBatch {
+    let (fields, columns): (Vec<_>, Vec<_>) = columns.into_iter().unzip();
+    RecordBatch::try_new(Arc::new(Schema::new(fields)), columns).unwrap()
+}
+
 /// One non-nullable `Int64` column named `name`, which an ingest creates as `REQUIRED`.
 pub(crate) fn int64_batch(name: &str, values: Vec<i64>) -> RecordBatch {
     RecordBatch::try_from_iter([(name, Arc::new(Int64Array::from(values)) as ArrayRef)]).unwrap()
@@ -477,6 +487,84 @@ pub(crate) fn int64_column(batches: &[RecordBatch]) -> Vec<i64> {
         .collect()
 }
 
+/// One value of every type the driver maps, at its extremes and special values, as the columns of a
+/// `SELECT`.
+pub(crate) const TYPE_SAMPLES: &str = r#"
+  CAST('9223372036854775807' AS INT64) AS int64_max,
+  CAST('-9223372036854775808' AS INT64) AS int64_min,
+  IEEE_DIVIDE(0, 0) AS float64_nan,
+  IEEE_DIVIDE(1, 0) AS float64_infinity,
+  IEEE_DIVIDE(-1, 0) AS float64_negative_infinity,
+  CAST('-0' AS FLOAT64) AS float64_negative_zero,
+  CAST('5e-324' AS FLOAT64) AS float64_subnormal,
+  CAST('1.7976931348623157e308' AS FLOAT64) AS float64_max,
+  CAST('-2.2250738585072014e-308' AS FLOAT64) AS float64_negative_min_normal,
+  0.1 + 0.2 AS float64_shortest_round_trip,
+  NUMERIC '99999999999999999999999999999.999999999' AS numeric_max,
+  NUMERIC '-0.000000001' AS numeric_smallest,
+  -- One digit more than the Decimal256(76, 38) that describes them.
+  BIGNUMERIC '578960446186580977117854925043439539266.34992332820282019728792003956564819967' AS bignumeric_max,
+  BIGNUMERIC '-578960446186580977117854925043439539266.34992332820282019728792003956564819968' AS bignumeric_min,
+  BIGNUMERIC '0.00000000000000000000000000000000000001' AS bignumeric_smallest,
+  FALSE AS bool_false,
+  '' AS empty_string,
+  CODE_POINTS_TO_STRING([97, 0, 233, 128013]) AS string_with_nul,
+  b'' AS empty_bytes,
+  b'\x00\x01\xff' AS bytes_with_nul,
+  DATE '0001-01-01' AS date_min,
+  DATE '9999-12-31' AS date_max,
+  TIME '00:00:00' AS time_min,
+  TIME '23:59:59.999999' AS time_max,
+  DATETIME '0001-01-01 00:00:00' AS datetime_min,
+  DATETIME '9999-12-31 23:59:59.999999' AS datetime_max,
+  DATETIME '1969-12-31 23:59:59.999999' AS datetime_before_epoch,
+  TIMESTAMP '0001-01-01 00:00:00+00' AS timestamp_min,
+  TIMESTAMP '9999-12-31 23:59:59.999999+00' AS timestamp_max,
+  TIMESTAMP '1969-12-31 23:59:59.999999+00' AS timestamp_before_epoch,
+  MAKE_INTERVAL(-1, -2, -3, -4, -5, -6) AS interval_negative,
+  INTERVAL '-1-2 3 -4:5:6.000001' YEAR TO SECOND AS interval_mixed_signs,
+  INTERVAL -1 MICROSECOND AS interval_negative_zero_hour,
+  INTERVAL '10000-0 -3660000 0:0:0' YEAR TO SECOND AS interval_extreme_parts,
+  INTERVAL '0-0 0 -2562047:47:16.854775' YEAR TO SECOND AS interval_widest_decodable_time,
+  JSON '{"b":[1,{"c":null}],"a":"\\u00e9\\ud83d\\udc0d\\n"}' AS json_escapes,
+  JSON '18446744073709551615' AS json_u64_max,
+  JSON 'null' AS json_null,
+  ST_GEOGPOINT(1, 2) AS geography_point,
+  ST_GEOGFROMTEXT('POINT EMPTY') AS geography_empty,
+  ST_GEOGFROMTEXT('GEOMETRYCOLLECTION(POINT(1 2), LINESTRING(3 4, 5 6))') AS geography_collection,
+  RANGE(DATE '0001-01-01', DATE '9999-12-31') AS range_date_extremes,
+  RANGE(CAST(NULL AS DATETIME), DATETIME '1969-12-31 23:59:59.999999') AS range_unbounded_start,
+  RANGE(TIMESTAMP '0001-01-01 00:00:00+00', NULL) AS range_unbounded_end,
+  RANGE(CAST(NULL AS DATE), NULL) AS range_unbounded,
+  ARRAY<INT64>[] AS empty_array,
+  [TRUE, FALSE] AS array_of_bool,
+  [IEEE_DIVIDE(0, 0), CAST('-0' AS FLOAT64), CAST('5e-324' AS FLOAT64)] AS array_of_float64,
+  [NUMERIC '-99999999999999999999999999999.999999999', 0] AS array_of_numeric,
+  [BIGNUMERIC '-0.5', 0] AS array_of_bignumeric,
+  ['', 'x'] AS array_of_string,
+  [b'\x00', b''] AS array_of_bytes,
+  [DATE '0001-01-01'] AS array_of_date,
+  [TIME '23:59:59.999999'] AS array_of_time,
+  [DATETIME '9999-12-31 23:59:59.999999'] AS array_of_datetime,
+  [TIMESTAMP '0001-01-01 00:00:00+00', TIMESTAMP '1969-12-31 23:59:59.999999+00'] AS array_of_timestamp,
+  [MAKE_INTERVAL(-1, -2, -3, -4, -5, -6)] AS array_of_interval,
+  [JSON '{"a":1}', JSON 'null'] AS array_of_json,
+  [ST_GEOGPOINT(1, 2)] AS array_of_geography,
+  [RANGE(DATE '2026-01-01', NULL)] AS array_of_range,
+  [STRUCT(CAST(NULL AS TIMESTAMP) AS t, ARRAY<INT64>[] AS xs), STRUCT(TIMESTAMP '9999-12-31 23:59:59.999999+00', [1])]
+    AS array_of_struct,
+  [STRUCT(RANGE(DATE '2026-01-01', DATE '2026-02-01') AS r, INTERVAL 1 DAY AS i)] AS array_of_struct_of_range,
+  STRUCT(STRUCT(STRUCT(NUMERIC '1.5' AS x) AS c) AS b) AS deep_struct,
+  STRUCT(CAST(NULL AS INT64) AS a, CAST(NULL AS RANGE<DATE>) AS r) AS struct_of_nulls,
+  STRUCT(ARRAY<STRING>[] AS xs, [STRUCT(JSON '[1]' AS j)] AS ys) AS struct_of_arrays,
+  CAST(NULL AS STRUCT<a INT64, b STRING>) AS null_struct,
+  CAST(NULL AS INT64) AS null_int64,
+  CAST(NULL AS STRING) AS null_string,
+  CAST(NULL AS BIGNUMERIC) AS null_bignumeric,
+  CAST(NULL AS JSON) AS null_json,
+  CAST(NULL AS INTERVAL) AS null_interval,
+  CAST(NULL AS RANGE<TIMESTAMP>) AS null_range"#;
+
 /// The values of a `STRING` column.
 #[track_caller]
 pub(crate) fn strings(array: &dyn Array) -> Vec<Option<&str>> {
@@ -491,60 +579,6 @@ pub(crate) fn row_count(batches: &[RecordBatch]) -> usize {
 /// `values` as a decimal column of `(precision, scale)`.
 pub(crate) fn decimal_array<T: DecimalType>(values: PrimitiveArray<T>, precision: u8, scale: i8) -> ArrayRef {
     Arc::new(values.with_precision_and_scale(precision, scale).unwrap())
-}
-
-pub(crate) fn decimal_domain_batch() -> RecordBatch {
-    let schema = Arc::new(Schema::new(vec![
-        Field::new("decimal32", DataType::Decimal32(3, 2), false),
-        Field::new("negative_scale", DataType::Decimal64(2, -3), false),
-        Field::new("decimal128", DataType::Decimal128(38, 20), false),
-        Field::new("decimal256", DataType::Decimal256(38, 9), false),
-        Field::new("explicit_bignumeric", DataType::Decimal256(38, 9), false)
-            .with_metadata(HashMap::from([("BIGQUERY:type".to_owned(), "BIGNUMERIC".to_owned())])),
-    ]));
-    RecordBatch::try_new(
-        schema,
-        vec![
-            decimal_array(Decimal32Array::from(vec![123]), 3, 2),
-            decimal_array(Decimal64Array::from(vec![-12]), 2, -3),
-            decimal_array(Decimal128Array::from(vec![123]), 38, 20),
-            decimal_array(Decimal256Array::from(vec![i256::from_i128(123)]), 38, 9),
-            decimal_array(Decimal256Array::from(vec![i256::from_i128(123)]), 38, 9),
-        ],
-    )
-    .unwrap()
-}
-
-/// The select [`assert_decimal_domain_result`] checks, over the [`decimal_domain_batch`] columns
-/// spelled with `prefix`: `@` for parameters, empty for a table's columns.
-pub(crate) fn decimal_domain_select(prefix: &str) -> String {
-    let schema = decimal_domain_batch().schema();
-    let names = schema.fields().iter().map(|field| format!("{prefix}{}", field.name()));
-    let casts = names.clone().map(|name| format!("CAST({name} AS STRING)"));
-    let types = names.map(|name| format!("TYPEOF({name})"));
-    format!("SELECT {}", casts.chain(types).collect::<Vec<_>>().join(", "))
-}
-
-#[track_caller]
-pub(crate) fn assert_decimal_domain_result(batch: &RecordBatch) {
-    let values = (0..batch.num_columns())
-        .map(|column| str_at(batch, column))
-        .collect::<Vec<_>>();
-    assert_eq!(
-        values,
-        [
-            "1.23",
-            "-12000",
-            "0.00000000000000000123",
-            "0.000000123",
-            "0.000000123",
-            "NUMERIC",
-            "NUMERIC",
-            "BIGNUMERIC",
-            "NUMERIC",
-            "BIGNUMERIC",
-        ]
-    );
 }
 
 #[track_caller]
