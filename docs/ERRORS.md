@@ -110,5 +110,5 @@ identity the BigQuery Read Session User role. If the order of rows does not matt
 still be running. Call `connection.rollback()` or `connection.commit()`
 [before running more SQL](TRANSACTIONS.md#when-something-fails).
 
-**The process hangs or fails after `fork`.** Open a new database in the child process. See
+**Calls fail after `fork`.** Open a new database in the child process. See
 [using the driver after fork](NATIVE.md#fork).

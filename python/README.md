@@ -17,8 +17,7 @@ gcloud auth application-default login
 Wheels cover x86-64 and ARM Linux (glibc 2.28+), Apple Silicon macOS 12+ and x86-64 and ARM
 Windows. PyArrow has no wheels for Windows on ARM, so there the extras do not install, and only the
 [low-level API](#options-and-low-level-access) works. Elsewhere pip builds from source, which needs
-Rust. To build a checkout, run
-`python -m pip install ".[dbapi]"` from the [repository root](https://github.com/fornwall/bigquery-adbc).
+Rust.
 
 ## Query BigQuery
 
@@ -86,8 +85,8 @@ cursor.adbc_statement.set_options(**{StatementOptions.QUERY_PRIORITY: QueryPrior
 
 For named parameters, pass a dictionary, as in `cursor.execute("SELECT @n", {"n": 7})`.
 
-The low-level `bigquery_adbc.connect()` returns an ADBC database handle. PyArrow can import
-its result streams directly.
+The low-level `bigquery_adbc.connect()` returns an ADBC database handle. PyArrow can import its
+result streams directly.
 
 ```python
 import adbc_driver_manager as adbc
@@ -104,6 +103,6 @@ with (
     print(pa.RecordBatchReader.from_stream(stream).read_all())
 ```
 
-The [driver reference](https://github.com/fornwall/bigquery-adbc/blob/main/docs/REFERENCE.md)
-lists option names, defaults, type mappings, error statuses and diagnostics.
-For wheel builds and tests, see [Contributing](https://github.com/fornwall/bigquery-adbc/blob/main/CONTRIBUTING.md#python-package).
+The [documentation](https://github.com/fornwall/bigquery-adbc/blob/main/docs/REFERENCE.md) covers
+all options, types and errors. To work on the package, see
+[contributing](https://github.com/fornwall/bigquery-adbc/blob/main/CONTRIBUTING.md#python-package).

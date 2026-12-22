@@ -47,13 +47,9 @@ and bold marks what the smaller page makes slower.
 | 2,000 | mixed | 0.68 | **1.40** | 0.54 | 0.55 |
 | 10,001 | integer | 0.64 | **1.25** | 0.49 | **1.82** |
 | 10,001 | mixed | 2.12 | 1.84 | 2.51 | **3.97** |
-| 10,001 | text | 4.78 | 2.42 | | |
 | 50,000 | integer | 1.24 | **1.65** | 1.13 | **2.02** |
 | 50,000 | mixed | 9.68 | 2.22 | 9.76 | 4.30 |
 | 50,000 | text | 21.99 | 2.73 | 22.44 | 7.61 |
-| 100,001 | integer | 3.69 | 1.89 | | |
-| 100,001 | mixed | 9.17 | 2.26 | | |
-| 100,001 | text | 34.48 | 2.83 | | |
 | 1,000,000 | text | 37.66 | 6.20 | 43.63 | 16.59 |
 
 A page of 1,000 rows from `jobs.query` would also be faster for large results, but 2,000 mixed rows
