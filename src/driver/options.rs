@@ -1,5 +1,6 @@
 //! The database option surface: setting one, reading one back, and the URI that sets many.
 
+use std::borrow::Cow;
 use std::sync::Arc;
 
 use adbc_core::Optionable;
@@ -168,58 +169,79 @@ fn apply_option(config: &mut DatabaseConfig, option: BigQueryDatabaseOption, key
     Ok(())
 }
 
+impl DatabaseConfig {
+    /// The value of `option`, secrets included. An empty list is unset.
+    pub(crate) fn value(&self, option: BigQueryDatabaseOption) -> Option<Cow<'_, str>> {
+        use BigQueryDatabaseOption as O;
+        use ServiceEndpointKind as Service;
+        let list = |values: &[Arc<str>]| (!values.is_empty()).then(|| values.join(",").into());
+        let user = &self.user_authentication;
+        let external = &self.external_account;
+        let impersonation = &self.impersonation;
+        let value = match option {
+            O::ProjectId => self.project_id.as_deref(),
+            O::DatasetId => self.dataset_id.as_deref(),
+            O::Location => self.location.as_deref(),
+            O::Endpoint => self.endpoints.get(Service::BigQuery),
+            O::StorageEndpoint => self.endpoints.get(Service::Storage),
+            O::GcsEndpoint => self.endpoints.get(Service::Gcs),
+            O::DataprocEndpoint => self.endpoints.get(Service::Dataproc),
+            O::VertexEndpoint => self.endpoints.get(Service::Vertex),
+            O::AllowUntrustedEndpoint => return Some(self.allow_untrusted_endpoint.to_string().into()),
+            O::SkipHiddenDatasets => return Some(self.hidden_objects.skip_hidden_datasets.to_string().into()),
+            O::SkipQueryResultTables => {
+                return Some(self.hidden_objects.skip_query_result_tables.to_string().into());
+            }
+            O::AuthenticationType => Some(self.authentication_type.as_str()),
+            O::AuthenticationCredentials => self.credentials.as_deref(),
+            O::AuthenticationCredentialsType => self.credentials_type.map(|value| value.as_str()),
+            O::AuthenticationClientId => user.client_id.as_deref(),
+            O::AuthenticationClientSecret => user.client_secret.as_deref(),
+            O::AuthenticationRefreshToken => user.refresh_token.as_deref(),
+            O::AuthenticationAccessTokenEndpoint => user.access_token_endpoint.as_deref(),
+            O::AuthenticationAccessToken => self.access_token.as_deref(),
+            O::AuthenticationQuotaProject => self.quota_project.as_deref(),
+            O::AuthenticationScopes => return list(&self.scopes),
+            O::AuthenticationExternalAccountAudience => external.audience.as_deref(),
+            O::AuthenticationExternalAccountRequestUrl => external.request_url.as_deref(),
+            O::AuthenticationExternalAccountRequestData => external.request_data.as_deref(),
+            O::AuthenticationExternalAccountImpersonationUrl => external.impersonation_url.as_deref(),
+            O::AuthenticationExternalAccountSubjectTokenType => external.subject_token_type.as_deref(),
+            O::AuthenticationExternalAccountTokenUrl => external.token_url.as_deref(),
+            O::ImpersonationTargetPrincipal => impersonation.target_principal.as_deref(),
+            O::ImpersonationDelegates => return list(&impersonation.delegates),
+            O::ImpersonationScopes => return list(&impersonation.scopes),
+            O::UserAgent => self.user_agent.as_deref(),
+            // Go reports the one-hour default whenever impersonation is configured.
+            O::ImpersonationLifetime => match impersonation.lifetime {
+                Some(lifetime) => return Some(format_go_duration(lifetime).into()),
+                None => impersonation.is_configured().then_some("1h0m0s"),
+            },
+        };
+        value.map(Cow::Borrowed)
+    }
+}
+
 /// Report one BigQuery database option. An unset option is reported by its key, which is all a
 /// caller behind a driver manager has.
 fn read_option(config: &DatabaseConfig, option: BigQueryDatabaseOption) -> Result<String> {
     use BigQueryDatabaseOption as O;
-    use ServiceEndpointKind as Service;
-    let user = &config.user_authentication;
-    let external = &config.external_account;
-    let impersonation = &config.impersonation;
-    let value = match option {
-        O::Endpoint => config.endpoints.get(Service::BigQuery),
-        O::StorageEndpoint => config.endpoints.get(Service::Storage),
-        O::GcsEndpoint => config.endpoints.get(Service::Gcs),
-        O::DataprocEndpoint => config.endpoints.get(Service::Dataproc),
-        O::VertexEndpoint => config.endpoints.get(Service::Vertex),
+    if matches!(
+        option,
         O::AuthenticationCredentials
-        | O::AuthenticationClientSecret
-        | O::AuthenticationRefreshToken
-        | O::AuthenticationAccessToken
-        | O::AuthenticationExternalAccountRequestUrl
-        | O::AuthenticationExternalAccountRequestData => {
-            return Err(not_found(format!(
-                "BigQuery option {} is write-only and cannot be read back",
-                option.as_str()
-            )));
-        }
-        O::ProjectId => config.project_id.as_deref(),
-        O::DatasetId => config.dataset_id.as_deref(),
-        O::Location => config.location.as_deref(),
-        O::AllowUntrustedEndpoint => return Ok(config.allow_untrusted_endpoint.to_string()),
-        O::SkipHiddenDatasets => return Ok(config.hidden_objects.skip_hidden_datasets.to_string()),
-        O::SkipQueryResultTables => return Ok(config.hidden_objects.skip_query_result_tables.to_string()),
-        O::AuthenticationType => Some(config.authentication_type.as_str()),
-        O::AuthenticationCredentialsType => config.credentials_type.map(|value| value.as_str()),
-        O::AuthenticationClientId => user.client_id.as_deref(),
-        O::AuthenticationAccessTokenEndpoint => user.access_token_endpoint.as_deref(),
-        O::AuthenticationQuotaProject => config.quota_project.as_deref(),
-        O::AuthenticationScopes => return configured_list(option, &config.scopes),
-        O::AuthenticationExternalAccountAudience => external.audience.as_deref(),
-        O::AuthenticationExternalAccountImpersonationUrl => external.impersonation_url.as_deref(),
-        O::AuthenticationExternalAccountSubjectTokenType => external.subject_token_type.as_deref(),
-        O::AuthenticationExternalAccountTokenUrl => external.token_url.as_deref(),
-        O::ImpersonationTargetPrincipal => impersonation.target_principal.as_deref(),
-        O::ImpersonationDelegates => return configured_list(option, &impersonation.delegates),
-        O::ImpersonationScopes => return configured_list(option, &impersonation.scopes),
-        O::UserAgent => config.user_agent.as_deref(),
-        // Go reports the one-hour default whenever impersonation is configured.
-        O::ImpersonationLifetime => match impersonation.lifetime {
-            Some(lifetime) => return Ok(format_go_duration(lifetime)),
-            None => impersonation.is_configured().then_some("1h0m0s"),
-        },
-    };
-    value.map(str::to_owned).ok_or_else(|| option_not_set(option.as_str()))
+            | O::AuthenticationClientSecret
+            | O::AuthenticationRefreshToken
+            | O::AuthenticationAccessToken
+            | O::AuthenticationExternalAccountRequestUrl
+            | O::AuthenticationExternalAccountRequestData
+    ) {
+        return Err(not_found(format!(
+            "BigQuery option {} is write-only and cannot be read back",
+            option.as_str()
+        )));
+    }
+    let value = config.value(option).map(Cow::into_owned);
+    value.ok_or_else(|| option_not_set(option.as_str()))
 }
 
 impl Optionable for BigQueryDatabase {
@@ -292,14 +314,6 @@ fn reject_malformed_url(key: &str, value: &str) -> Result<()> {
         "BigQuery option {key} must be an absolute HTTP or HTTPS URL with a valid ASCII host, without user \
          information, whitespace or a fragment (value not echoed)"
     )))
-}
-
-/// A comma-separated list option, which is unset when empty.
-fn configured_list(option: BigQueryDatabaseOption, values: &[Arc<str>]) -> Result<String> {
-    if values.is_empty() {
-        return Err(option_not_set(option.as_str()));
-    }
-    Ok(values.join(","))
 }
 
 /// Rejects a value that cannot be a service-account principal, naming the option and, for the

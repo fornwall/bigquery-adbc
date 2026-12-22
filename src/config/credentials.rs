@@ -87,9 +87,9 @@ fn user_credentials(settings: &DatabaseConfig) -> Result<Credentials> {
     let user = &settings.user_authentication;
     let document = json!({
         "type": "authorized_user",
-        "client_id": settings.required(user.client_id.as_deref(), O::AuthenticationClientId)?,
-        "client_secret": settings.required(user.client_secret.as_deref(), O::AuthenticationClientSecret)?,
-        "refresh_token": settings.required(user.refresh_token.as_deref(), O::AuthenticationRefreshToken)?,
+        "client_id": settings.required(O::AuthenticationClientId)?,
+        "client_secret": settings.required(O::AuthenticationClientSecret)?,
+        "refresh_token": settings.required(O::AuthenticationRefreshToken)?,
         "token_uri": user.access_token_endpoint.as_deref(),
     });
     let rebuilt = settings.clone();
@@ -134,7 +134,7 @@ struct StaticToken {
 }
 
 fn static_token_credentials(settings: &DatabaseConfig) -> Result<Credentials> {
-    let token = settings.required(settings.access_token.as_deref(), O::AuthenticationAccessToken)?;
+    let token = settings.required(O::AuthenticationAccessToken)?;
     let header = |value: &str, key: &str| {
         HeaderValue::from_str(value).map_err(|_| {
             invalid_argument(format!(

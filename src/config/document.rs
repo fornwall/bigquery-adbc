@@ -30,9 +30,9 @@ const FILE_LIMIT: u64 = 1024 * 1024;
 /// The credentials `bigquery.auth.credentials` describes, and the service account they act as, if
 /// the document names one.
 pub(super) fn json_credentials(settings: &DatabaseConfig) -> Result<(Credentials, Option<Arc<str>>)> {
-    let configured = settings.required(settings.credentials.as_deref(), O::AuthenticationCredentials)?;
+    let configured = settings.required(O::AuthenticationCredentials)?;
     let parsed = if settings.authentication_type == AuthenticationType::JsonCredentialFile {
-        let text = read_file(Path::new(configured), settings.credentials_from_uri).map_err(|source| {
+        let text = read_file(Path::new(&*configured), settings.credentials_from_uri).map_err(|source| {
             unreadable_file(
                 format!(
                     "BigQuery option bigquery.auth.credentials names a JSON credential file that could not be read \
@@ -44,7 +44,7 @@ pub(super) fn json_credentials(settings: &DatabaseConfig) -> Result<(Credentials
         })?;
         parse(&text)
     } else {
-        parse(configured).map_err(|reason| {
+        parse(&configured).map_err(|reason| {
             format!("{reason}; if the option names a file, set bigquery.auth_type to \"json_credential_file\"")
         })
     };

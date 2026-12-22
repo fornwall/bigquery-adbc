@@ -86,16 +86,10 @@ fn external_account_builder(settings: &DatabaseConfig) -> Result<(ProgrammaticBu
     use ProgrammaticBuilder as Builder;
 
     let config = &settings.external_account;
-    let audience = settings.required(config.audience.as_deref(), O::AuthenticationExternalAccountAudience)?;
-    let request_url = settings.required(
-        config.request_url.as_deref(),
-        O::AuthenticationExternalAccountRequestUrl,
-    )?;
-    let request_data = settings.required(
-        config.request_data.as_deref(),
-        O::AuthenticationExternalAccountRequestData,
-    )?;
-    let request_url = parse_request_url(request_url, settings.allow_untrusted_endpoint)?;
+    let audience = settings.required(O::AuthenticationExternalAccountAudience)?;
+    let request_url = settings.required(O::AuthenticationExternalAccountRequestUrl)?;
+    let request_data = settings.required(O::AuthenticationExternalAccountRequestData)?;
+    let request_url = parse_request_url(&request_url, settings.allow_untrusted_endpoint)?;
     let client = reqwest::Client::builder()
         // The POST contains identity-provider credentials. Never forward it to a redirect target.
         .redirect(reqwest::redirect::Policy::none())
