@@ -2,6 +2,7 @@ use adbc_core::constants::{
     ADBC_STATUS_INVALID_ARGUMENT, ADBC_STATUS_INVALID_STATE, ADBC_STATUS_NOT_FOUND, ADBC_STATUS_NOT_IMPLEMENTED,
     ADBC_STATUS_OK,
 };
+use adbc_core::error::AdbcStatusCode;
 
 use super::*;
 use crate::ffi::options::{get_option_int, new_handle, release_handle};

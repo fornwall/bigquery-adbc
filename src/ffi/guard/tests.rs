@@ -33,7 +33,7 @@ fn string_into(value: &str, buffer: &mut [c_char], length: usize) -> Result<usiz
     let mut length = length;
     // SAFETY: The buffer holds at least the advertised bytes and is disjoint from the live length
     // and input.
-    unsafe { write_string(value, buffer.as_mut_ptr(), &raw mut length) }.map(|()| length)
+    unsafe { write_string(value.to_owned(), buffer.as_mut_ptr(), &raw mut length) }.map(|()| length)
 }
 
 #[test]
@@ -90,14 +90,14 @@ fn a_null_buffer_must_have_length_zero() {
     let mut length = 64;
     // SAFETY: Null destinations are handled explicitly; length is a live, exclusively writable
     // local.
-    let error = unsafe { write_string("hello", null_buffer, &raw mut length) }.unwrap_err();
+    let error = unsafe { write_string("hello".to_owned(), null_buffer, &raw mut length) }.unwrap_err();
     assert_eq!(error.status, Status::InvalidArguments);
     assert!(error.message.contains("64"), "{}", error.message);
     assert_eq!(length, 64, "a rejected call reports no size");
 
     let mut length = 0;
     // SAFETY: As above.
-    unsafe { write_string("hello", null_buffer, &raw mut length) }.unwrap();
+    unsafe { write_string("hello".to_owned(), null_buffer, &raw mut length) }.unwrap();
     assert_eq!(length, 6);
 
     let mut length = 0;

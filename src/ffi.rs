@@ -68,7 +68,7 @@ use std::mem::offset_of;
 use adbc_core::constants::{ADBC_VERSION_1_0_0, ADBC_VERSION_1_1_0};
 use adbc_core::error::AdbcStatusCode;
 use adbc_ffi::{FFI_AdbcConnection, FFI_AdbcDatabase, FFI_AdbcDriver, FFI_AdbcError, FFI_AdbcStatement};
-use guard::{entry, required_output};
+use guard::{entry_points, missing_argument};
 
 use crate::error::{invalid_state, not_implemented};
 
@@ -88,8 +88,8 @@ const _: () = {
     assert!(offset_of!(FFI_AdbcStatement, private_data) == 0);
 };
 
-/// The vtable [`init`] copies to the caller. The generic [`options`] entry points take their handle
-/// type from the slot's signature.
+/// What [`AdbcDriverBigqueryInit`] copies to the caller. The generic [`options`] entry points take
+/// their handle type from the slot's signature.
 static VTABLE: FFI_AdbcDriver = FFI_AdbcDriver {
     private_data: std::ptr::null_mut(),
     private_manager: std::ptr::null(),
@@ -155,92 +155,68 @@ static VTABLE: FFI_AdbcDriver = FFI_AdbcDriver {
     StatementSetOptionInt: Some(options::set_option_int),
 };
 
-/// Release the driver by clearing the `release` slot, so a second release reports `INVALID_STATE`.
-///
-/// A null `driver` is a no-op, unlike a null object passed to `*Release`. adbc.h leaves both
-/// unspecified; driver release usually runs on teardown paths that may not know whether they
-/// initialized a driver.
-///
-/// # Safety
-/// The shared FFI safety contracts above apply.
-/// `driver` must be null or point to an `AdbcDriver` this driver initialized, at either revision.
-unsafe extern "C" fn release_driver(driver: *mut FFI_AdbcDriver, error: *mut FFI_AdbcError) -> AdbcStatusCode {
-    // SAFETY: The caller grants exclusive access. Both revisions contain release, and only that
-    // field is borrowed, as a 1.0.0 allocation lacks the 1.1.0 tail.
-    unsafe {
-        entry(error, &mut || {
-            if !driver.is_null() && (*driver).release.take().is_none() {
-                return Err(invalid_state("driver is already released"));
+entry_points! {
+    /// Clears the `release` slot, so a second release reports `INVALID_STATE`.
+    ///
+    /// `driver` is null, or an `AdbcDriver` that this driver initialized at either revision. Null is a
+    /// no-op, which adbc.h leaves unspecified: teardown paths may not know whether they initialized a
+    /// driver.
+    unsafe fn release_driver(driver: *mut FFI_AdbcDriver) {
+        // Both revisions contain release, and only that field is borrowed, as a 1.0.0 allocation
+        // lacks the 1.1.0 tail.
+        if !driver.is_null() && (*driver).release.take().is_none() {
+            return Err(invalid_state("driver is already released"));
+        }
+        Ok(())
+    }
+
+    /// The driver's entry point, named after the shared library. It populates the caller's vtable at
+    /// the revision it asked for.
+    ///
+    /// `driver` points to an `AdbcDriver` allocation of at least the size implied by `version`, which
+    /// may be aligned to a byte only; later typed access to the vtable requires its natural
+    /// alignment. Unsupported versions are rejected without accessing it.
+    ///
+    /// # Unloading
+    ///
+    /// The shared object must never be unloaded. The first `AdbcDatabaseInit` starts a process-global
+    /// Tokio runtime (`database::shared_driver`) whose worker threads live for the process;
+    /// `AdbcDriver.release` stops nothing, so a `dlclose` leaves those threads executing unmapped code
+    /// and crashes with SIGSEGV. The reference C driver manager never unloads
+    /// (`ManagedLibrary::Release` is a no-op), but other hosts may.
+    #[unsafe(no_mangle)]
+    pub(crate) unsafe fn AdbcDriverBigqueryInit(version: c_int, driver: *mut c_void) {
+        if driver.is_null() {
+            return Err(missing_argument("driver"));
+        }
+        let size = match version {
+            ADBC_VERSION_1_1_0 => size_of::<FFI_AdbcDriver>(),
+            ADBC_VERSION_1_0_0 => DRIVER_1_0_0_SIZE,
+            // adbc.h tells callers to retry at a lower revision on NOT_IMPLEMENTED.
+            _ => {
+                return Err(not_implemented(format!(
+                    "unsupported ADBC version {version}; this driver implements \
+                     {ADBC_VERSION_1_0_0} and {ADBC_VERSION_1_1_0}"
+                )));
             }
-            Ok(())
-        })
+        };
+        // The caller provides `size` bytes. The table, at least as large, holds only null and
+        // function pointers, which may be duplicated.
+        std::ptr::copy_nonoverlapping((&raw const VTABLE).cast::<u8>(), driver.cast(), size);
+        Ok(())
     }
-}
-
-/// Populate the caller's vtable at the revision it asked for.
-///
-/// # Safety
-/// The shared FFI safety contracts above apply.
-/// `driver` must point to an `AdbcDriver` allocation of at least the size implied by `version`.
-/// Initialization permits byte-aligned storage; later typed access to the vtable requires its
-/// natural alignment. Unsupported versions are rejected without accessing the vtable.
-unsafe fn init(version: c_int, driver: *mut c_void, error: *mut FFI_AdbcError) -> AdbcStatusCode {
-    // SAFETY: The caller provides the bytes that `version` implies. The table, at least as large,
-    // holds only null and function pointers, which may be duplicated.
-    unsafe {
-        entry(error, &mut || {
-            required_output(driver, "driver")?;
-            let size = match version {
-                ADBC_VERSION_1_1_0 => size_of::<FFI_AdbcDriver>(),
-                ADBC_VERSION_1_0_0 => DRIVER_1_0_0_SIZE,
-                // adbc.h tells callers to retry at a lower revision on NOT_IMPLEMENTED.
-                _ => {
-                    return Err(not_implemented(format!(
-                        "unsupported ADBC version {version}; this driver implements \
-                         {ADBC_VERSION_1_0_0} and {ADBC_VERSION_1_1_0}"
-                    )));
-                }
-            };
-            std::ptr::copy_nonoverlapping((&raw const VTABLE).cast::<u8>(), driver.cast(), size);
-            Ok(())
-        })
-    }
-}
-
-/// The driver's entry point, named after the shared library.
-///
-/// # Unloading
-///
-/// The shared object must never be unloaded. The first `AdbcDatabaseInit` starts a process-global
-/// Tokio runtime (`database::shared_driver`) whose worker threads live for the process;
-/// `AdbcDriver.release` stops nothing, so a `dlclose` leaves those threads executing unmapped code
-/// and crashes with SIGSEGV. The reference C driver manager never unloads
-/// (`ManagedLibrary::Release` is a no-op), but other hosts may.
-///
-/// # Safety
-/// See [`init`].
-#[unsafe(no_mangle)]
-pub(crate) unsafe extern "C" fn AdbcDriverBigqueryInit(
-    version: c_int,
-    driver: *mut c_void,
-    error: *mut FFI_AdbcError,
-) -> AdbcStatusCode {
-    // SAFETY: this entry point forwards the caller's vtable size, output ownership and error
-    // contract.
-    unsafe { init(version, driver, error) }
 }
 
 /// The generic entry point, used by driver managers that were not told a symbol name.
 ///
 /// # Safety
-/// See [`init`]. The unloading constraint on [`AdbcDriverBigqueryInit`] applies here too.
+/// As for [`AdbcDriverBigqueryInit`], which must not be unloaded either.
 #[unsafe(no_mangle)]
 pub(crate) unsafe extern "C" fn AdbcDriverInit(
     version: c_int,
     driver: *mut c_void,
     error: *mut FFI_AdbcError,
 ) -> AdbcStatusCode {
-    // SAFETY: this entry point forwards the caller's vtable size, output ownership and error
-    // contract.
-    unsafe { init(version, driver, error) }
+    // SAFETY: Both entry points have the same contract.
+    unsafe { AdbcDriverBigqueryInit(version, driver, error) }
 }

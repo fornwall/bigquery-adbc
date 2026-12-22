@@ -3,10 +3,10 @@
 use std::sync::OnceLock;
 
 use adbc_core::Driver;
-use adbc_core::error::{AdbcStatusCode, Result};
-use adbc_ffi::{FFI_AdbcDatabase, FFI_AdbcError};
+use adbc_core::error::Result;
+use adbc_ffi::FFI_AdbcDatabase;
 
-use super::guard::entry;
+use super::guard::entry_points;
 use super::handle::{Handle, State, acquire};
 use crate::driver::{BigQueryDatabase, BigQueryDriver};
 use crate::options::{DATABASE, Scope};
@@ -35,22 +35,14 @@ fn shared_driver() -> Result<&'static BigQueryDriver> {
     Ok(DRIVER.get_or_init(|| driver))
 }
 
-/// # Safety
-/// The [shared FFI safety contracts](super) apply.
-pub(super) unsafe extern "C" fn database_init(
-    database: *mut FFI_AdbcDatabase,
-    error: *mut FFI_AdbcError,
-) -> AdbcStatusCode {
-    // SAFETY: The caller upholds the shared contracts for every argument.
-    unsafe {
-        entry(error, &mut || {
-            let exported = acquire(database)?;
-            let mut state = exported.lock()?;
-            let options = state.pending()?.clone();
-            // `new_database_with_opts` takes `&mut self`, hence the clone of the shared driver.
-            *state = State::Ready(shared_driver()?.clone().new_database_with_opts(options)?);
-            Ok(())
-        })
+entry_points! {
+    pub(super) unsafe fn database_init(database: *mut FFI_AdbcDatabase) {
+        let exported = acquire(database)?;
+        let mut state = exported.lock()?;
+        let options = state.pending()?.clone();
+        // `new_database_with_opts` takes `&mut self`, hence the clone of the shared driver.
+        *state = State::Ready(shared_driver()?.clone().new_database_with_opts(options)?);
+        Ok(())
     }
 }
 

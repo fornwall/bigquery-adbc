@@ -16,24 +16,16 @@ use arrow_schema::{ArrowError, Schema};
 use libc::{EACCES, ECANCELED, EEXIST, EINVAL, EIO, ENOENT, ENOMEM, ENOSYS, ENOTSUP, ETIMEDOUT};
 
 use super::error::export_error;
-use super::guard::{catch, required_output, write_out};
+use super::guard::{catch, write_out};
 use crate::error::{chain, driver_defect};
 
-/// Move a driver-produced schema into the caller's out parameter.
-///
-/// A schema the driver itself produced but cannot export is a driver-side failure, not a caller
-/// mistake, so the `ArrowError` becomes `Status::Internal`.
-///
-/// # Safety
-/// `out` must be null or point to writable storage for an `FFI_ArrowSchema`.
-pub(super) unsafe fn write_schema(out: *mut FFI_ArrowSchema, schema: &Schema) -> Result<()> {
-    let exported = FFI_ArrowSchema::try_from(schema).map_err(|failure| {
+/// A schema that the driver produced but cannot export is its own failure, not the caller's.
+pub(super) fn export_schema(schema: &Schema) -> Result<FFI_ArrowSchema> {
+    FFI_ArrowSchema::try_from(schema).map_err(|failure| {
         driver_defect(format_args!(
             "failed to export the schema over the C data interface: {failure}"
         ))
-    })?;
-    // SAFETY: The caller grants writable schema output storage; ownership moves to it on success.
-    unsafe { write_out(out, exported, "schema") }
+    })
 }
 
 struct PrivateData {
@@ -136,10 +128,10 @@ unsafe fn private_data<'a>(stream: *mut FFI_ArrowArrayStream) -> Option<&'a mut 
 /// # Safety
 /// `stream` must satisfy [`private_data`]'s contract. `out` must be null or writable schema storage.
 unsafe extern "C" fn get_schema(stream: *mut FFI_ArrowArrayStream, out: *mut FFI_ArrowSchema) -> c_int {
-    // SAFETY: The caller grants exclusive access to the stream, and write_schema rejects a null out.
+    // SAFETY: The caller grants exclusive access to the stream, and supplies null or writable storage.
     unsafe {
         private_data(stream).map_or(EINVAL, |private| {
-            private.call(|reader| write_schema(out, &reader.schema()))
+            private.call(|reader| write_out(out, "schema", || export_schema(&reader.schema())))
         })
     }
 }
@@ -156,24 +148,22 @@ unsafe extern "C" fn get_next(stream: *mut FFI_ArrowArrayStream, out: *mut FFI_A
         private.clear_error();
     }
     let mut arrow_errno = None;
-    let code = private.call(|reader| {
-        required_output(out, "array")?;
-        let next = reader.next().transpose().map_err(|error| {
-            // Plain Arrow errors with a code of their own, more precise than their ADBC status.
-            arrow_errno = match error {
-                ArrowError::MemoryError(_) => Some(ENOMEM),
-                ArrowError::NotYetImplemented(_) => Some(ENOSYS),
-                _ => None,
-            };
-            adbc_error(&error)
-        });
-        let array = match next? {
-            Some(batch) => FFI_ArrowArray::new(&StructArray::from(batch).into_data()),
-            None => FFI_ArrowArray::empty(),
-        };
-        // SAFETY: Null was rejected, and the caller supplies writable storage.
-        unsafe { out.write_unaligned(array) };
-        Ok(())
+    // SAFETY: The caller supplies null or writable storage.
+    let code = private.call(|reader| unsafe {
+        write_out(out, "array", || {
+            let next = reader.next().transpose().map_err(|error| {
+                // Plain Arrow errors with a code of their own, more precise than their ADBC status.
+                arrow_errno = match error {
+                    ArrowError::MemoryError(_) => Some(ENOMEM),
+                    ArrowError::NotYetImplemented(_) => Some(ENOSYS),
+                    _ => None,
+                };
+                adbc_error(&error)
+            })?;
+            Ok(next.map_or_else(FFI_ArrowArray::empty, |batch| {
+                FFI_ArrowArray::new(&StructArray::from(batch).into_data())
+            }))
+        })
     });
     arrow_errno.unwrap_or(code)
 }

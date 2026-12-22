@@ -5,6 +5,7 @@ use adbc_core::constants::{
     ADBC_STATUS_INVALID_ARGUMENT, ADBC_STATUS_INVALID_STATE, ADBC_STATUS_NOT_FOUND, ADBC_STATUS_NOT_IMPLEMENTED,
     ADBC_STATUS_OK,
 };
+use adbc_core::error::AdbcStatusCode;
 use adbc_core::options::OptionValue;
 use adbc_ffi::FFI_AdbcStatement;
 

@@ -1,5 +1,5 @@
 //! What every entry point does around its driver call: contain panics, report errors, and convert
-//! C arguments.
+//! C arguments and outputs.
 
 use std::any::Any;
 use std::ffi::{CStr, CString, c_char};
@@ -12,11 +12,32 @@ use adbc_ffi::FFI_AdbcError;
 use super::error::export_error;
 use crate::error::{driver_defect, invalid_argument};
 
-/// The body of an entry point: run `call` with its panics contained, and report its error through
-/// `error`.
+/// Defines C entry points. Each runs its block, which is in an unsafe context, through [`entry`],
+/// and has a last parameter that is not listed: the `AdbcError` to report to.
+macro_rules! entry_points {
+    ($(
+        $(#[$attribute:meta])*
+        $visibility:vis unsafe fn $name:ident $(<$handle:ident>)? ($($argument:ident: $type:ty),* $(,)?) $call:block
+    )*) => {$(
+        $(#[$attribute])*
+        ///
+        /// # Safety
+        /// The [shared FFI safety contracts](crate::ffi) apply.
+        $visibility unsafe extern "C" fn $name $(<$handle: $crate::ffi::handle::Handle>)? (
+            $($argument: $type,)*
+            error: *mut adbc_ffi::FFI_AdbcError,
+        ) -> adbc_core::error::AdbcStatusCode {
+            // SAFETY: The caller upholds the shared contracts for every argument.
+            unsafe { $crate::ffi::guard::entry(error, &mut || $call) }
+        }
+    )*};
+}
+
+pub(super) use entry_points;
+
+/// Run `call` with its panics contained, and report its error through `error`.
 ///
-/// `call` is a borrowed trait object so that all entry points share this code, which
-/// docs/BINARY-SIZE.md measures.
+/// `call` is a borrowed trait object so that all entry points share this code.
 ///
 /// # Safety
 /// `error` must satisfy [`export_error`]'s contract.
@@ -53,13 +74,7 @@ pub(super) fn panic_message(cause: &(dyn Any + Send)) -> &str {
 
 /// Replace interior NULs with `?` so a vendor diagnostic survives C string conversion.
 pub(super) fn sanitized_cstring(text: &str) -> CString {
-    CString::new(text).unwrap_or_else(|failure| {
-        let mut bytes = failure.into_vec();
-        for byte in bytes.iter_mut().filter(|byte| **byte == 0) {
-            *byte = b'?';
-        }
-        CString::new(bytes).unwrap_or_default()
-    })
+    CString::new(text.replace('\0', "?")).unwrap_or_default()
 }
 
 /// Borrow a required C string argument.
@@ -137,7 +152,7 @@ pub(super) unsafe fn byte_slice<'a>(ptr: *const u8, len: usize, name: &str) -> R
 ///
 /// # Safety
 /// As for [`write_bytes`].
-pub(super) unsafe fn write_string(value: &str, dst: *mut c_char, length: *mut usize) -> Result<()> {
+pub(super) unsafe fn write_string(value: String, dst: *mut c_char, length: *mut usize) -> Result<()> {
     let value = CString::new(value).map_err(|_| {
         driver_defect(format_args!(
             "an option value contains a NUL, which a C string cannot return"
@@ -176,28 +191,24 @@ pub(super) unsafe fn write_bytes(value: &[u8], dst: *mut u8, length: *mut usize)
     Ok(())
 }
 
-/// Reject a missing output before performing work that the caller cannot collect.
-pub(super) fn required_output<T>(dst: *mut T, name: &str) -> Result<()> {
-    if dst.is_null() {
-        return Err(missing_argument(name));
-    }
-    Ok(())
-}
-
-/// The error for a required pointer argument that is null, shared by every generic caller.
+/// The error for a required pointer argument that is null.
 #[cold]
 pub(super) fn missing_argument(name: &str) -> Error {
     invalid_argument(format!("{name} must not be null"))
 }
 
-/// Write a value into a caller-provided out parameter, rejecting a null pointer.
+/// Write what `produce` returns to `dst`. A null `dst` is refused first, so that no query is billed
+/// for a result that the caller cannot collect.
 ///
 /// # Safety
 /// `dst` must be null or point to writable storage for a `T`, which need not be aligned.
-pub(super) unsafe fn write_out<T>(dst: *mut T, value: T, name: &str) -> Result<()> {
-    required_output(dst, name)?;
-    // SAFETY: null was rejected and the caller guarantees writable storage for T.
-    unsafe { std::ptr::write_unaligned(dst, value) };
+pub(super) unsafe fn write_out<T>(dst: *mut T, name: &str, produce: impl FnOnce() -> Result<T>) -> Result<()> {
+    if dst.is_null() {
+        return Err(missing_argument(name));
+    }
+    let value = produce()?;
+    // SAFETY: Null was rejected, and the caller guarantees writable storage for T.
+    unsafe { dst.write_unaligned(value) };
     Ok(())
 }
 
