@@ -28,7 +28,7 @@ const PIPELINE_APPENDS: usize = 1_000;
 /// append wait for the same table, so they share these attempts: just over three minutes of waits
 /// in the worst case.
 const VISIBILITY_ATTEMPTS: u32 = 20;
-const VISIBILITY_BACKOFF: Schedule = Schedule::new(Duration::from_millis(100), Duration::from_secs(15), 2.0);
+const VISIBILITY_BACKOFF: Schedule = Schedule::new(Duration::from_millis(100), Duration::from_secs(15), 2);
 
 /// Bounds finalizing the stream of a failed ingest, so cleanup cannot hold back its error.
 const ABANDON_TIMEOUT: Duration = Duration::from_secs(10);

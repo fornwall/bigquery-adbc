@@ -1,12 +1,10 @@
 //! The one loop that sends REST requests, what it resends and when, and what a failure tells.
 
+use std::hash::{BuildHasher as _, Hasher as _, RandomState};
 use std::time::Duration;
 
 use adbc_core::error::{Error, Status};
 use bytes::Bytes;
-use google_cloud_gax::backoff_policy::BackoffPolicy;
-use google_cloud_gax::exponential_backoff::ExponentialBackoffBuilder;
-use google_cloud_gax::retry_state::RetryState;
 use reqwest::StatusCode;
 use tokio::time::Instant;
 
@@ -190,11 +188,11 @@ impl RestClient {
 pub(crate) struct Schedule {
     initial: Duration,
     maximum: Duration,
-    scaling: f64,
+    scaling: u32,
 }
 
 impl Schedule {
-    pub(crate) const fn new(initial: Duration, maximum: Duration, scaling: f64) -> Self {
+    pub(crate) const fn new(initial: Duration, maximum: Duration, scaling: u32) -> Self {
         Self {
             initial,
             maximum,
@@ -202,15 +200,17 @@ impl Schedule {
         }
     }
 
+    /// The longest [`Self::delay`] after `failures` failed attempts.
+    fn limit(self, failures: u32) -> Duration {
+        let scaled = self.scaling.saturating_pow(failures.saturating_sub(1));
+        self.initial.saturating_mul(scaled).min(self.maximum)
+    }
+
     /// The jittered delay to wait after `failures` failed attempts.
     pub(crate) fn delay(self, failures: u32) -> Duration {
-        ExponentialBackoffBuilder::new()
-            .with_initial_delay(self.initial)
-            .with_maximum_delay(self.maximum)
-            .with_scaling(self.scaling)
-            .build()
-            .expect("a BigQuery retry schedule names a valid backoff")
-            .on_failure(&RetryState::new(true).set_attempt_count(failures))
+        // Every `RandomState` has keys of its own, so the hash of nothing is a random number.
+        let random = RandomState::new().build_hasher().finish();
+        self.limit(failures).mul_f64(random as f64 / u64::MAX as f64)
     }
 }
 
@@ -272,19 +272,15 @@ pub(crate) struct Timing {
 
 impl Default for Timing {
     fn default() -> Self {
-        let rate_limited = Schedule::new(Duration::from_secs(1), Duration::from_secs(8), 4.0);
+        let rate_limited = Schedule::new(Duration::from_secs(1), Duration::from_secs(8), 4);
         Self {
             service: RetryDelays {
-                transient: Schedule::new(Duration::from_millis(250), Duration::from_secs(2), 4.0),
+                transient: Schedule::new(Duration::from_millis(250), Duration::from_secs(2), 4),
                 rate_limited,
             },
-            prompt: RetryDelays::uniform(Schedule::new(
-                Duration::from_millis(50),
-                Duration::from_millis(400),
-                4.0,
-            )),
+            prompt: RetryDelays::uniform(Schedule::new(Duration::from_millis(50), Duration::from_millis(400), 4)),
             poll: RetryDelays {
-                transient: Schedule::new(Duration::from_millis(100), Duration::from_millis(800), 2.0),
+                transient: Schedule::new(Duration::from_millis(100), Duration::from_millis(800), 2),
                 rate_limited,
             },
             outage: Duration::from_secs(600),

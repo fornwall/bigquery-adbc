@@ -164,7 +164,7 @@ fn append(requests: &mpsc::UnboundedSender<Bytes>, request: Fields, rows: Fields
 /// On a slow link one attempt can take longer than that, so there are at least [`LEAST_ATTEMPTS`].
 pub(crate) const RETRY_TIME: Duration = Duration::from_secs(60);
 const LEAST_ATTEMPTS: u32 = 4;
-const RETRY_BACKOFF: Schedule = Schedule::new(Duration::from_millis(250), Duration::from_secs(4), 2.0);
+const RETRY_BACKOFF: Schedule = Schedule::new(Duration::from_millis(250), Duration::from_secs(4), 2);
 
 /// The repetitions of a call, for [`RETRY_TIME`] from their start.
 #[derive(Debug)]

@@ -24,7 +24,7 @@ pub(crate) const UNREACHABLE_ENDPOINT: &str = "http://127.0.0.1:1";
 /// session keeps seconds: tests give up on it only when they withhold its answer.
 pub(crate) fn short_timing() -> Timing {
     let moment = Duration::from_millis(1);
-    let delays = RetryDelays::uniform(Schedule::new(moment, moment, 2.0));
+    let delays = RetryDelays::uniform(Schedule::new(moment, moment, 2));
     Timing {
         service: delays,
         prompt: delays,

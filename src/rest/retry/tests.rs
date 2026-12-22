@@ -192,7 +192,7 @@ fn an_attempt_that_never_left_is_settled() {
     };
     let request = Request::post_media(UNREACHABLE_ENDPOINT, "text/csv", Body::Stream(&open));
     let pause = Duration::from_millis(20);
-    client.timing.service = RetryDelays::uniform(Schedule::new(pause, pause, 1.0));
+    client.timing.service = RetryDelays::uniform(Schedule::new(pause, pause, 1));
     let failure = runtime
         .block_on(client.call(&UNCANCELLABLE, &request, client.timing.service))
         .unwrap_err();
@@ -276,11 +276,7 @@ fn a_cancel_ends_the_wait_between_attempts() {
         let hour = Duration::from_secs(3600);
         let mut request = Request::post_json(&endpoint, "{}").replayable();
         request.run_to_answer = run_to_answer;
-        let sending = client.call(
-            &operation,
-            &request,
-            RetryDelays::uniform(Schedule::new(hour, hour, 2.0)),
-        );
+        let sending = client.call(&operation, &request, RetryDelays::uniform(Schedule::new(hour, hour, 2)));
         let cancelling = async {
             tokio::time::sleep(Duration::from_millis(100)).await;
             OperationCancelHandle(cancellation).try_cancel().unwrap();
@@ -305,27 +301,16 @@ fn retry_schedules_reach_their_maximum_and_end() {
     let timing = Timing::default();
 
     for (name, schedule, window) in [
-        ("service transient", timing.service.transient, 5.25),
-        ("service rate limited", timing.service.rate_limited, 21.0),
-        ("prompt transient", timing.prompt.transient, 1.05),
-        ("prompt rate limited", timing.prompt.rate_limited, 1.05),
-        ("poll transient", timing.poll.transient, 1.5),
-        ("poll rate limited", timing.poll.rate_limited, 21.0),
+        ("service transient", timing.service.transient, 5_250),
+        ("service rate limited", timing.service.rate_limited, 21_000),
+        ("prompt transient", timing.prompt.transient, 1_050),
+        ("prompt rate limited", timing.prompt.rate_limited, 1_050),
+        ("poll transient", timing.poll.transient, 1_500),
+        ("poll rate limited", timing.poll.rate_limited, 21_000),
     ] {
-        let maximum = schedule.maximum.as_secs_f64();
-        let nominal = |retry: u32| {
-            (schedule.initial.as_secs_f64() * schedule.scaling.powi(i32::try_from(retry).unwrap())).min(maximum)
-        };
-        let last = retries - 1;
-        assert!(
-            nominal(last) >= maximum,
-            "the {name} schedule never reaches its {maximum} s ceiling in {retries} retries"
-        );
-        let total: f64 = (0..retries).map(nominal).sum();
-        assert!(
-            (total - window).abs() < 0.001,
-            "the {name} schedule spends at most {total} s, not the documented {window} s"
-        );
+        assert_eq!(schedule.limit(retries), schedule.maximum, "{name}");
+        let total: Duration = (1..=retries).map(|failures| schedule.limit(failures)).sum();
+        assert_eq!(total, Duration::from_millis(window), "{name}");
     }
 }
 
@@ -333,7 +318,7 @@ fn retry_schedules_reach_their_maximum_and_end() {
 /// limit that doubles up to the maximum.
 #[test]
 fn retry_waits_are_spread_below_a_doubling_limit() {
-    let schedule = Schedule::new(Duration::from_millis(250), Duration::from_secs(1), 2.0);
+    let schedule = Schedule::new(Duration::from_millis(250), Duration::from_secs(1), 2);
     for (failures, limit) in [(1, 250), (2, 500), (3, 1_000), (4, 1_000)] {
         let waits: HashSet<Duration> = (0..32).map(|_| schedule.delay(failures)).collect();
         let longest = waits.iter().max().unwrap();
