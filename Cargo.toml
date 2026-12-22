@@ -138,7 +138,7 @@ arrow-buffer = { version = "60.2.0", default-features = false }
 arrow-data = { version = "60.2.0", default-features = false }
 arrow-schema = { version = "60.2.0", default-features = false }
 # The BigQuery-scoped IPC codec avoids linking the general-purpose arrow-ipc crate.
-flatbuffers = { version = "25.12.19", default-features = false }
+flatbuffers = { version = "26.12.11", default-features = false }
 # Block decoding only; arrow_ipc_bigquery::compression parses the frames.
 lz4_flex = { version = "0.14.2", default-features = false }
 # LZ4 frame header, block and content checksums.
@@ -167,7 +167,7 @@ http-body = { version = "1.1.0", default-features = false }
 # Selects `idna`'s stub back end: URL hosts must be ASCII, so non-ASCII host names are rejected and
 # internationalized ones are spelled in Punycode. ICU4X's normalization would add 130 KB.
 idna_adapter = { version = "=1.0.0", default-features = false }
-libc = { version = "0.2.191", default-features = false }
+libc = { version = "0.2.192", default-features = false }
 # Listed for the `ffi` feature to cap.
 log = { version = "0.4.35", default-features = false }
 percent-encoding = { version = "2.3.2", default-features = false }
@@ -176,7 +176,7 @@ percent-encoding = { version = "2.3.2", default-features = false }
 reqwest = { version = "0.13.5", default-features = false, features = ["http2", "rustls-no-provider", "system-proxy"] }
 # aws-lc-rs supplies the X25519MLKEM768 post-quantum key exchange, which prefer-post-quantum offers
 # first.
-rustls = { version = "0.23.48", default-features = false, features = [
+rustls = { version = "0.23.49", default-features = false, features = [
     "aws_lc_rs",
     "logging",
     "prefer-post-quantum",
@@ -188,11 +188,11 @@ serde = { version = "1.0.230", default-features = false, features = ["derive", "
 serde_json = { version = "1.0.157", default-features = false, features = ["std", "raw_value"] }
 # YAML input for dbt 2.0's Dataproc batch option.
 serde_norway = { version = "0.9.42", default-features = false }
-tokio = { version = "1.54.1", default-features = false, features = ["net", "rt-multi-thread", "sync"] }
+tokio = { version = "1.55.0", default-features = false, features = ["net", "rt-multi-thread", "sync"] }
 # ReaderStream bounds asynchronous CSV upload reads to one chunk at a time.
 tokio-util = { version = "0.7.20", default-features = false, features = ["io"] }
 # Listed for the `ffi` feature to cap.
-tracing = { version = "0.1.44", default-features = false, features = ["std"] }
+tracing = { version = "0.1.45", default-features = false, features = ["std"] }
 
 [dev-dependencies]
 adbc_driver_manager = "0.25.0"
@@ -200,12 +200,14 @@ adbc_driver_manager = "0.25.0"
 arrow-select = { version = "60.2.0", default-features = false }
 # Independent IPC oracle and compressed test fixtures; excluded from the shipped driver.
 arrow-ipc = { version = "60.2.0", default-features = false, features = ["lz4"] }
+# The older release whose types `arrow-ipc` takes. The driver itself uses the newer one above.
+flatbuffers-arrow-ipc = { package = "flatbuffers", version = "25.12.19", default-features = false }
 # Frame encoding for the LZ4 decoder's tests.
 lz4_flex = { version = "0.14.2", default-features = false, features = ["frame"] }
 # Cleartext HTTP/2 server for multiplexing tests.
 h2 = { version = "0.4.21", default-features = false }
 # Paused-clock tests reach upstream's token-cache refresh without waiting it out.
-tokio = { version = "1.54.1", default-features = false, features = ["test-util"] }
+tokio = { version = "1.55.0", default-features = false, features = ["test-util"] }
 
 # Keep file/line backtraces while reducing dependency build time and disk usage.
 [profile.dev.package."*"]

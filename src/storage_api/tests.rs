@@ -215,7 +215,10 @@ fn an_untrusted_certificate_is_refused() {
     let runtime = new_runtime().unwrap();
     let certificate = CertificateDer::from_pem_slice(TEST_CERTIFICATE.as_bytes()).unwrap();
     let key = PrivateKeyDer::from_pem_slice(TEST_PRIVATE_KEY.as_bytes()).unwrap();
-    let config = rustls::ServerConfig::builder()
+    let provider = rustls::crypto::CryptoProvider::get_default().unwrap();
+    let config = rustls::ServerConfig::builder_with_provider(provider.clone())
+        .with_safe_default_protocol_versions()
+        .unwrap()
         .with_no_client_auth()
         .with_single_cert(vec![certificate], key)
         .unwrap();

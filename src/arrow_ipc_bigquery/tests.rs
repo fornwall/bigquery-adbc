@@ -23,7 +23,7 @@ use arrow_ipc::writer::{IpcWriteOptions, StreamWriter};
 use arrow_ipc::{CompressionType, FieldArgs, FieldNode, MessageHeader, SchemaArgs, Type};
 use arrow_schema::{ArrowError, DataType, Field, Fields, IntervalUnit, Schema, SchemaRef, TimeUnit};
 use arrow_select::concat::concat_batches;
-use flatbuffers::{FlatBufferBuilder, UnionWIPOffset, WIPOffset};
+use flatbuffers_arrow_ipc::{FlatBufferBuilder, UnionWIPOffset, WIPOffset};
 
 use super::reader::{decode_record_batch_message, decode_schema};
 use super::writer::{PlannedBatch, encode_schema};
