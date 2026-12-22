@@ -122,7 +122,7 @@ fn submit(run: &Run<'_>, target: &str, path: &str, body: &JsonValue, verdict: &V
         let request = Request::post_json(&url, body).replayable().run_to_answer();
         let submitted = Box::pin(poller.request(request, &context)).await?;
 
-        let name = resource_name(&submitted, what)?;
+        let name = resource_name(&submitted, what).map_err(|failure| poller.may_have_started(failure))?;
         poller.work = format!("{what} {name}");
         let poll_url = poller.resource_url(&name, "");
         let poll_context = format!("poll the BigQuery {what} {name}");

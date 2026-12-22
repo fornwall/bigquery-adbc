@@ -12,7 +12,7 @@ use tokio::time::Instant;
 
 use crate::diag::diag;
 use crate::error::{failure_reason, invalid_data, query_error, with_job_link};
-use crate::rest::jobs::{JobReference, QueryResultsRead};
+use crate::rest::jobs::{JobReference, QueryResultsRead, may_have_run};
 use crate::rest::json::decode_message;
 use crate::rest::retry::retryable_failure;
 
@@ -36,10 +36,10 @@ impl Execution<'_> {
         results: ResultMode,
         complete: &mut QueryResponse,
     ) -> std::result::Result<(), QueryFailure> {
-        let mut reference = complete
-            .job_reference
-            .clone()
-            .ok_or_else(|| invalid_data("an incomplete BigQuery jobs.query response has no job reference to poll"))?;
+        let mut reference = complete.job_reference.clone().ok_or_else(|| {
+            let failure = "an incomplete BigQuery jobs.query response has no job reference to poll";
+            may_have_run(invalid_data(failure))
+        })?;
         let mut max_results = results.max_results(FIRST_JOB_PAGE_ROWS);
         let mut outage = self.client.wait_outage(self.operation);
         async {

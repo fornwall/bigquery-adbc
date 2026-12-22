@@ -107,7 +107,8 @@ async fn execute(
     // No request ID deduplicates a second create, which would run the notebook again.
     let request = Request::post_json(&url, body).run_to_answer();
     let submitted = Box::pin(poller.request(request, &context)).await?;
-    let operation_name = resource_name(&submitted, "Vertex AI notebook execution operation")?;
+    let operation_name = resource_name(&submitted, "Vertex AI notebook execution operation")
+        .map_err(|failure| poller.may_have_started(failure))?;
     // The operation is nested under the job it created. Under any other resource, polling that
     // resource would find no `jobState` and might never end.
     let job_name = operation_name
@@ -115,10 +116,9 @@ async fn execute(
         .map(|(job, _)| job)
         .filter(|job| job.rsplit('/').nth(1) == Some("notebookExecutionJobs"))
         .ok_or_else(|| {
-            invalid_data(format!(
-                "the BigQuery Vertex AI notebook execution operation {operation_name} does not \
-                 name a job; the BigQuery {what} may still be running"
-            ))
+            poller.left_running(invalid_data(format!(
+                "the BigQuery Vertex AI notebook execution operation {operation_name} does not name a job"
+            )))
         })?
         .to_owned();
     poller.work = format!("{what} {job_name}");

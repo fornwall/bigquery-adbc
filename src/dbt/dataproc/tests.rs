@@ -214,18 +214,33 @@ fn a_fatal_poll_says_the_job_may_still_run() {
 }
 
 #[test]
-fn a_refused_submission_is_not_sent_again() {
+fn a_failed_submission_is_not_sent_again() {
     let denied = (403, error_body("accessDenied", "the API is disabled"));
-    for (submission, target) in [
+    let cluster = "cluster dbt-cluster in projects/exec-project/regions/us-central1";
+    let unnamed = ok(json!({"done": true}));
+    for (submission, answer, status, expected) in [
         (
             DataprocJob,
-            "cluster dbt-cluster in projects/exec-project/regions/us-central1",
+            denied.clone(),
+            Status::Unauthorized,
+            [cluster, "the API is disabled"],
         ),
-        (DataprocBatch, PARENT),
+        (
+            DataprocBatch,
+            denied,
+            Status::Unauthorized,
+            [PARENT, "the API is disabled"],
+        ),
+        (
+            DataprocBatch,
+            unnamed,
+            Status::InvalidData,
+            ["no resource name", "may have started"],
+        ),
     ] {
-        let (endpoint, captured) = capture_requests(vec![denied.clone()]);
+        let (endpoint, captured) = capture_requests(vec![answer]);
         let failure = submit(&endpoint, submission, "0").execute_update().unwrap_err();
-        assert_failure(&failure, Status::Unauthorized, &[target, "the API is disabled"]);
+        assert_failure(&failure, status, &expected);
         captured.served(1);
     }
 }

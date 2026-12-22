@@ -91,9 +91,15 @@ impl<'a> LroPoller<'a> {
         failure
     }
 
+    /// Says that the work may have started, when nothing names it.
+    pub(super) fn may_have_started(&self, mut failure: Error) -> Error {
+        let _ = write!(failure.message, "; the BigQuery {} may have started", self.work);
+        failure
+    }
+
     /// Sends `request` unless the deadline has passed, and answers its JSON object. The failure of a
     /// submission, a request that [runs to its answer](Request::run_to_answer), says that the work may
-    /// have started if any attempt may have started it, since nothing names it yet.
+    /// have started if any attempt may have started it.
     pub(super) async fn request(&self, request: Request<'_>, context: &str) -> Result<JsonValue> {
         if self.expired() {
             return Err(self.timeout());
@@ -114,11 +120,12 @@ impl<'a> LroPoller<'a> {
         }
         answer.map_err(|failure| {
             let may_have_started = failure.unsettled && request.run_to_answer;
-            let mut failure = failure.into_error(&format!("failed to {context}"));
+            let failure = failure.into_error(&format!("failed to {context}"));
             if may_have_started {
-                let _ = write!(failure.message, "; the BigQuery {} may have started", self.work);
+                self.may_have_started(failure)
+            } else {
+                failure
             }
-            failure
         })
     }
 

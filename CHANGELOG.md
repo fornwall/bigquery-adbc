@@ -41,7 +41,8 @@ Release notes for bigquery-adbc. The project is experimental and releases may br
   - When IAM refuses a token for the service account that a credential document impersonates, the
     error gives IAM's reason, as it does with `bigquery.impersonate.target_principal`.
   - A credential document without a required field is refused with the name of that field.
-  - A query whose answer the driver could not read may still have run, and the error always says so.
+  - A query or Python model may have run even if the driver cannot read the answer to its submission,
+    or finds no job in it. The error now always says so.
   - `bigquery.error.reason` is also set when a Google API gives its reason only as
     `google.rpc.ErrorInfo`.
   - Bulk ingest refuses a value in the same words for every type: `BigQuery ingest field "day" holds

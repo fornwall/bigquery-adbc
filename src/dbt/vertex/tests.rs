@@ -193,10 +193,12 @@ fn a_create_that_may_have_started_is_not_resent() {
 #[test]
 fn an_operation_without_a_job_is_not_polled() {
     let operation = format!("{PARENT}/operations/op-1");
-    let (endpoint, captured) = capture_requests(vec![ok(json!({"name": operation, "done": true}))]);
-    let failure = templated(&endpoint).execute_update().unwrap_err();
-    assert_failure(&failure, Status::InvalidData, &[&operation, "may still be running"]);
-    captured.served(1);
+    for (name, expected) in [("", "may have started"), (&operation, "may still be running")] {
+        let (endpoint, captured) = capture_requests(vec![ok(json!({"name": name, "done": true}))]);
+        let failure = templated(&endpoint).execute_update().unwrap_err();
+        assert_failure(&failure, Status::InvalidData, &[name, expected]);
+        captured.served(1);
+    }
 }
 
 /// One deadline covers the create operation and the job. Until the operation is done, cancelling

@@ -270,9 +270,8 @@ impl<'a> Execution<'a> {
     ) -> std::result::Result<QueryResponse, QueryFailure> {
         let mut complete = self.submit_query(plan, request_id).await?;
         if complete.job_reference.is_none() && plan.results == ResultMode::Job {
-            return Err(QueryFailure::Request(invalid_data(
-                "BigQuery query requiring a durable job returned without a job reference",
-            )));
+            let failure = invalid_data("BigQuery query requiring a durable job returned without a job reference");
+            return Err(may_have_run(failure).into());
         }
         self.progress.publish_current(complete.total_bytes_processed);
         self.check_errors(&complete)
@@ -313,7 +312,9 @@ impl<'a> Execution<'a> {
                 QueryAnswer::Replayed(job) => QueryResponse::naming(job),
                 QueryAnswer::Rejected(failure) => return Ok(Err(QueryFailure::Rejected(failure))),
             };
-            response.confirm_submitted_job(&project_id, location.as_deref())?;
+            response
+                .confirm_submitted_job(&project_id, location.as_deref())
+                .map_err(may_have_run)?;
             if let Some(reference) = &response.job_reference {
                 operation
                     .register_job(reference, response.job_complete)

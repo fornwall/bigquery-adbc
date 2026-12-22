@@ -2,8 +2,8 @@
 
 use super::*;
 
-/// A partition names its job, and an incomplete query is polled through it. The statement of an answer
-/// that cannot be read may have run.
+/// A partition names its job, and an incomplete query is polled through it. BigQuery took the
+/// statement of every answer here, so it may have run.
 #[test]
 fn an_unusable_query_answer_is_an_error() {
     let jobless = |complete: bool| json!({"jobComplete": complete, "queryId": "jobless-query"});
@@ -12,7 +12,12 @@ fn an_unusable_query_answer_is_an_error() {
         (ResultMode::Job, jobless(false), unnamed),
         (ResultMode::Job, jobless(true), unnamed),
         (ResultMode::Rows, jobless(false), "no job reference to poll"),
-        (ResultMode::Rows, json!("not a response"), "may still have run"),
+        (
+            ResultMode::Rows,
+            json!({"jobComplete": true, "jobReference": {"projectId": "elsewhere", "jobId": "job"}}),
+            "elsewhere",
+        ),
+        (ResultMode::Rows, json!("not a response"), "jobs.query response"),
     ] {
         let (endpoint, captured) = capture_requests(vec![ok(answer)]);
         let options = StatementQueryOptions::default();
@@ -22,7 +27,7 @@ fn an_unusable_query_answer_is_an_error() {
         };
         let failure = run(&endpoint, plan).unwrap_err();
 
-        assert_failure(&failure, Status::InvalidData, &[expected]);
+        assert_failure(&failure, Status::InvalidData, &[expected, "may still have run"]);
         captured.served(1);
     }
 }
