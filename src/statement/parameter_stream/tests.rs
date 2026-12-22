@@ -153,15 +153,15 @@ fn a_cancel_consumes_no_further_row() {
 
 #[test]
 fn a_failed_result_stream_counts_the_rows_that_ran() {
-    for (yielded, message) in [
-        (1, "page request failed"),
+    for (yielded, context) in [
+        (1, ""),
         (
             2,
-            "bound BigQuery parameter row 1 failed after 1 earlier row had already executed: page request failed",
+            "bound BigQuery parameter row 1 failed after 1 earlier row had already executed: ",
         ),
         (
             3,
-            "bound BigQuery parameter row 2 failed after 2 earlier rows had already executed: page request failed",
+            "bound BigQuery parameter row 2 failed after 2 earlier rows had already executed: ",
         ),
     ] {
         let schema = Arc::new(Schema::empty());
@@ -181,7 +181,7 @@ fn a_failed_result_stream_counts_the_rows_that_ran() {
             panic!("expected the original ADBC error");
         };
         let failure = source.downcast_ref::<Error>().unwrap();
-        assert_eq!(failure.message, message);
+        assert_eq!(failure.message, format!("{context}page request failed"));
         assert_eq!(failure.status, Status::Timeout);
         assert_eq!(failure.vendor_code, 504);
         assert_eq!(failure.sqlstate, [72, 89, 84, 48, 48]);

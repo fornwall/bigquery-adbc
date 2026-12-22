@@ -1,7 +1,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use arrow_array::{ArrayRef, Int64Array, RecordBatch, RecordBatchReader, StructArray, UInt8Array};
+use arrow_array::{ArrayRef, Int64Array, RecordBatch, StructArray, UInt8Array};
 use arrow_buffer::{BooleanBuffer, Buffer, NullBuffer, ScalarBuffer};
 use arrow_schema::{ArrowError, Schema, SchemaRef};
 use tokio::sync::{Semaphore, mpsc};
@@ -42,28 +42,6 @@ impl DeliveredBatches {
 
 fn value_batch() -> RecordBatch {
     RecordBatch::try_from_iter([("value", Arc::new(Int64Array::from(vec![42])) as ArrayRef)]).unwrap()
-}
-
-enum TestProducerOutcome {
-    Success,
-    Error,
-    Panic,
-}
-
-fn test_buffered_reader(outcome: TestProducerOutcome) -> (RecordBatch, Box<dyn RecordBatchReader + Send>) {
-    let batch = value_batch();
-    let produced = batch.clone();
-    let runtime = crate::runtime::new_runtime().unwrap();
-    let (_, operation) = operation(&runtime, ClientState::for_test());
-    let reader = super::spawn_result_reader(runtime, batch.schema(), operation, |sink| async move {
-        sink.deliver(produced).await?;
-        match outcome {
-            TestProducerOutcome::Success => Ok(()),
-            TestProducerOutcome::Error => Err(ArrowError::ComputeError("query producer failed".to_owned())),
-            TestProducerOutcome::Panic => panic!("query producer panicked"),
-        }
-    });
-    (batch, reader)
 }
 
 /// Cloned sinks (one per parallel Storage Read stream) share one pipeline: every clone delivers
@@ -154,13 +132,29 @@ fn dropping_a_reader_mid_stream_stops_its_producer() {
 /// A reader yields what its producer buffered, then the producer's outcome: end of stream, its
 /// error, or a panic reported as the driver defect it is rather than a bare `JoinError`.
 fn assert_buffered_reader_reports_producer_outcomes() {
-    for (outcome, expected) in [
-        (TestProducerOutcome::Success, None),
-        (TestProducerOutcome::Error, Some("query producer failed")),
-        (TestProducerOutcome::Panic, Some("query producer panicked")),
-    ] {
-        let panicked = matches!(outcome, TestProducerOutcome::Panic);
-        let (batch, mut reader) = test_buffered_reader(outcome);
+    type Outcome = fn() -> Result<(), ArrowError>;
+    let cases: [(Outcome, _, _); 3] = [
+        (|| Ok(()), None, false),
+        (
+            || Err(ArrowError::ComputeError("query producer failed".to_owned())),
+            Some("query producer failed"),
+            false,
+        ),
+        (
+            || panic!("query producer panicked"),
+            Some("query producer panicked"),
+            true,
+        ),
+    ];
+    for (outcome, expected, panicked) in cases {
+        let batch = value_batch();
+        let produced = batch.clone();
+        let runtime = crate::runtime::new_runtime().unwrap();
+        let (_, operation) = operation(&runtime, ClientState::for_test());
+        let mut reader = super::spawn_result_reader(runtime, batch.schema(), operation, |sink| async move {
+            sink.deliver(produced).await?;
+            outcome()
+        });
         assert_eq!(reader.next().unwrap().unwrap(), batch);
         if let Some(expected) = expected {
             let error = reader.next().unwrap().unwrap_err();
@@ -195,52 +189,40 @@ fn a_reader_works_inside_a_host_runtime() {
         .unwrap();
 }
 
-/// Every column of a decoded Storage Read batch can slice the same IPC message body. The whole
-/// backing allocation stays live, but sharing it among columns must not multiply its charge.
+/// Every column of a decoded Storage Read batch can slice the same IPC message body, and one of a
+/// REST page the same response. The whole allocation stays live however little of it is used, but
+/// sharing it among columns, nested values or validity bitmaps does not multiply its charge.
 #[test]
-fn a_slice_is_charged_its_allocation_once() {
-    const COLUMNS: usize = 9;
-    const ROWS: usize = 16;
+fn an_allocation_is_charged_once_and_in_full() {
     let allocation = Int64Array::from((0..1024 * 1024_i64).collect::<Vec<i64>>());
-    let batch = RecordBatch::try_from_iter((0..COLUMNS).map(|index| {
-        (
-            format!("v{index}"),
-            Arc::new(allocation.slice(index * ROWS, ROWS)) as ArrayRef,
-        )
-    }))
-    .unwrap();
-
-    assert_eq!(buffered_batch_size(&batch), allocation.values().inner().capacity());
+    let retained = allocation.values().inner().capacity();
+    let columns = (0..9).map(|index| {
+        let column = Arc::new(allocation.slice(index * 16, 16)) as ArrayRef;
+        (format!("v{index}"), column)
+    });
+    let sliced = RecordBatch::try_from_iter(columns).unwrap();
     assert!(
-        batch.get_array_memory_size() > QUERY_RESULT_BUFFER_BYTES,
+        sliced.get_array_memory_size() > QUERY_RESULT_BUFFER_BYTES,
         "the fixture no longer shows the difference the slice accounting makes"
     );
-}
+    assert_eq!(buffered_batch_size(&sliced), retained);
 
-#[test]
-fn nested_values_and_shared_validity_are_charged_once() {
-    let allocation = Int64Array::from((0..1024 * 1024_i64).collect::<Vec<i64>>());
     let nulls = NullBuffer::new(BooleanBuffer::from(vec![true, false, true, false]));
-    let retained = allocation.values().inner().capacity() + nulls.buffer().capacity();
-    let column = Arc::new(Int64Array::new(
-        allocation.values().slice(0, nulls.len()),
-        Some(nulls.clone()),
-    )) as ArrayRef;
+    let values = allocation.values().slice(0, nulls.len());
+    let column = Arc::new(Int64Array::new(values, Some(nulls.clone()))) as ArrayRef;
     let structure = StructArray::from(RecordBatch::try_from_iter([("a", column.clone()), ("b", column)]).unwrap());
-    let structure = StructArray::new(structure.fields().clone(), structure.columns().to_vec(), Some(nulls));
-    let batch = RecordBatch::try_from_iter([("nested", Arc::new(structure) as ArrayRef)]).unwrap();
+    let structure = StructArray::new(
+        structure.fields().clone(),
+        structure.columns().to_vec(),
+        Some(nulls.clone()),
+    );
+    let nested = RecordBatch::try_from_iter([("nested", Arc::new(structure) as ArrayRef)]).unwrap();
+    assert_eq!(buffered_batch_size(&nested), retained + nulls.buffer().capacity());
 
-    assert_eq!(buffered_batch_size(&batch), retained);
-}
-
-#[test]
-fn a_slice_of_a_response_is_charged_all_of_it() {
     let response = Buffer::from(bytes::Bytes::from(vec![7_u8; 8 * 1024 * 1024]));
     let column = UInt8Array::new(ScalarBuffer::new(response.slice_with_length(32, 1), 0, 1), None);
-    let batch = RecordBatch::try_from_iter([("value", Arc::new(column) as ArrayRef)]).unwrap();
-
-    assert_eq!(buffered_batch_size(&batch), response.capacity());
-    assert_eq!(response.capacity(), 8 * 1024 * 1024);
+    let of_response = RecordBatch::try_from_iter([("value", Arc::new(column) as ArrayRef)]).unwrap();
+    assert_eq!(buffered_batch_size(&of_response), 8 * 1024 * 1024);
 }
 
 #[test]

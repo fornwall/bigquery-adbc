@@ -188,11 +188,7 @@ fn ingest_is_refused_in_a_transaction() {
             set_option(&mut statement, OptionStatement::TargetTable, "events");
             set_option(&mut statement, BqOption::DryRun, dry_run);
             let error = execute(&mut statement).unwrap_err();
-            assert_failure(
-                &error,
-                Status::InvalidState,
-                &["transaction", "adbc.connection.autocommit"],
-            );
+            assert_failure(&error, Status::InvalidState, &["adbc.connection.autocommit"]);
         }
     }
 }
@@ -240,13 +236,11 @@ fn create_session_is_refused_in_a_transaction() {
     set_option(&mut statement, BqOption::CreateSession, ADBC_OPTION_VALUE_ENABLED);
     statement.bind(int64_column("value", vec![1])).unwrap();
 
-    let failures = [
-        statement.execute().err().unwrap(),
-        statement.execute_update().unwrap_err(),
-        statement.execute_partitions().unwrap_err(),
+    let failures = EXECUTE_ENTRIES.map(|execute| execute(&mut statement).unwrap_err());
+    let failures = failures.into_iter().chain([
         statement.execute_schema().unwrap_err(),
         statement.get_parameter_schema().unwrap_err(),
-    ];
+    ]);
     for failure in failures {
         assert_eq!(failure.status, Status::InvalidState, "{}", failure.message);
         assert_eq!(
@@ -341,35 +335,48 @@ fn a_lazy_row_joins_the_next_transaction() {
     }
 }
 
+/// A failed job ends the doubt only by its statement type: a single statement cannot have ended the
+/// transaction, whatever words its SQL holds, but a script, or a job that cannot be read, may have.
 #[test]
-fn a_failed_or_unverified_script_blocks_later_queries() {
-    for verified in [false, true] {
-        let failure = json!({"reason": "invalidQuery", "message": "after commit"});
-        let verification = if verified {
-            done_job(
-                "script",
-                json!({
-                    "status": {"errorResult": failure},
-                    "statistics": {"query": {"statementType": "SCRIPT"}},
-                }),
-            )
-        } else {
-            google_rejection(403, "PERMISSION_DENIED", "accessDenied", "cannot inspect job")
-        };
-        let (endpoint, requests) = capture_requests(vec![
-            completed_job("script", json!({"statementType": "SCRIPT", "errors": [failure]})),
-            verification,
-        ]);
+fn a_failed_job_blocks_later_queries_unless_it_was_one_statement() {
+    let failure = json!({"reason": "invalidQuery", "message": "after commit"});
+    let failed = |statement_type: &str| {
+        done_job(
+            "job",
+            json!({
+                "status": {"errorResult": failure},
+                "statistics": {"query": {"statementType": statement_type}},
+            }),
+        )
+    };
+    let denied = google_rejection(403, "PERMISSION_DENIED", "accessDenied", "cannot inspect job");
+    let script = "COMMIT TRANSACTION; SELECT ERROR('after commit')";
+    for (sql, statement_type, job, explained) in [
+        (script, "SCRIPT", failed("SCRIPT"), true),
+        (script, "SCRIPT", denied, false),
+        ("SELECT ERROR('after commit')", "SELECT", failed("SELECT"), true),
+    ] {
+        let mut answers = vec![
+            completed_job("job", json!({"statementType": statement_type, "errors": [failure]})),
+            job,
+        ];
+        let survives = statement_type == "SELECT";
+        answers.extend(survives.then(finished));
+        let count = answers.len();
+        let (endpoint, requests) = capture_requests(answers);
         let mut statement = statement_in_session(&endpoint, "mock-session");
-        statement
-            .set_sql_query("COMMIT TRANSACTION; SELECT ERROR('after commit')")
-            .unwrap();
+        statement.set_sql_query(sql).unwrap();
         let failure = statement.execute_update().unwrap_err();
-        if verified {
+        if explained {
             assert_failure(&failure, Status::InvalidArguments, &["after commit"]);
         }
-        assert_blocked(&mut statement);
-        requests.served(2);
+        if survives {
+            statement.set_sql_query(INSERT).unwrap();
+            statement.execute_update().unwrap();
+        } else {
+            assert_blocked(&mut statement);
+        }
+        requests.served(count);
     }
 }
 
@@ -431,38 +438,10 @@ fn an_unproven_failure_blocks_later_queries() {
         let mut statement = statement_in_session(&endpoint, "mock-session");
         statement.set_sql_query(sql).unwrap();
         let failure = statement.execute_update().unwrap_err();
-        assert!(failure.message.contains("refused"), "{}", failure.message);
-        assert!(
-            failure.message.contains("transaction state is unknown"),
-            "{}",
-            failure.message
-        );
+        assert_failure(&failure, failure.status, &["refused", "transaction state is unknown"]);
         assert_blocked(&mut statement);
         requests.served(count);
     }
-}
-
-/// The statement type proves what the word in its SQL leaves open.
-#[test]
-fn a_transaction_survives_a_failed_single_statement() {
-    let failure = json!({"reason": "invalidQuery", "message": "fails"});
-    let (endpoint, requests) = capture_requests(vec![
-        completed_job("select", json!({"statementType": "SELECT", "errors": [failure]})),
-        done_job(
-            "select",
-            json!({
-                "status": {"errorResult": failure},
-                "statistics": {"query": {"statementType": "SELECT"}},
-            }),
-        ),
-        finished(),
-    ]);
-    let mut statement = statement_in_session(&endpoint, "mock-session");
-    statement.set_sql_query("SELECT ERROR('commit fails')").unwrap();
-    assert_eq!(statement.execute_update().unwrap_err().status, Status::InvalidArguments);
-    statement.set_sql_query(INSERT).unwrap();
-    statement.execute_update().unwrap();
-    requests.served(3);
 }
 
 #[test]

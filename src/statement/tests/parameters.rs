@@ -4,45 +4,25 @@ use super::*;
 use crate::test_support::http::{capture_requests, error_body};
 use crate::types::MAX_SCHEMA_NESTING_DEPTH;
 
-/// Check the serialized parameter values, types, and mode. Positional is the default;
-/// `bigquery.query.parameter_mode` selects named parameters, which carry the bound column name.
+/// Parameters are positional by default; named ones carry the bound column's name.
 #[test]
 fn bound_values_are_sent_with_type_and_mode() {
-    for (mode, sql, column, expected_mode, expected_parameters) in [
-        (
-            None,
-            "SELECT ? AS answer",
-            "value",
-            "POSITIONAL",
-            json!([{"parameterType": {"type": "INT64"}, "parameterValue": {"value": "7"}}]),
-        ),
-        (
-            Some(ParameterMode::Named),
-            "SELECT @answer AS answer",
-            "answer",
-            "NAMED",
-            json!([{
-                "name": "answer",
-                "parameterType": {"type": "INT64"},
-                "parameterValue": {"value": "7"},
-            }]),
-        ),
-    ] {
-        let (endpoint, requests) = capture_requests(vec![completed_job("job", json!({}))]);
-        let mut statement = test_query_at(&endpoint, sql);
-        if let Some(mode) = mode {
-            set_option(&mut statement, BqOption::ParameterMode, mode.as_str());
-        }
-        statement.bind(int64_column(column, vec![7])).unwrap();
-        statement.execute_update().unwrap();
+    let (endpoint, requests) = capture_requests(vec![completed_job("job", json!({})); 2]);
+    let mut statement = test_query_at(&endpoint, "SELECT ? AS answer");
+    statement.bind(int64_column("answer", vec![7])).unwrap();
+    statement.execute_update().unwrap();
+    statement.set_sql_query("SELECT @answer AS answer").unwrap();
+    set_option(&mut statement, BqOption::ParameterMode, "named");
+    statement.bind(int64_column("answer", vec![7])).unwrap();
+    statement.execute_update().unwrap();
 
-        let requests = requests.served(1);
-        assert_eq!(requests[0].body["parameterMode"], expected_mode);
-        assert_eq!(
-            requests[0].body["queryParameters"], expected_parameters,
-            "{expected_mode}"
-        );
-    }
+    let requests = requests.served(2);
+    let mut parameter = json!({"parameterType": {"type": "INT64"}, "parameterValue": {"value": "7"}});
+    assert_eq!(requests[0].body["parameterMode"], "POSITIONAL");
+    assert_eq!(requests[0].body["queryParameters"], json!([parameter]));
+    parameter["name"] = json!("answer");
+    assert_eq!(requests[1].body["parameterMode"], "NAMED");
+    assert_eq!(requests[1].body["queryParameters"], json!([parameter]));
 }
 
 /// `bind` and `bind_stream` draw the C ABI import's line: the deepest schema
@@ -266,12 +246,10 @@ fn a_type_refusal_names_an_untyped_null() {
         RecordBatch::try_new(Arc::new(schema), vec![column]).unwrap()
     };
     let mut failures = Vec::new();
-    statement.bind(nulls(1)).unwrap();
-    failures.push(statement.execute().err().unwrap());
-    statement.bind(nulls(1)).unwrap();
-    failures.push(statement.execute_update().unwrap_err());
-    statement.bind(nulls(1)).unwrap();
-    failures.push(statement.execute_partitions().unwrap_err());
+    for execute in EXECUTE_ENTRIES {
+        statement.bind(nulls(1)).unwrap();
+        failures.push(execute(&mut statement).unwrap_err());
+    }
     // An empty binding is described by a dry run typed from its schema.
     statement.bind(nulls(0)).unwrap();
     failures.push(statement.execute().err().unwrap());
@@ -301,17 +279,12 @@ fn a_type_refusal_names_an_untyped_null() {
 #[test]
 fn an_unbound_placeholder_error_asks_for_a_bind() {
     let refusal = "Positional parameters are not supported at [1:8]";
-    let rejection = || google_rejection(400, "INVALID_ARGUMENT", "invalidQuery", refusal);
-    let (endpoint, requests) = capture_requests(vec![rejection(), rejection(), rejection()]);
+    let rejection = google_rejection(400, "INVALID_ARGUMENT", "invalidQuery", refusal);
+    let (endpoint, requests) = capture_requests(vec![rejection; 3]);
     let mut statement = test_query_at(&endpoint, "SELECT ?");
-    let failures = [
-        statement.execute().err().unwrap(),
-        statement.execute_update().unwrap_err(),
-        statement.execute_partitions().unwrap_err(),
-    ];
-    for failure in failures {
+    for execute in EXECUTE_ENTRIES {
         assert_failure(
-            &failure,
+            &execute(&mut statement).unwrap_err(),
             Status::InvalidArguments,
             &[
                 refusal,

@@ -76,14 +76,21 @@ fn a_dry_run_may_have_no_result_columns() {
 }
 
 #[test]
-fn describing_a_select_requires_its_schema() {
-    for query in [json!({"statementType": "SELECT"}), serde_json::Value::Null] {
-        let (endpoint, requests) = capture_requests(vec![dry_run_answer(query)]);
-        let mut statement = test_query_at(&endpoint, "SELECT 1");
+fn a_description_requires_its_statistics() {
+    let without_statistics = ok(json!({"statistics": {}, "status": {"state": "DONE"}}));
+    let (endpoint, requests) = capture_requests(vec![
+        dry_run_answer(json!({"statementType": "SELECT"})),
+        dry_run_answer(serde_json::Value::Null),
+        without_statistics,
+    ]);
+    let mut statement = test_query_at(&endpoint, "SELECT 1");
+    for _ in 0..2 {
         let failure = statement.execute_schema().unwrap_err();
         assert_failure(&failure, Status::InvalidData, &["without a result schema"]);
-        requests.join().unwrap();
     }
+    let failure = statement.get_parameter_schema().unwrap_err();
+    assert_failure(&failure, Status::InvalidData, &["without query statistics"]);
+    requests.served(3);
 }
 
 /// Describing a statement needs no values, so one that was never bound, or whose binding an earlier
@@ -110,39 +117,14 @@ fn an_unbound_statement_can_be_described() {
     }
 }
 
-#[test]
-fn a_query_without_parameters_has_an_empty_schema() {
-    let (endpoint, requests) = capture_requests(vec![dry_run_answer(json!({"statementType": "SELECT"}))]);
-    let mut statement = test_query_at(&endpoint, "SELECT 1");
-    statement.prepare().unwrap();
-    for _ in 0..2 {
-        let schema = statement.get_parameter_schema().unwrap();
-        assert!(schema.fields().is_empty());
-    }
-    requests.served(1);
-}
-
-#[test]
-fn a_parameter_schema_requires_query_statistics() {
-    let (endpoint, requests) = capture_requests(vec![ok(json!({
-        "statistics": {}, "status": {"state": "DONE"}
-    }))]);
-    let statement = test_query_at(&endpoint, "SELECT 1");
-    let failure = statement.get_parameter_schema().unwrap_err();
-    assert_failure(&failure, Status::InvalidData, &["without query statistics"]);
-    requests.join().unwrap();
-}
-
 /// The parameter schema costs one dry run per configuration, not one per call: a driver manager
 /// that asks before every execute would otherwise double the latency of every query.
 #[test]
 fn the_parameter_schema_is_cached_until_a_change() {
-    let (endpoint, requests) = capture_requests(vec![
-        dry_run_answer(json!({"undeclaredQueryParameters": [
-            {"name": "answer", "parameterType": {"type": "INT64"}}
-        ]}));
-        3
-    ]);
+    let undeclared = json!([{"name": "answer", "parameterType": {"type": "INT64"}}]);
+    let mut answers = vec![dry_run_answer(json!({"undeclaredQueryParameters": undeclared})); 3];
+    answers.push(dry_run_answer(json!({"statementType": "SELECT"})));
+    let (endpoint, requests) = capture_requests(answers);
     let mut statement = test_query_at(&endpoint, "SELECT @answer AS answer");
 
     let schema = statement.get_parameter_schema().unwrap();
@@ -157,7 +139,12 @@ fn the_parameter_schema_is_cached_until_a_change() {
     set_option(&mut statement, BqOption::ParameterMode, ParameterMode::Named.as_str());
     statement.get_parameter_schema().unwrap();
 
-    requests.served(3);
+    // A query without parameters has an empty schema, which is remembered too.
+    statement.set_sql_query("SELECT 1").unwrap();
+    for _ in 0..2 {
+        assert!(statement.get_parameter_schema().unwrap().fields().is_empty());
+    }
+    requests.served(4);
 }
 
 #[test]
@@ -240,14 +227,6 @@ fn the_parameter_schema_does_not_end_a_drain() {
     assert_progress(&statement, 7.0);
 
     // The second parameter set still runs, and the stream still ends of its own accord.
-    assert_eq!(
-        reader
-            .next()
-            .expect("the second parameter set still runs")
-            .unwrap()
-            .num_rows(),
-        1
-    );
-    assert!(reader.next().is_none());
+    assert_eq!(row_count(reader), 1);
     requests.served(4);
 }

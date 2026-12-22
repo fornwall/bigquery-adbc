@@ -14,8 +14,8 @@ use crate::options::{
 };
 use crate::test_support::arrow::{bigquery_typed, ipc_schema, typed};
 use crate::test_support::http::{
-    CapturedRequest, CapturedServer, capture_requests, capture_requests_responding, completed_job, done_job,
-    google_rejection, job_reference, ok,
+    CapturedRequest, capture_requests, capture_requests_responding, completed_job, done_job, google_rejection,
+    job_reference, ok,
 };
 use crate::transaction::tests::{finish_keeping_session, is_open_in, open_in};
 

@@ -4,26 +4,6 @@ use super::*;
 use crate::test_support::driver::unlocated_connection_at;
 use crate::test_support::http::error_body;
 
-/// Serves `count` requests of destination-table query jobs: each `jobs.insert` is answered done,
-/// and each results poll with `results`.
-fn capture_destination_jobs(count: usize, results: serde_json::Value) -> (String, CapturedServer) {
-    let mut job_reference = serde_json::Value::Null;
-    capture_requests_responding(count, move |request| {
-        if request.body.get("jobReference").is_some() {
-            job_reference = request.body["jobReference"].clone();
-            return Some(ok(json!({
-                "jobReference": job_reference,
-                "statistics": {"query": {"statementType": "SELECT"}},
-                "status": {"state": "DONE"}
-            })));
-        }
-        let mut answer = results.clone();
-        answer["jobComplete"] = json!(true);
-        answer["jobReference"] = job_reference.clone();
-        Some(ok(answer))
-    })
-}
-
 #[test]
 fn both_job_routes_send_the_reservation() {
     for dry_run in [false, true] {
@@ -66,26 +46,30 @@ fn both_job_routes_send_the_reservation() {
 /// destination table (observed, not documented), so the rows the query wrote are unknown.
 #[test]
 fn a_destination_query_returns_no_rows() {
-    let (endpoint, requests) = capture_destination_jobs(
-        8,
-        json!({
-            "schema": integer_schema("value"),
-            "rows": [{"f": [{"v": "7"}]}],
-            "pageToken": "must-not-be-fetched",
-            "totalRows": "6"
-        }),
-    );
+    let mut reference = serde_json::Value::Null;
+    let (endpoint, requests) = capture_requests_responding(8, move |request| {
+        let submitted = request.body.get("jobReference");
+        reference = submitted.unwrap_or(&reference).clone();
+        Some(ok(if submitted.is_some() {
+            json!({
+                "jobReference": reference,
+                "statistics": {"query": {"statementType": "SELECT"}},
+                "status": {"state": "DONE"}
+            })
+        } else {
+            json!({
+                "jobComplete": true,
+                "jobReference": reference,
+                "schema": integer_schema("value"),
+                "rows": [{"f": [{"v": "7"}]}],
+                "pageToken": "must-not-be-fetched",
+                "totalRows": "6"
+            })
+        }))
+    });
     let mut statement = test_statement_at(&endpoint);
-    set_option(
-        &mut statement,
-        BqOption::DestinationTable,
-        "fixture-project.data.result",
-    );
-    set_option(
-        &mut statement,
-        BqOption::WriteDisposition,
-        WriteDisposition::WriteAppend,
-    );
+    set_option(&mut statement, BqOption::DestinationTable, "data.result");
+    set_option(&mut statement, BqOption::WriteDisposition, "WRITE_APPEND");
     statement.set_sql_query("SELECT 7 AS value").unwrap();
     let (mut reader, affected) = statement.execute_with_rows_affected().unwrap();
     assert!(reader.next().is_none());
@@ -195,8 +179,6 @@ fn a_finished_job_is_not_cancelled() {
 #[test]
 fn a_cancelled_drain_reports_the_cancellation() {
     let (release, released) = std::sync::mpsc::channel::<()>();
-    // Wait until the server receives the page request before cancelling. A connection alone
-    // is insufficient: reqwest can be cancelled between connecting and writing the request.
     let (reached, reached_by_the_server) = std::sync::mpsc::channel::<()>();
     let mut page = 0_usize;
     let (endpoint, requests) = capture_requests_responding(2, move |_request| {
@@ -208,17 +190,14 @@ fn a_cancelled_drain_reports_the_cancellation() {
                     "schema": integer_schema("value"),
                     "rows": [{"f": [{"v": "1"}]}],
                     "pageToken": "second-page",
-                    // Complete statistics, so the driver needs no best-effort `jobs.get` and the
-                    // held request below is the result page itself.
+                    // Complete statistics, so the held request below is the page, not a `jobs.get`.
                     "statementType": "SELECT",
                     "totalBytesBilled": "0",
                     "totalSlotMs": "0"
                 }),
             ));
         }
-        // The next result page has reached the server and is held until the test has cancelled,
-        // so the drain is provably still in flight when the cancellation lands, and is then
-        // dropped unanswered.
+        // Held until the test has cancelled, then dropped unanswered.
         reached.send(()).ok();
         released.recv().ok();
         None
@@ -228,31 +207,27 @@ fn a_cancelled_drain_reports_the_cancellation() {
     let mut reader = statement.execute().unwrap();
     assert_eq!(reader.next().unwrap().unwrap().num_rows(), 1);
 
-    // The prefetched second page is now on the wire and held, so the cancel below cannot race
-    // the connect.
-    reached_by_the_server
-        .recv()
-        .expect("the prefetched second page request reached the server");
+    // The drain is in flight only once the server has the request, not when it is connected to.
+    reached_by_the_server.recv().unwrap();
     statement.get_cancel_handle().try_cancel().unwrap();
     release.send(()).ok();
 
-    let failure = reader
-        .next()
-        .expect("a cancelled drain reports the cancellation instead of ending")
-        .unwrap_err();
+    let failure = reader.next().unwrap().unwrap_err();
     assert!(failure.to_string().contains("cancelled"), "{failure}");
     drop(reader);
     requests.served(2);
 }
 
 /// adbc.h: `AdbcStatementPrepare` "invalidates any prior result sets", exactly as executing one
-/// does, so it supersedes whatever is still running on the statement. A statement with no query
-/// is refused first: nothing was prepared, so nothing is invalidated.
+/// does, so it supersedes whatever is still running on the statement. A call that is refused before
+/// it does anything invalidates nothing.
 #[test]
-fn prepare_cancels_the_running_operation() {
+fn only_an_accepted_prepare_cancels_the_running_operation() {
     let mut statement = test_statement();
     let earlier = statement.cancellation.begin();
     assert_eq!(statement.prepare().unwrap_err().status, Status::InvalidState);
+    set_option(&mut statement, OptionStatement::TargetTable, "events");
+    assert_eq!(statement.execute_schema().unwrap_err().status, Status::InvalidState);
     earlier.check().unwrap();
 
     statement.set_sql_query("SELECT 1").unwrap();
@@ -280,13 +255,4 @@ fn execute_schema_cancels_unread_parameter_rows() {
     assert_eq!(source.downcast_ref::<Error>().unwrap().status, Status::Cancelled);
     assert!(reader.next().is_none());
     requests.served(1);
-}
-
-#[test]
-fn a_refused_execute_schema_cancels_nothing() {
-    let mut statement = test_statement();
-    set_option(&mut statement, OptionStatement::TargetTable, "events");
-    let earlier = statement.cancellation.begin();
-    assert_eq!(statement.execute_schema().unwrap_err().status, Status::InvalidState);
-    earlier.check().unwrap();
 }

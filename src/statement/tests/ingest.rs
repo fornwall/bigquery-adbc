@@ -3,21 +3,16 @@
 
 use super::*;
 
-/// A bulk-ingest statement with `bigquery.query.dry_run` set, targeting the test
-/// connection whose endpoint is unroutable: every local check runs, and the first request
-/// fails.
-fn dry_run_ingest_statement() -> BigQueryStatement {
-    let mut statement = test_statement();
-    set_option(&mut statement, OptionStatement::TargetDbSchema, "scratch");
+/// A statement that ingests into `dataset.events`.
+fn ingest_statement_at(endpoint: &str) -> BigQueryStatement {
+    let mut statement = test_statement_at(endpoint);
     set_option(&mut statement, OptionStatement::TargetTable, "events");
-    set_option(&mut statement, BqOption::DryRun, "true");
+    set_option(&mut statement, OptionStatement::TargetDbSchema, "dataset");
     statement
 }
 
 fn empty_ingest_statement_at(endpoint: &str) -> BigQueryStatement {
-    let mut statement = test_statement_at(endpoint);
-    set_option(&mut statement, OptionStatement::TargetTable, "events");
-    set_option(&mut statement, OptionStatement::TargetDbSchema, "dataset");
+    let mut statement = ingest_statement_at(endpoint);
     bind_no_rows(&mut statement);
     statement
 }
@@ -36,27 +31,22 @@ fn table_created() -> (u16, serde_json::Value) {
     }))
 }
 
-/// A dry run reads only the bound schema, so every entry point reports its errors (here a column
-/// name BigQuery cannot accept) without contacting BigQuery, and leaves the statement bound for
-/// the real ingest.
+/// A dry run reads only the bound schema, so every entry point reports that nothing is bound, or a
+/// column name BigQuery cannot accept, without contacting BigQuery, and leaves the statement bound
+/// for the real ingest.
 #[test]
 fn a_dry_run_ingest_checks_the_schema_locally() {
     for execute in EXECUTE_ENTRIES {
-        let mut statement = dry_run_ingest_statement();
-        statement.bind(int64_column("1invalid", vec![1])).unwrap();
+        let mut statement = ingest_statement_at(crate::test_support::UNREACHABLE_ENDPOINT);
+        set_option(&mut statement, BqOption::DryRun, "true");
+        let error = execute(&mut statement).unwrap_err();
+        assert_failure(&error, Status::InvalidState, &["bind"]);
 
+        statement.bind(int64_column("1invalid", vec![1])).unwrap();
         let error = execute(&mut statement).unwrap_err();
         assert_failure(&error, Status::InvalidArguments, &["1invalid"]);
         assert!(statement.parameters.schema().is_some());
     }
-}
-
-#[test]
-fn dry_run_ingest_requires_bound_data() {
-    // There is no schema to validate until something is bound, so the dry run reports the
-    // same missing-data error a real ingest would.
-    let error = dry_run_ingest_statement().execute_update().unwrap_err();
-    assert_failure(&error, Status::InvalidState, &["bind"]);
 }
 
 /// Create is one atomic table insertion: it does not first read the target, and even an empty
@@ -84,18 +74,11 @@ fn execute_reports_the_ingested_row_count() {
 
 #[test]
 fn creating_an_existing_table_is_already_exists() {
-    let (endpoint, requests) = capture_requests(vec![google_rejection(
-        409,
-        "ALREADY_EXISTS",
-        "",
-        "table already exists",
-    )]);
-    let mut statement = empty_ingest_statement_at(&endpoint);
-
-    let error = statement.execute_update().unwrap_err();
+    let refusal = google_rejection(409, "ALREADY_EXISTS", "", "table already exists");
+    let (endpoint, requests) = capture_requests(vec![refusal]);
+    let error = empty_ingest_statement_at(&endpoint).execute_update().unwrap_err();
     assert_eq!(error.status, Status::AlreadyExists);
-    let requests = requests.served(1);
-    assert!(requests[0].line.starts_with("POST "));
+    assert!(requests.served(1)[0].line.starts_with("POST "));
 }
 
 /// Every mode but create inspects the target, validating an existing one and creating a missing

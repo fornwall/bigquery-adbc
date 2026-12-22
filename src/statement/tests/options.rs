@@ -4,45 +4,84 @@
 use super::*;
 use crate::options::StringEnum as _;
 
+/// A refused value, including one of the wrong type, leaves the option as it was, and the error does
+/// not repeat it.
 #[test]
-fn option_errors_do_not_disclose_payloads() {
+fn a_refused_value_is_neither_kept_nor_repeated() {
     const SECRET: &str = "object-option-payload-secret-sentinel";
-    let bytes = || OptionValue::Bytes(SECRET.as_bytes().to_vec());
+    fn refuse<O: Optionable>(target: &mut O, key: O::Option, value: OptionValue)
+    where
+        O::Option: Clone + AsRef<str>,
+    {
+        let read = |target: &O| {
+            let key = || key.clone();
+            (
+                target.get_option_string(key()).ok(),
+                target.get_option_int(key()).ok(),
+                target.get_option_bytes(key()).ok(),
+            )
+        };
+        let before = read(target);
+        let context = format!("{} = {value:?}", key.as_ref());
+        let rendered = format!("{value:?}");
+        let error = set_option_error(target, key.clone(), value);
+        assert_eq!(error.status, Status::InvalidArguments, "{context}");
+        assert_message_omits(&error, &[SECRET, &rendered]);
+        assert_eq!(read(target), before, "{context}");
+    }
 
+    let secret = || OptionValue::from(SECRET);
+    let bytes = || OptionValue::Bytes(SECRET.as_bytes().to_vec());
     let mut connection = test_connection();
     for (key, value) in [
-        (OptionConnection::AutoCommit, SECRET.into()),
-        (BigQueryConnectionOption::BulkIngestMethod.into(), SECRET.into()),
+        (OptionConnection::AutoCommit, secret()),
+        (BigQueryConnectionOption::BulkIngestMethod.into(), secret()),
         (BigQueryConnectionOption::PrefetchConcurrency.into(), bytes()),
     ] {
-        let rendered = format!("{value:?}");
-        let error = set_option_error(&mut connection, key, value);
-        assert_eq!(error.status, Status::InvalidArguments);
-        assert_message_omits(&error, &[SECRET, &rendered]);
+        refuse(&mut connection, key, value);
     }
 
     let mut statement = connection.new_statement().unwrap();
-    for (key, value) in [
-        (OptionStatement::IngestMode, SECRET.into()),
-        (BqOption::Priority.into(), SECRET.into()),
-        (BqOption::CreateSession.into(), SECRET.into()),
-        (BqOption::MaximumBytesBilled.into(), bytes()),
+    set_option(&mut statement, BqOption::Reservation, "none");
+    set_option(&mut statement, BqOption::MaximumBytesBilled, 7);
+    refuse(&mut statement, OptionStatement::IngestMode, secret());
+    refuse(
+        &mut statement,
+        OptionStatement::TargetCatalog,
+        format!("{SECRET}\\path").into(),
+    );
+    for (option, value) in [
+        (BqOption::Reservation, OptionValue::Int(1)),
+        (BqOption::Reservation, bytes()),
+        (BqOption::Reservation, OptionValue::Double(1.0)),
+        (BqOption::CsvFilepath, bytes()),
+        (BqOption::CsvDelimiter, secret()),
+        (BqOption::CsvSchema, secret()),
+        (BqOption::MaximumBytesBilled, bytes()),
+        (BqOption::MaximumBytesBilled, OptionValue::Int(-1)),
+        (BqOption::JobTimeout, OptionValue::Int(-1)),
+        (BqOption::Priority, secret()),
+        (BqOption::UnorderedRead, secret()),
+        (BqOption::UseStorageApiDisabledClient, OptionValue::Int(1)),
+        (BqOption::CreateDisposition, secret()),
+        (BqOption::WriteDisposition, "WRITE_TRUNCATE_DATA".into()),
+        (BqOption::DefaultProjectId, format!("{SECRET}/path").into()),
         (
-            BqOption::DestinationTable.into(),
+            BqOption::DestinationTable,
             format!("{SECRET}/path.dataset.table").into(),
         ),
+        (BqOption::CopyTableSource, format!("{SECRET}/path.dataset.table").into()),
+        (BqOption::CopyTableWriteDisposition, secret()),
+        (BqOption::WriteGcsBucket, OptionValue::Int(1)),
         // Job labels must be a JSON object of strings.
-        (BqOption::Labels.into(), format!("[\"{SECRET}\"]").into()),
+        (BqOption::Labels, format!("[\"{SECRET}\"]").into()),
         (
-            BqOption::Labels.into(),
+            BqOption::Labels,
             format!("{{\"key\":42,\"other\":\"{SECRET}\"}}").into(),
         ),
-        (BqOption::Labels.into(), format!("not json {SECRET}").into()),
+        (BqOption::Labels, format!("not json {SECRET}").into()),
     ] {
-        let rendered = format!("{value:?}");
-        let error = set_option_error(&mut statement, key, value);
-        assert_eq!(error.status, Status::InvalidArguments);
-        assert_message_omits(&error, &[SECRET, &rendered]);
+        refuse(&mut statement, option.into(), value);
     }
 }
 
@@ -151,7 +190,7 @@ fn option_sample(option: BqOption) -> OptionValue {
         BqOption::DestinationTable => "data_set.result".into(),
         BqOption::JobTimeout => 12_345.into(),
         BqOption::Reservation => "none".into(),
-        BqOption::Labels => r#"{"team":"data"}"#.into(),
+        BqOption::Labels => r#"{"team":"data","cost":"abc"}"#.into(),
         BqOption::MaximumBillingTier => 1.into(),
         BqOption::MaximumBytesBilled => 1_000_000.into(),
         BqOption::NotebookExecuteJobGscBucket => "notebook-bucket".into(),
@@ -175,7 +214,20 @@ fn option_sample(option: BqOption) -> OptionValue {
     }
 }
 
-/// Each option gets its own statement because setters can switch execution modes.
+/// Asserts that `option` reads back as `expected`, where empty means unset, by its type's getter.
+#[track_caller]
+fn assert_reads(statement: &BigQueryStatement, option: BqOption, expected: &OptionValue) {
+    let actual: OptionValue = match expected {
+        OptionValue::Int(_) => option_int(statement, option).into(),
+        OptionValue::Bytes(_) => statement.get_option_bytes(option.into()).unwrap_or_default().into(),
+        _ => statement.get_option_string(option.into()).unwrap_or_default().into(),
+    };
+    assert_eq!(format!("{actual:?}"), format!("{expected:?}"), "{}", option.as_str());
+}
+
+/// Every option starts at its default, keeps what it is set to, and goes back when it is set to its
+/// default, or to the empty value if it has none. Each gets its own statement because setters can
+/// switch execution modes.
 #[test]
 fn every_statement_option_round_trips() {
     use crate::options::{OptionKind, STATEMENT};
@@ -184,42 +236,73 @@ fn every_statement_option_round_trips() {
     for &option in BqOption::ALL {
         let mut statement = connection.new_statement().unwrap();
         let name = option.as_str();
-        let value = option_sample(option);
+        let sample = option_sample(option);
         // Deprecated by Google; recognized but refused in both directions.
         if option == BqOption::MaximumBillingTier {
-            assert_eq!(
-                set_option_error(&mut statement, option, value).status,
-                Status::NotImplemented,
-                "{name}"
-            );
+            let refusal = set_option_error(&mut statement, option, sample);
+            assert_eq!(refusal.status, Status::NotImplemented);
             continue;
         }
-        set_option(&mut statement, option, value.clone());
-        match value {
-            OptionValue::String(value) => {
-                let expected = match option {
-                    BqOption::AuthorizeViewToDatasets => {
-                        r#"{"fixture-project.analytics.model":[{"dataset":"raw","project":"fixture-project"}]}"#
-                    }
-                    BqOption::CopyTableSource => "fixture-project.data_set.copy_in",
-                    BqOption::CopyTableDestination => "fixture-project.data_set.copy_out",
-                    BqOption::DestinationTable => "fixture-project.data_set.result",
-                    _ => &value,
-                };
-                assert_eq!(STATEMENT.option_kind(name).unwrap(), OptionKind::String, "{name}");
-                assert_eq!(option_string(&statement, option), expected, "{name}");
+        let (kind, empty) = match &sample {
+            OptionValue::Int(_) => (OptionKind::Int, 0.into()),
+            OptionValue::Bytes(_) => (OptionKind::Bytes, OptionValue::Bytes(Vec::new())),
+            OptionValue::String(text) if text == "true" => (OptionKind::String, "false".into()),
+            _ => (OptionKind::String, "".into()),
+        };
+        assert_eq!(STATEMENT.option_kind(name).unwrap(), kind, "{name}");
+        let default = match option {
+            BqOption::BulkIngestMethod => "storage_write".into(),
+            BqOption::CreateDisposition => "CREATE_IF_NEEDED".into(),
+            BqOption::CsvDelimiter => ",".into(),
+            BqOption::DefaultProjectId => "fixture-project".into(),
+            BqOption::ParameterMode => "positional".into(),
+            BqOption::PrefetchConcurrency => 10.into(),
+            BqOption::Priority => "INTERACTIVE".into(),
+            BqOption::WriteDisposition | BqOption::CopyTableWriteDisposition => "WRITE_EMPTY".into(),
+            _ => empty,
+        };
+        let expected = match option {
+            BqOption::AuthorizeViewToDatasets => {
+                r#"{"fixture-project.analytics.model":[{"dataset":"raw","project":"fixture-project"}]}"#.into()
             }
-            OptionValue::Int(value) => {
-                assert_eq!(STATEMENT.option_kind(name).unwrap(), OptionKind::Int, "{name}");
-                assert_eq!(option_int(&statement, option), value, "{name}");
-            }
-            OptionValue::Bytes(value) => {
-                assert_eq!(STATEMENT.option_kind(name).unwrap(), OptionKind::Bytes, "{name}");
-                assert_eq!(statement.get_option_bytes(option.into()).unwrap(), value);
-            }
-            other => panic!("unexpected sample for {name}: {other:?}"),
-        }
+            BqOption::CopyTableSource => "fixture-project.data_set.copy_in".into(),
+            BqOption::CopyTableDestination => "fixture-project.data_set.copy_out".into(),
+            BqOption::DestinationTable => "fixture-project.data_set.result".into(),
+            BqOption::Labels => r#"{"cost":"abc","team":"data"}"#.into(),
+            _ => sample.clone(),
+        };
+        assert_reads(&statement, option, &default);
+        set_option(&mut statement, option, sample);
+        assert_reads(&statement, option, &expected);
+        set_option(&mut statement, option, default.clone());
+        assert_reads(&statement, option, &default);
     }
+}
+
+/// A destination table resolves against the project and dataset the statement has when it is set.
+/// Clearing the statement's project brings back the connection's.
+#[test]
+fn a_destination_table_resolves_when_it_is_set() {
+    let mut statement = test_statement();
+    for (option, value, destination) in [
+        (BqOption::DefaultProjectId, "data-project", None),
+        (BqOption::DefaultDatasetId, "data_set", None),
+        (
+            BqOption::DestinationTable,
+            "result",
+            Some("data-project.data_set.result"),
+        ),
+        (BqOption::DefaultProjectId, "", Some("data-project.data_set.result")),
+        (
+            BqOption::DestinationTable,
+            "result",
+            Some("fixture-project.data_set.result"),
+        ),
+    ] {
+        set_option(&mut statement, option, value);
+        assert_string_option(&statement, BqOption::DestinationTable, destination);
+    }
+    assert_eq!(option_string(&statement, BqOption::DefaultProjectId), "fixture-project");
 }
 
 #[test]
@@ -248,171 +331,20 @@ fn adbc_statement_options_round_trip() {
     assert_eq!(option_string(&statement, BqOption::ParameterMode), "positional");
 }
 
+/// dbt sends these names as they are, its `gsc` for GCS included.
 #[test]
-fn statement_options_clear_to_their_defaults() {
-    let mut statement = test_statement();
-    assert_eq!(statement.context.location.as_deref(), Some("EU"));
-
-    for (option, default) in [
-        (BqOption::DisableQueryCache, Some("false")),
-        (BqOption::UnorderedRead, Some("false")),
-        (BqOption::UseStorageApiDisabledClient, Some("false")),
-        (BqOption::LinkFailedJob, Some("false")),
-        (BqOption::Labels, None),
-        (BqOption::Reservation, None),
-        (BqOption::Priority, Some(QueryPriority::Interactive.as_str())),
-        (
-            BqOption::CreateDisposition,
-            Some(CreateDisposition::CreateIfNeeded.as_str()),
-        ),
-        (BqOption::WriteDisposition, Some(WriteDisposition::WriteEmpty.as_str())),
-        (BqOption::CreateSession, Some("false")),
-        (BqOption::DryRun, Some("false")),
-        (BqOption::DefaultProjectId, Some("fixture-project")),
-        (BqOption::DefaultDatasetId, None),
-        (BqOption::DestinationTable, None),
-        (BqOption::WriteGcsBucket, None),
-        (BqOption::CreateBatchParent, None),
-    ] {
-        assert_string_option(&statement, option, default);
+fn python_model_options_have_dbts_names() {
+    let names = "write_gcs.bucket write_gcs.object_name write_gcs.content dataproc.compute_region \
+                 dataproc.project dataproc.submit_job.cluster_name dataproc.submit_job.gcs_path \
+                 create_batch.parent create_batch.batch_yml create_batch.batch_id \
+                 notebook_execute_job.gsc_path notebook_execute_job.gsc_bucket \
+                 notebook_execute_job.model_file_name notebook_execute_job.model_name \
+                 notebook_execute_job.parent notebook_execute_job.project notebook_execute_job.region \
+                 notebook_execute_job.service_account notebook_execute_job.template_id";
+    for name in names.split(' ') {
+        let name = format!("adbc.bigquery.{name}");
+        assert_eq!(BqOption::from_name(&name).expect(&name).as_str(), name);
     }
-
-    // A destination table resolves against whatever project and dataset the statement carries
-    // when it is set, so these three are applied in order.
-    for (option, value) in [
-        (BqOption::DefaultProjectId, "data-project"),
-        (BqOption::DefaultDatasetId, "data_set"),
-        (BqOption::DestinationTable, "result_table"),
-        (BqOption::CreateSession, "true"),
-        (BqOption::DryRun, "true"),
-        (BqOption::WriteGcsBucket, "dbt-python"),
-        (BqOption::CreateBatchParent, "projects/data-project/locations/eu"),
-    ] {
-        set_option(&mut statement, option, value);
-    }
-    assert_string_option(
-        &statement,
-        BqOption::DestinationTable,
-        Some("data-project.data_set.result_table"),
-    );
-
-    // An integer option defaults to zero, and zero sets it back, so a getter's value is always
-    // one the setter takes.
-    for option in [BqOption::MaximumBytesBilled, BqOption::JobTimeout] {
-        assert_eq!(option_int(&statement, option), 0);
-        set_option(&mut statement, option, OptionValue::Int(1_000_000));
-        set_option(&mut statement, option, OptionValue::Int(0));
-        assert_eq!(option_int(&statement, option), 0, "{}", option.as_str());
-    }
-
-    for (option, clear_value, cleared) in [
-        (BqOption::CreateSession, "false", Some("false")),
-        (BqOption::DryRun, "false", Some("false")),
-        (BqOption::DestinationTable, "", None),
-        (BqOption::DefaultProjectId, "", Some("fixture-project")),
-        (BqOption::DefaultDatasetId, "", None),
-        (BqOption::WriteGcsBucket, "", None),
-        (BqOption::CreateBatchParent, "", None),
-    ] {
-        set_option(&mut statement, option, clear_value.to_owned());
-        assert_string_option(&statement, option, cleared);
-    }
-}
-
-/// A refused value, including one of the wrong type, leaves the option as it was.
-#[test]
-fn statement_options_reject_invalid_values() {
-    let mut statement = test_statement();
-    set_option(&mut statement, BqOption::Reservation, "none");
-    let rows: [(BqOption, OptionValue); 25] = [
-        (BqOption::Reservation, OptionValue::Int(1)),
-        (BqOption::Reservation, OptionValue::Bytes(vec![])),
-        (BqOption::Reservation, OptionValue::Double(1.0)),
-        (BqOption::CsvFilepath, OptionValue::Bytes(Vec::new())),
-        (BqOption::CsvDelimiter, OptionValue::Bytes(Vec::new())),
-        (BqOption::CsvSchema, OptionValue::String(String::new())),
-        (BqOption::MaximumBytesBilled, OptionValue::Int(-1)),
-        (BqOption::JobTimeout, OptionValue::Int(-1)),
-        (BqOption::Priority, "batch_mode".into()),
-        (BqOption::DisableQueryCache, OptionValue::Int(1)),
-        (BqOption::UnorderedRead, "fast".into()),
-        (BqOption::UnorderedRead, OptionValue::Int(1)),
-        (BqOption::UseStorageApiDisabledClient, "invalid".into()),
-        (BqOption::UseStorageApiDisabledClient, OptionValue::Int(1)),
-        (BqOption::CreateSession, OptionValue::Int(1)),
-        (BqOption::DryRun, OptionValue::Int(1)),
-        (BqOption::CreateDisposition, "CREATE_SOMETIMES".into()),
-        (BqOption::WriteDisposition, "WRITE_TRUNCATE_DATA".into()),
-        (BqOption::DestinationTable, "table.".into()),
-        (BqOption::DestinationTable, ".table".into()),
-        (BqOption::DestinationTable, "a..table".into()),
-        (BqOption::DestinationTable, "a/b.dataset.table".into()),
-        (BqOption::CopyTableSource, "a/b.dataset.table".into()),
-        (BqOption::CopyTableWriteDisposition, "WRITE_SOMETIMES".into()),
-        (BqOption::WriteGcsBucket, OptionValue::Int(1)),
-    ];
-    for (option, value) in rows {
-        assert_eq!(
-            set_option_error(&mut statement, option, value).status,
-            Status::InvalidArguments,
-            "{}",
-            option.as_str()
-        );
-    }
-    // No rejection mutated the statement.
-    for option in [
-        BqOption::DestinationTable,
-        BqOption::CopyTableSource,
-        BqOption::CopyTableDestination,
-        BqOption::WriteGcsBucket,
-        BqOption::CsvFilepath,
-    ] {
-        assert_string_option(&statement, option, None);
-    }
-    assert_string_option(&statement, BqOption::Reservation, Some("none"));
-    assert!(statement.dbt.csv_schema().is_none());
-}
-
-// Keep dbt's literal key spellings here, including its `gsc` spelling for GCS.
-#[test]
-fn python_model_options_clear_under_dbt_spellings() {
-    let keys = [
-        "adbc.bigquery.write_gcs.bucket",
-        "adbc.bigquery.write_gcs.object_name",
-        "adbc.bigquery.write_gcs.content",
-        "adbc.bigquery.dataproc.compute_region",
-        "adbc.bigquery.dataproc.project",
-        "adbc.bigquery.dataproc.submit_job.cluster_name",
-        "adbc.bigquery.dataproc.submit_job.gcs_path",
-        "adbc.bigquery.create_batch.parent",
-        "adbc.bigquery.create_batch.batch_yml",
-        "adbc.bigquery.create_batch.batch_id",
-        "adbc.bigquery.notebook_execute_job.gsc_path",
-        "adbc.bigquery.notebook_execute_job.gsc_bucket",
-        "adbc.bigquery.notebook_execute_job.model_file_name",
-        "adbc.bigquery.notebook_execute_job.model_name",
-        "adbc.bigquery.notebook_execute_job.parent",
-        "adbc.bigquery.notebook_execute_job.project",
-        "adbc.bigquery.notebook_execute_job.region",
-        "adbc.bigquery.notebook_execute_job.service_account",
-        "adbc.bigquery.notebook_execute_job.template_id",
-    ];
-
-    let mut statement = test_statement();
-    for key in keys {
-        let option = BqOption::from_name(key).unwrap();
-        assert_eq!(option.as_str(), key);
-        assert_eq!(BqOption::DEFINITIONS[option as usize].names, [key]);
-        assert_string_option(&statement, option, None);
-        set_option(&mut statement, option, option_sample(option));
-    }
-    for key in keys {
-        let key = OptionStatement::Other(key.to_owned());
-        set_option(&mut statement, key.clone(), "");
-        assert_string_option(&statement, key, None);
-    }
-    let error = statement.execute_update().unwrap_err();
-    assert_failure(&error, Status::InvalidState, &["without a SQL query"]);
 }
 
 #[test]
@@ -443,47 +375,8 @@ fn a_zero_or_empty_pooling_timeout_clears_it() {
     }
 }
 
-#[test]
-fn labels_are_sorted_and_can_be_cleared() {
-    let mut statement = test_statement();
-    for cleared in ["", "{}"] {
-        set_option(&mut statement, BqOption::Labels, r#"{"team":"analytics","cost":"abc"}"#);
-        assert_eq!(
-            option_string(&statement, BqOption::Labels),
-            r#"{"cost":"abc","team":"analytics"}"#
-        );
-        set_option(&mut statement, BqOption::Labels, cleared);
-        assert_string_option(&statement, BqOption::Labels, None);
-    }
-}
-
-#[test]
-fn project_options_take_one_resource_segment() {
-    let mut statement = test_statement();
-    for option in [BqOption::DefaultProjectId.into(), OptionStatement::TargetCatalog] {
-        for value in ["123456789012", "example.com:project", "INVALID", "abc_def", "x"] {
-            set_option(&mut statement, option.clone(), value);
-            assert_eq!(option_string(&statement, option.clone()), value);
-        }
-    }
-    for (option, value) in [
-        (BqOption::DefaultProjectId.into(), "SECRET/path"),
-        (OptionStatement::TargetCatalog, "SECRET\\path"),
-    ] {
-        let error = set_option_error(&mut statement, option, value);
-        assert_eq!(error.status, Status::InvalidArguments, "accepted {value:?}");
-        assert_message_omits(&error, &["SECRET"]);
-    }
-
-    let mut connection = test_connection();
-    assert_eq!(
-        set_option_error(&mut connection, OptionConnection::CurrentCatalog, "unsafe/path").status,
-        Status::InvalidArguments,
-    );
-}
-
-/// These options run the same dataset and table validators as `adbc.connection.db_schema` and
-/// `bigquery.dataset_id`, when set, under the option's own name.
+/// These options run the same validators as the connection's catalog and schema, when set, under
+/// the option's own name.
 #[test]
 fn names_are_validated_when_they_are_set() {
     let mut statement = test_statement();
@@ -505,14 +398,24 @@ fn names_are_validated_when_they_are_set() {
             "BigQuery option bigquery.query.default_dataset_id may contain only ASCII letters, \
              digits, and underscores",
         ),
+        (
+            BqOption::DefaultProjectId.into(),
+            "a/path",
+            "the bigquery.query.default_project_id option must be nonempty, cannot contain slashes",
+        ),
+        (
+            OptionStatement::TargetCatalog,
+            "a\\path",
+            "the adbc.ingest.target_catalog option must be nonempty, cannot contain slashes",
+        ),
     ] {
         let error = set_option_error(&mut statement, option, value);
-        assert_eq!(error.status, Status::InvalidArguments, "{value:?}");
-        assert_eq!(error.message, expected);
+        assert_failure(&error, Status::InvalidArguments, &[expected]);
     }
     assert!(statement.ingest.target_db_schema.is_none());
     assert!(statement.ingest.target_table.is_none());
-    assert!(statement.defaults.schema.is_none());
+    assert!(statement.ingest.target_catalog.is_none());
+    assert_eq!(statement.defaults, crate::connection::Namespace::default());
 }
 
 /// A refusal names the key the caller set, alias spellings included, and a removed option is

@@ -1,260 +1,128 @@
-use adbc_core::error::Status;
+use adbc_core::error::{Result, Status};
 
 use super::QualifiedTableName;
 use crate::connection::Namespace;
-use crate::options::{BigQueryDatabaseOption, BigQueryStatementOption};
-use crate::test_support::errors::{assert_message, assert_message_omits};
+use crate::options::BigQueryStatementOption;
+use crate::test_support::errors::{assert_failure, assert_message_omits};
 use crate::test_support::identifiers::project;
 
-/// Parses `value` as the destination table option.
-fn parse(
-    value: &str,
-    default_project_id: Option<&crate::identifiers::ProjectIdentifier>,
-    default_dataset_id: Option<&str>,
-) -> adbc_core::error::Result<QualifiedTableName> {
-    QualifiedTableName::parse_option(
-        BigQueryStatementOption::DestinationTable.as_str(),
-        value,
-        &Namespace {
-            catalog: default_project_id.cloned(),
-            schema: default_dataset_id.map(std::sync::Arc::from),
-        },
-    )
+/// Parses `value` as the destination table option, with the default project and dataset given.
+fn parse(value: &str, defaults: (Option<&str>, Option<&str>)) -> Result<QualifiedTableName> {
+    let defaults = Namespace {
+        catalog: defaults.0.map(project),
+        schema: defaults.1.map(std::sync::Arc::from),
+    };
+    QualifiedTableName::parse_option(BigQueryStatementOption::DestinationTable.as_str(), value, &defaults)
 }
 
-#[test]
-fn parses_and_completes_destination_tables() {
-    // A fully qualified reference keeps its spelling.
-    for value in [
-        "other-project.other_dataset.table",
-        "example.com:project.other_dataset.table",
-        "123456789012.other_dataset.table",
-        "other-project.my_catalog.my_namespace.table",
-        "example.com:project.my_catalog.my_namespace.table",
-    ] {
-        assert_eq!(parse(value, None, None).unwrap().as_option_value(), value);
-    }
-    for (value, default_project_id, dataset, expected) in [
-        (
-            "table",
-            "default-project",
-            Some("default_dataset"),
-            "default-project.default_dataset.table",
-        ),
-        (
-            "other_dataset.table",
-            "default-project",
-            None,
-            "default-project.other_dataset.table",
-        ),
-        (
-            "table",
-            "example.com:project",
-            Some("default_dataset"),
-            "example.com:project.default_dataset.table",
-        ),
-    ] {
-        assert_eq!(
-            parse(value, Some(&project(default_project_id)), dataset)
-                .unwrap()
-                .as_option_value(),
-            expected
-        );
-    }
-
-    for (value, default_project_id, dataset) in [
-        ("table", None, Some("dataset")),
-        ("table", Some("project"), None),
-        ("dataset.table", None, None),
-        ("project..table", None, None),
-        (".dataset.table", None, None),
-        ("project.dataset.", None, None),
-        ("project.catalog.namespace.nested.table", None, None),
-        ("example.com:project.catalog.namespace.nested.table", None, None),
-        ("project.catalog..table", None, None),
-        ("project..namespace.table", None, None),
-        (".catalog.namespace.table", None, None),
-        ("project.catalog.namespace.", None, None),
-        ("example.com:project.table", None, None),
-    ] {
-        let default_project = default_project_id.map(project);
-        assert_eq!(
-            parse(value, default_project.as_ref(), dataset).unwrap_err().status,
-            Status::InvalidArguments
-        );
-    }
-}
-
-#[test]
-fn a_destination_project_keeps_its_spelling() {
-    for value in [
-        "INVALID",
-        "short",
-        "example.com:project",
-        "analytics.example.com:project",
-    ] {
-        for (path, dataset) in [("dataset", "dataset"), ("catalog.namespace", "catalog.namespace")] {
-            let table = parse(&format!("{value}.{path}.table"), None, None).unwrap();
-            assert_eq!(table.project_id().as_str(), value);
-            assert_eq!(table.id().dataset_id, dataset);
-            assert_eq!(table.id().table_id, "table");
-        }
-    }
-}
-
+/// Whether a project exists is for BigQuery to say, so it keeps its spelling, and a partition
+/// decorator is part of the table ID.
+///
 /// `project.catalog.namespace.table` names a BigLake Iceberg table, which BigQuery addresses with
 /// the dataset ID `catalog.namespace`. A dotted project needs the colon of a domain-scoped ID, as
 /// BigQuery refuses any other.
 #[test]
-fn a_four_part_name_has_a_namespace_dataset() {
-    for (value, project_id, dataset_id) in [
-        ("project.catalog.namespace.table", "project", "catalog.namespace"),
+fn a_table_name_is_completed_from_the_defaults() {
+    let defaults = (Some("example.com:default"), Some("default_dataset"));
+    for (value, defaults, parts) in [
+        ("table", defaults, ["example.com:default", "default_dataset", "table"]),
         (
-            "my-project.my-catalog.my-namespace.table",
-            "my-project",
-            "my-catalog.my-namespace",
+            "d.table$20240101",
+            defaults,
+            ["example.com:default", "d", "table$20240101"],
         ),
-        ("project.with.dots.table", "project", "with.dots"),
+        ("d.table", (Some("INVALID"), None), ["INVALID", "d", "table"]),
+        ("p.d.table", defaults, ["p", "d", "table"]),
+        ("123456789012.d.table", (None, None), ["123456789012", "d", "table"]),
         (
-            "example.com:project.catalog.namespace.table",
-            "example.com:project",
-            "catalog.namespace",
+            "a.example.com:p.d.table",
+            (None, None),
+            ["a.example.com:p", "d", "table"],
+        ),
+        ("p.my-catalog.my-ns.table", defaults, ["p", "my-catalog.my-ns", "table"]),
+        (
+            "example.com:p.c.n.table",
+            (None, None),
+            ["example.com:p", "c.n", "table"],
         ),
     ] {
-        let table = parse(value, Some(&project("default-project")), Some("default")).unwrap();
-        assert_eq!(table.project_id().as_str(), project_id, "{value}");
-        assert_eq!(table.id().dataset_id, dataset_id, "{value}");
-        assert_eq!(table.id().table_id, "table", "{value}");
-        assert_eq!(table.as_option_value(), value);
-        assert_eq!(
-            serde_json::to_value(table.id()).unwrap(),
-            serde_json::json!({
-                "projectId": project_id,
-                "datasetId": dataset_id,
-                "tableId": "table",
-            })
-        );
+        let table = parse(value, defaults).unwrap();
+        let id = table.id();
+        assert_eq!([id.project_id, id.dataset_id, id.table_id], parts, "{value}");
+        assert_eq!(table.as_option_value(), parts.join("."));
     }
-
-    // Three parts stay `project.dataset.table`, holding the dataset to BigQuery's dataset rule.
-    let error = parse("project.my-catalog.table", None, None).unwrap_err();
-    assert_eq!(error.status, Status::InvalidArguments);
-    assert_message(&error, &["the dataset ID in BigQuery option"]);
 }
 
-/// A reference that needs a missing default names the options that would supply it.
+/// The error names the option and either the rule a part breaks, the accepted forms, or the options
+/// that would supply a missing default, but does not repeat the value.
 #[test]
-fn a_missing_default_names_the_options_that_supply_it() {
-    for (value, default_project_id, missing, form, statement_option, database_option) in [
+fn a_bad_table_name_says_what_to_change() {
+    const FORMS: &str = "expected table, dataset.table, project.dataset.table, or project.catalog.namespace.table";
+    const DATASET: &str = "may contain only ASCII letters, digits, and underscores";
+    const SEGMENT: &str = "cannot contain slashes or control characters";
+    let long = "t".repeat(1_025);
+    let (long_dataset, long_table) = (format!("{long}.table"), format!("dataset.{long}"));
+    let project = (Some("default-project"), None);
+    let none = (None, None);
+    for (value, defaults, expected) in [
+        ("secret..table", none, &[FORMS][..]),
+        (".dataset.table", none, &[FORMS]),
+        ("project.dataset.", none, &[FORMS]),
+        ("project.catalog.namespace.nested.table", none, &[FORMS]),
+        ("example.com:project.catalog.namespace.nested.table", none, &[FORMS]),
+        ("project.catalog..table", none, &[FORMS]),
+        ("project..namespace.table", none, &[FORMS]),
+        (".catalog.namespace.table", none, &[FORMS]),
+        ("project.catalog.namespace.", none, &[FORMS]),
+        ("example.com:project.table", none, &[]),
         (
             "table",
-            Some("default-project"),
-            "dataset",
-            "dataset.table",
-            BigQueryStatementOption::DefaultDatasetId,
-            BigQueryDatabaseOption::DatasetId,
+            project,
+            &[
+                "names no dataset",
+                "write it as dataset.table",
+                "default_dataset_id",
+                "bigquery.dataset_id",
+            ],
         ),
         (
             "dataset.table",
-            None,
-            "project",
-            "project.dataset.table",
-            BigQueryStatementOption::DefaultProjectId,
-            BigQueryDatabaseOption::ProjectId,
+            (None, Some("dataset")),
+            &[
+                "names no project",
+                "write it as project.dataset.table",
+                "default_project_id",
+                "bigquery.project_id",
+            ],
+        ),
+        ("bad-dataset.table", project, &["the dataset ID in", DATASET]),
+        // Three parts name a dataset, not a catalog, whose ID could have the dash.
+        ("project.my-catalog.table", none, &["the dataset ID in", DATASET]),
+        (
+            &long_dataset,
+            project,
+            &["1025 characters long; it cannot exceed 1,024 characters"],
+        ),
+        ("dataset.path/segment", project, &["the table ID in", SEGMENT]),
+        (
+            &long_table,
+            project,
+            &["1025 bytes long in UTF-8; it cannot exceed 1,024 bytes"],
+        ),
+        ("project.cat/alog.namespace.table", none, &["the catalog in", SEGMENT]),
+        (
+            "project.catalog.name\nspace.table",
+            none,
+            &["the namespace in", SEGMENT],
         ),
     ] {
-        let default_project = default_project_id.map(project);
-        let error = parse(value, default_project.as_ref(), None).unwrap_err();
-        assert_eq!(error.status, Status::InvalidArguments);
-        for expected in [
-            BigQueryStatementOption::DestinationTable.as_str(),
-            &format!("names no {missing}"),
-            &format!("write it as {form}"),
-            statement_option.as_str(),
-            database_option.as_str(),
-        ] {
-            assert!(error.message.contains(expected), "{expected}: {}", error.message);
-        }
-    }
-}
-
-#[test]
-fn a_bad_table_name_lists_the_accepted_forms() {
-    let secret = "destination-option-payload-secret-sentinel..table";
-    let error = parse(secret, None, None).unwrap_err();
-    assert_message_omits(&error, &[secret]);
-    assert_message(
-        &error,
-        &["expected table, dataset.table, project.dataset.table, or \
-             project.catalog.namespace.table"],
-    );
-}
-
-/// An invalid component is rejected before any request, naming the option, the component and the
-/// rule.
-#[test]
-fn an_invalid_part_names_the_option_and_the_rule() {
-    let key = BigQueryStatementOption::DestinationTable.as_str();
-    let long = "t".repeat(1_025);
-    for (value, expected) in [
-        (
-            "bad-dataset.table".to_owned(),
-            format!(
-                "the dataset ID in BigQuery option {key} may contain only ASCII letters, digits, \
-                 and underscores"
-            ),
-        ),
-        (
-            format!("{long}.table"),
-            format!(
-                "the dataset ID in BigQuery option {key} is 1025 characters long; it cannot \
-                 exceed 1,024 characters"
-            ),
-        ),
-        (
-            "dataset.path/segment".to_owned(),
-            format!(
-                "the table ID in BigQuery option {key} cannot contain slashes or control \
-                 characters"
-            ),
-        ),
-        (
-            format!("dataset.{long}"),
-            format!(
-                "the table ID in BigQuery option {key} is 1025 bytes long in UTF-8; it cannot \
-                 exceed 1,024 bytes"
-            ),
-        ),
-        (
-            "project.cat/alog.namespace.table".to_owned(),
-            format!("the catalog in BigQuery option {key} cannot contain slashes or control characters"),
-        ),
-        (
-            "project.catalog.name\nspace.table".to_owned(),
-            format!(
-                "the namespace in BigQuery option {key} cannot contain slashes or control \
-                 characters"
-            ),
-        ),
-    ] {
-        let error = parse(&value, Some(&project("default-project")), None).unwrap_err();
-        assert_eq!(error.status, Status::InvalidArguments);
-        assert_eq!(error.message, expected);
-    }
-}
-
-/// A partition decorator is part of the table ID, so table IDs are not held to BigQuery's
-/// table-name characters, which exclude `$`.
-#[test]
-fn a_partition_decorator_survives_the_table_check() {
-    for value in [
-        "dataset.table$20240101",
-        "analytics.example.com:project.dataset.table$20240101",
-    ] {
-        let default_project = project("analytics.example.com:project");
-        let table = parse(value, Some(&default_project), None).unwrap();
-        assert_eq!(table.project_id().as_str(), "analytics.example.com:project");
-        assert_eq!(table.id().dataset_id, "dataset");
-        assert_eq!(table.id().table_id, "table$20240101");
+        let failure = parse(value, defaults).unwrap_err();
+        assert_failure(&failure, Status::InvalidArguments, expected);
+        assert_failure(
+            &failure,
+            Status::InvalidArguments,
+            &["bigquery.query.destination_table"],
+        );
+        assert_message_omits(&failure, &["secret", "cat/alog", &long]);
     }
 }

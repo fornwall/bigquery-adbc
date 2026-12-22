@@ -139,53 +139,31 @@ fn partitions_report_the_sum_of_their_rows() {
     }
 }
 
-/// adbc.h's `adbc.statement.exec.progress` and `adbc.statement.exec.max_progress`: after a query
-/// finishes, progress is its maximum and both are the bytes the job processed.
+/// After a query finishes, `adbc.statement.exec.progress` is its maximum and both are the bytes the
+/// job processed. A dry run only estimates them, so it reports none, as before any execute.
 #[test]
 fn progress_is_the_bytes_processed() {
-    let (endpoint, requests) = capture_requests(vec![completed_job(
-        "options-job-1",
-        json!({
-            "schema": integer_schema("answer"),
-            "statementType": "SELECT",
-            "totalBytesProcessed": "4096",
-            "totalRows": "0"
-        }),
-    )]);
-    let mut statement = test_statement_at(&endpoint);
-    // A statement that has executed nothing knows no progress.
+    let statistics = json!({
+        "schema": integer_schema("answer"),
+        "statementType": "SELECT",
+        "totalBytesProcessed": "4096",
+        "totalRows": "0"
+    });
+    let (endpoint, requests) = capture_requests(vec![
+        dry_run_answer(statistics.clone()),
+        completed_job("job", statistics),
+    ]);
+    let mut statement = test_query_at(&endpoint, "SELECT 21 + 21 AS answer");
     assert_progress(&statement, 0.0);
-
-    statement.set_sql_query("SELECT 21 + 21 AS answer").unwrap();
-    let reader = statement.execute().unwrap();
-    assert_progress(&statement, 4096.0);
-    // Progress is of execution, not of consumption: draining the reader does not change it.
-    drop(reader);
-    assert_progress(&statement, 4096.0);
-    requests.served(1);
-}
-
-/// A dry run reports an *estimate* of the bytes a query would process. It executed nothing, so it
-/// publishes no progress: adbc.h's "the maximum is not known".
-#[test]
-fn a_dry_run_reports_no_progress() {
-    let (endpoint, requests) = capture_requests(vec![ok(json!({
-        "statistics": {
-            "query": {
-                "statementType": "SELECT",
-                "totalBytesProcessed": "4096",
-                "schema": integer_schema("answer")
-            }
-        },
-        "status": {"state": "DONE"}
-    }))]);
-    let mut statement = test_statement_at(&endpoint);
-    set_option(&mut statement, BqOption::DryRun, "true");
-    statement.set_sql_query("SELECT 21 + 21 AS answer").unwrap();
-    drop(statement.execute().unwrap());
-
-    assert_progress(&statement, 0.0);
-    requests.served(1);
+    for (dry_run, expected) in [(true, 0.0), (false, 4096.0)] {
+        set_option(&mut statement, BqOption::DryRun, dry_run);
+        let reader = statement.execute().unwrap();
+        assert_progress(&statement, expected);
+        // Progress is of execution, not of consumption: draining the reader does not change it.
+        drop(reader);
+        assert_progress(&statement, expected);
+    }
+    requests.served(2);
 }
 
 /// `ExecuteUpdate` and `ExecutePartitions` run the job of every bound parameter row before they

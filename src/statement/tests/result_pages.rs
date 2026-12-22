@@ -58,13 +58,9 @@ fn answer(request: &CapturedRequest, too_large: Option<usize>, refused_query: &m
 /// The rows of a result, the failure that ended them, and the pages asked for.
 type Outcome = (Vec<i64>, Option<String>, Vec<(usize, usize)>);
 
-/// Reads the result from a query or from its partition, with its read session refused.
-fn read(partition: bool, too_large: Option<usize>, requests: usize) -> Outcome {
-    read_with(true, partition, too_large, requests)
-}
-
-/// [`read`], but the statement turns Storage Read off unless `storage_read`.
-fn read_with(storage_read: bool, partition: bool, too_large: Option<usize>, requests: usize) -> Outcome {
+/// Reads the result from a query or from its partition. Its read session is refused, or not asked
+/// for unless `storage_read`.
+fn read(storage_read: bool, partition: bool, too_large: Option<usize>, requests: usize) -> Outcome {
     let runtime = crate::runtime::new_runtime().unwrap();
     let storage = StorageMock::start(
         &runtime,
@@ -115,12 +111,12 @@ fn read_with(storage_read: bool, partition: bool, too_large: Option<usize>, requ
 fn a_refused_read_session_goes_on_over_rest() {
     let every_row: Vec<_> = (0..i64::try_from(ROWS).unwrap()).collect();
 
-    let (rows, failure, pages) = read(false, None, 3);
+    let (rows, failure, pages) = read(true, false, None, 3);
     assert_eq!(failure, None);
     assert_eq!(pages, [(0, 10_000), (10_000, 100_000)]);
     assert!(rows == every_row, "the query returned {} rows", rows.len());
 
-    let (rows, failure, pages) = read(true, None, 4);
+    let (rows, failure, pages) = read(true, true, None, 4);
     assert_eq!(failure, None);
     assert_eq!(pages, [(0, 0), (0, 1_000), (1_000, 100_000)]);
     assert!(rows == every_row, "the partition returned {} rows", rows.len());
@@ -129,7 +125,7 @@ fn a_refused_read_session_goes_on_over_rest() {
 /// The connection that reads this partition would use Storage Read.
 #[test]
 fn a_partition_keeps_the_options_of_its_statement() {
-    let (rows, failure, _) = read_with(false, true, None, 4);
+    let (rows, failure, _) = read(false, true, None, 4);
     assert_eq!(failure, None);
     assert_eq!(rows.len(), ROWS);
 }
@@ -149,7 +145,7 @@ fn a_row_too_large_for_a_further_page_fails_the_read() {
         ),
         (true, 5_000, 4, vec![(0, 0), (0, 1_000), (1_000, 100_000)]),
     ] {
-        let (rows, failure, pages) = read(partition, Some(too_large), requests);
+        let (rows, failure, pages) = read(true, partition, Some(too_large), requests);
         assert_eq!(pages, expected_pages);
         assert!(rows.iter().copied().eq(0..i64::try_from(rows.len()).unwrap()));
         assert!(rows.len() <= too_large, "read {} rows", rows.len());
