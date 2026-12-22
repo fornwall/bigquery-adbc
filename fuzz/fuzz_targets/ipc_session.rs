@@ -1,10 +1,7 @@
-//! Decode an Arrow IPC schema followed by a record batch, as in a Storage Read session.
+//! The Arrow IPC messages of a Storage Read session: its schema, and then a record batch.
 //!
-//! Schema decoding accepts types the batch decoder rejects, such as `Int32`, `Utf8View`, and
-//! `Decimal64` for CSV seeds. Unlike `ipc_batch`, this target exercises that boundary.
-//!
-//! Input: a two-byte little-endian schema length, the schema message, then the record-batch
-//! message. Invalid schemas return before batch decoding.
+//! Input: the length of the schema message in two little-endian bytes, that message, and the record
+//! batch message.
 #![no_main]
 
 use adbc_driver_bigquery::internals::{ipc_decode_batch, ipc_decode_schema};

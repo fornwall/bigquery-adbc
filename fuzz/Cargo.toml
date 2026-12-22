@@ -32,13 +32,6 @@ debug = true
 overflow-checks = true
 
 [[bin]]
-name = "ipc_schema"
-path = "fuzz_targets/ipc_schema.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
 name = "ipc_batch"
 path = "fuzz_targets/ipc_batch.rs"
 test = false
