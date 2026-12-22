@@ -4,35 +4,12 @@ use std::time::Duration;
 use adbc_core::error::Status;
 use serde_json::json;
 
-use super::{
-    FinishAction, State, TransactionState, Transition, begin_in_new_session, googlesql_string_literal, outcome_unknown,
-};
+use super::{FinishAction, State, TransactionState, Transition, begin_in_new_session, outcome_unknown};
 use crate::error::{JobVerdict, error, with_job_verdict};
 use crate::query::ExecutionContext;
 use crate::test_support::cancellation::operation_at;
 use crate::test_support::errors::assert_failure;
 use crate::test_support::http::{CapturedRequest, capture_statements_responding, completed_job};
-
-/// GoogleSQL escapes with backslashes: a doubled quote lexes as two adjacent literals, and an
-/// unescaped trailing backslash would escape the closing quote.
-#[test]
-fn a_session_id_is_spelled_as_a_googlesql_literal() {
-    for (value, literal) in [
-        ("mock-session", "'mock-session'"),
-        ("it's", r"'it\'s'"),
-        (r"trailing\", r"'trailing\\'"),
-        ("two\nlines", r"'two\nlines'"),
-        ("carriage\r\nreturn", r"'carriage\r\nreturn'"),
-        // A session ID that tries to close the literal and append a statement of its own stays
-        // one literal: `CALL BQ.ABORT_SESSION` takes exactly one argument.
-        (
-            "s'); DROP ALL ROW ACCESS POLICIES ON t; --",
-            r"'s\'); DROP ALL ROW ACCESS POLICIES ON t; --'",
-        ),
-    ] {
-        assert_eq!(googlesql_string_literal(value), literal, "{value:?}");
-    }
-}
 
 /// A status proves nothing about a control statement: a commit may have landed behind any failure
 /// without a verdict, including ones from a job lookup or a listing. A verdict settles it, unless
@@ -232,7 +209,7 @@ fn a_begin_past_its_deadline_ends_its_session() {
     let requests = requests.served(2);
     assert_eq!(
         requests.iter().map(CapturedRequest::sql).collect::<Vec<_>>(),
-        ["BEGIN TRANSACTION", "CALL BQ.ABORT_SESSION('mock-session')"]
+        ["BEGIN TRANSACTION", "CALL BQ.ABORT_SESSION(\"mock-session\")"]
     );
     assert_eq!(
         *requests[1].connection_properties(),

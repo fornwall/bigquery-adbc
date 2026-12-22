@@ -311,28 +311,6 @@ pub(crate) fn end_released_session(context: &ExecutionContext, session_id: &Arc<
     abort(context, session_id);
 }
 
-/// `value` as a GoogleSQL single-quoted string literal, with backslash escapes.
-///
-/// Standard SQL's doubled quote would lex as two adjacent literals in GoogleSQL. The only caller
-/// passes BigQuery session IDs, but the escaping does not rely on that.
-fn googlesql_string_literal(value: &str) -> String {
-    let mut literal = String::with_capacity(value.len() + 2);
-    literal.push('\'');
-    for character in value.chars() {
-        match character {
-            '\'' | '\\' => {
-                literal.push('\\');
-                literal.push(character);
-            }
-            '\n' => literal.push_str("\\n"),
-            '\r' => literal.push_str("\\r"),
-            _ => literal.push(character),
-        }
-    }
-    literal.push('\'');
-    literal
-}
-
 /// Where to create a transaction session when no `bigquery.location` is configured: the default
 /// dataset's location, best effort.
 ///
@@ -572,7 +550,8 @@ fn run_within(execution: &ExecutionContext, timeout: Duration, session_id: &Arc<
 /// written as a diagnostic. Returns the sentence that an error about the session closes on, up to
 /// what the connection does next.
 fn abort(context: &ExecutionContext, session_id: &Arc<str>) -> &'static str {
-    let sql = format!("CALL BQ.ABORT_SESSION({})", googlesql_string_literal(session_id));
+    // GoogleSQL reads every escape in a JSON string as JSON does.
+    let sql = format!("CALL BQ.ABORT_SESSION({})", serde_json::Value::from(&**session_id));
     let failure = match run_within(context, context.state.timing.session_end, session_id, &sql) {
         Err(failure) if !session_expired(&failure) => failure,
         _ => return "The session was ended",

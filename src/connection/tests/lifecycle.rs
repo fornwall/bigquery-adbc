@@ -80,7 +80,7 @@ fn exchange(requests: &[CapturedRequest]) -> String {
         sql @ ("BEGIN TRANSACTION" | "COMMIT TRANSACTION" | "ROLLBACK TRANSACTION") => sql.replace(" TRANSACTION", ""),
         sql => within(sql, "INSERT dataset.table VALUES (", ")")
             .map(|value| format!("INSERT {value}"))
-            .or_else(|| Some(format!("END {}", within(sql, "CALL BQ.ABORT_SESSION('", "-session')")?)))
+            .or_else(|| within(sql, "CALL BQ.ABORT_SESSION(\"", "-session\")").map(|session| format!("END {session}")))
             .unwrap_or_else(|| sql.to_owned()),
     });
     labels.collect::<Vec<_>>().join(", ")

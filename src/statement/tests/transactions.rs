@@ -75,7 +75,7 @@ fn enabling_autocommit_commits_pending_manual_work() {
             "BEGIN TRANSACTION",
             INSERT,
             "COMMIT TRANSACTION",
-            "CALL BQ.ABORT_SESSION('mock-session')",
+            "CALL BQ.ABORT_SESSION(\"mock-session\")",
         ]
     );
     // One job creates the session and begins the transaction in it.
@@ -163,7 +163,7 @@ fn an_interrupted_begin_ends_its_session() {
         let requests = requests.join().unwrap();
         assert_eq!(
             sql_of(&requests),
-            ["BEGIN TRANSACTION", "CALL BQ.ABORT_SESSION('mock-session')"]
+            ["BEGIN TRANSACTION", "CALL BQ.ABORT_SESSION(\"mock-session\")"]
         );
         assert_eq!(*requests[1].connection_properties(), in_session("mock-session"));
         if release {
