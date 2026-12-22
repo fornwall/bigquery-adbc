@@ -256,8 +256,7 @@ impl Statement for BigQueryStatement {
     }
 
     fn bind_stream(&mut self, reader: BoundStream) -> Result<()> {
-        // The bound used everywhere the binding is read later, checked here as the C ABI's import
-        // checks it, so a refused schema keeps the previous binding instead of failing at execute.
+        // Checked here, so a refused schema keeps the previous binding instead of failing at execute.
         validate_schema_nesting(reader.schema().fields(), "bound Arrow")?;
         self.parameters = ParameterBinding::Bound(reader);
         Ok(())
@@ -290,11 +289,10 @@ impl Statement for BigQueryStatement {
     fn execute_schema(&mut self) -> Result<Schema> {
         if let Some(operation) = self.start_execution() {
             let schema = operation.result_schema().ok_or_else(|| {
+                let (subject, options) = operation.names();
                 invalid_state(format!(
-                    "a BigQuery {} statement returns no rows, so it has no result schema; clear \
-                     {} to describe a SQL query instead",
-                    operation.subject(),
-                    operation.options(),
+                    "a BigQuery {subject} statement returns no rows, so it has no result schema; clear \
+                     {options} to describe a SQL query instead"
                 ))
             })?;
             self.cancellation.begin().finish();
@@ -310,11 +308,10 @@ impl Statement for BigQueryStatement {
         if let Some(operation) = self.start_execution() {
             // Refused rather than run: its rows have no job for a partition to read back.
             if operation.result_schema().is_some() {
+                let (subject, options) = operation.names();
                 return Err(invalid_state(format!(
-                    "a BigQuery {} creates no job to partition; clear {} or use \
-                     AdbcStatementExecuteQuery",
-                    operation.subject(),
-                    operation.options(),
+                    "a BigQuery {subject} creates no job to partition; clear {options} or use \
+                     AdbcStatementExecuteQuery"
                 )));
             }
             let outcome = self.execute_option_only_operation(operation)?;

@@ -47,35 +47,22 @@ impl OptionOnlyOperation {
         )
     }
 
-    /// The operation's name in messages.
-    pub(super) fn subject(self) -> &'static str {
+    /// The operation's name in messages, and the options that select it, which clearing deselects it.
+    pub(super) fn names(self) -> (&'static str, &'static str) {
         match self {
-            Self::Ingest => "bulk ingest",
-            Self::DatasetAuthorization => "authorized-view update",
-            Self::DatasetLocation => "dataset location lookup",
-            Self::CsvSeed => "CSV load",
-            Self::TableCopy => "table copy",
-            Self::DataprocBatch => "Dataproc batch",
-            Self::DataprocJob => "Dataproc job",
-            Self::Notebook => "Vertex AI notebook execution job",
-            Self::GcsWrite => "Cloud Storage object write",
-            Self::TableMutation => "table metadata update",
-        }
-    }
-
-    /// The options that select the operation, and that clearing deselects it.
-    pub(super) fn options(self) -> &'static str {
-        match self {
-            Self::Ingest => "adbc.ingest.*",
-            Self::DatasetAuthorization => Key::AuthorizeViewToDatasets.as_str(),
-            Self::DatasetLocation => Key::GetDatasetLocation.as_str(),
-            Self::CsvSeed => "adbc.bigquery.ingest.csv_*",
-            Self::TableCopy => "adbc.bigquery.copy_table.*",
-            Self::DataprocBatch => "adbc.bigquery.create_batch.*",
-            Self::DataprocJob => "adbc.bigquery.dataproc.submit_job.*",
-            Self::Notebook => "adbc.bigquery.notebook_execute_job.*",
-            Self::GcsWrite => "adbc.bigquery.write_gcs.*",
-            Self::TableMutation => "adbc.bigquery.table.update_*",
+            Self::Ingest => ("bulk ingest", "adbc.ingest.*"),
+            Self::DatasetAuthorization => ("authorized-view update", Key::AuthorizeViewToDatasets.as_str()),
+            Self::DatasetLocation => ("dataset location lookup", Key::GetDatasetLocation.as_str()),
+            Self::CsvSeed => ("CSV load", "adbc.bigquery.ingest.csv_*"),
+            Self::TableCopy => ("table copy", "adbc.bigquery.copy_table.*"),
+            Self::DataprocBatch => ("Dataproc batch", "adbc.bigquery.create_batch.*"),
+            Self::DataprocJob => ("Dataproc job", "adbc.bigquery.dataproc.submit_job.*"),
+            Self::Notebook => (
+                "Vertex AI notebook execution job",
+                "adbc.bigquery.notebook_execute_job.*",
+            ),
+            Self::GcsWrite => ("Cloud Storage object write", "adbc.bigquery.write_gcs.*"),
+            Self::TableMutation => ("table metadata update", "adbc.bigquery.table.update_*"),
         }
     }
 
@@ -152,6 +139,7 @@ impl BigQueryStatement {
         operation: OptionOnlyOperation,
     ) -> Result<OptionOnlyOutcome> {
         use OptionOnlyOperation::{CsvSeed, DatasetLocation, Ingest, TableMutation};
+        let (subject, options) = operation.names();
         // No setter clears a metadata update for another operation or the reverse, and running one
         // would silently drop the other.
         let updates = self.dbt.table_mutation_options();
@@ -164,21 +152,19 @@ impl BigQueryStatement {
             }
         } else if !updates.is_empty() {
             return Err(invalid_state(format!(
-                "the {} options cannot be combined with {updates} on one BigQuery statement",
-                operation.options()
+                "the {options} options cannot be combined with {updates} on one BigQuery statement"
             )));
         }
         // None of these can join a transaction: Storage Write has no session, for one. A read has
         // nothing for a later commit or rollback to appear to cover.
         if operation != DatasetLocation {
-            self.transaction.require_autocommit(operation.subject())?;
+            self.transaction.require_autocommit(subject)?;
         }
         // A dry run validates without executing, and only these have something to validate.
         if self.query_options.dry_run && !matches!(operation, Ingest | DatasetLocation | CsvSeed) {
             return Err(not_implemented(format!(
-                "a BigQuery {} cannot be dry-run, since only running it can validate it; clear BigQuery option {} to \
-                 run it",
-                operation.subject(),
+                "a BigQuery {subject} cannot be dry-run, since only running it can validate it; clear BigQuery \
+                 option {} to run it",
                 Key::DryRun.as_str()
             )));
         }
@@ -199,7 +185,7 @@ impl BigQueryStatement {
         };
         self.cancellation.run(|cancel| {
             run(&Run {
-                what: operation.subject(),
+                what: subject,
                 options: &self.dbt,
                 query_options: &self.query_options,
                 context: &self.context,
