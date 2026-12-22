@@ -2,12 +2,13 @@
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
-/// Where a statement publishes `adbc.statement.exec.progress` and `.max_progress`.
+/// Where a statement publishes `adbc.statement.exec.progress` and `.max_progress`, in bytes
+/// processed.
 ///
 /// A separate cell because adbc.h requires option getters to be thread-safe while another call
 /// holds the statement: the export layer reads its own `Arc` clone without waiting for the
-/// execute. Values are `f64` bits; a maximum of 0.0 means unknown, as in adbc.h. BigQuery may
-/// report processed bytes before the terminal total exists.
+/// execute. A maximum of 0 means unknown, as in adbc.h: BigQuery may report processed bytes before
+/// the total.
 ///
 /// An execute that runs one job per bound parameter row reports the sum over those jobs.
 #[derive(Default)]
@@ -20,63 +21,55 @@ pub(crate) struct ExecutionProgress {
 
 impl ExecutionProgress {
     pub(crate) fn current(&self) -> f64 {
-        f64::from_bits(self.current.load(Ordering::Acquire))
+        self.current.load(Ordering::Acquire) as f64
     }
 
     pub(crate) fn maximum(&self) -> f64 {
-        f64::from_bits(self.maximum.load(Ordering::Acquire))
+        self.maximum.load(Ordering::Acquire) as f64
     }
 
     /// Starts a new execute.
     pub(crate) fn reset(&self) {
-        self.earlier.store(0.0_f64.to_bits(), Ordering::Release);
-        self.maximum.store(0.0_f64.to_bits(), Ordering::Release);
-        self.current.store(0.0_f64.to_bits(), Ordering::Release);
+        for bytes in [&self.earlier, &self.maximum, &self.current] {
+            bytes.store(0, Ordering::Release);
+        }
     }
 
     /// Starts one job of the execute: what its earlier jobs processed stays counted, and the
     /// maximum is unknown until this one completes.
     pub(crate) fn begin_job(&self) {
-        self.maximum.store(0.0_f64.to_bits(), Ordering::Release);
+        self.maximum.store(0, Ordering::Release);
         self.earlier
             .store(self.current.load(Ordering::Acquire), Ordering::Release);
     }
 
     /// Discards what the running job reported, before its query is reissued.
     pub(crate) fn restart_job(&self) {
-        self.maximum.store(0.0_f64.to_bits(), Ordering::Release);
+        self.maximum.store(0, Ordering::Release);
         self.current
             .store(self.earlier.load(Ordering::Acquire), Ordering::Release);
     }
 
     /// Raises current to what the running job has processed so far, if a response reported it.
-    pub(crate) fn publish_current(&self, value: Option<i64>) {
-        if let Some(value) = value.filter(|value| *value >= 0) {
-            // A nonnegative `f64`'s bits order exactly as its value does.
-            self.current
-                .fetch_max(self.with_earlier(value).to_bits(), Ordering::AcqRel);
+    pub(crate) fn publish_current(&self, processed: Option<i64>) {
+        if let Some(total) = self.total(processed) {
+            self.current.fetch_max(total, Ordering::AcqRel);
         }
     }
 
-    /// Sets current and maximum to a terminal response's nonnegative total; without one, the
-    /// maximum stays unknown.
-    pub(crate) fn complete(&self, value: Option<i64>) {
-        let Some(value) = value.filter(|value| *value >= 0) else {
-            return;
-        };
-        let bits = self.with_earlier(value).to_bits();
-        self.current.store(bits, Ordering::Release);
-        self.maximum.store(bits, Ordering::Release);
+    /// Sets current and maximum to a terminal response's total; without one, the maximum stays
+    /// unknown.
+    pub(crate) fn complete(&self, processed: Option<i64>) {
+        if let Some(total) = self.total(processed) {
+            self.current.store(total, Ordering::Release);
+            self.maximum.store(total, Ordering::Release);
+        }
     }
 
-    fn with_earlier(&self, value: i64) -> f64 {
-        f64::from_bits(self.earlier.load(Ordering::Acquire)) + value as f64
-    }
-
-    #[cfg(all(test, feature = "ffi"))]
-    pub(crate) fn publish_for_test(&self, current: f64, maximum: f64) {
-        self.current.store(current.to_bits(), Ordering::Release);
-        self.maximum.store(maximum.to_bits(), Ordering::Release);
+    /// The execute's total, given what its running job `processed`; `None` for a negative count.
+    fn total(&self, processed: Option<i64>) -> Option<u64> {
+        let processed = u64::try_from(processed?).ok()?;
+        Some(self.earlier.load(Ordering::Acquire).saturating_add(processed))
     }
 }
 

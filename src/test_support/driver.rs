@@ -71,9 +71,3 @@ pub(crate) fn test_query_at(endpoint: &str, sql: &str) -> BigQueryStatement {
     statement.set_sql_query(sql).unwrap();
     statement
 }
-
-/// Publishes execution progress without running a query, for FFI getter tests.
-#[cfg(feature = "ffi")]
-pub(crate) fn publish_progress(statement: &BigQueryStatement, current: f64, maximum: f64) {
-    statement.progress.publish_for_test(current, maximum);
-}

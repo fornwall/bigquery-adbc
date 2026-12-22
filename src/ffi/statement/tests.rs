@@ -17,7 +17,7 @@ use crate::ffi::options::{
     set_option_bytes, set_option_double, set_option_int,
 };
 use crate::ffi::test_support::{assert_refused, call, edit_stream, get, null, release, set};
-use crate::test_support::driver::{publish_progress, test_statement, test_statement_at};
+use crate::test_support::driver::{test_statement, test_statement_at};
 use crate::test_support::http::{capture_requests, completed_job};
 
 const TARGET_TABLE: &str = "adbc.ingest.target_table";
@@ -260,13 +260,13 @@ fn prepare_requires_a_query_and_accepts_one() {
 #[test]
 fn progress_and_cancel_do_not_wait_for_an_execution() {
     let state = test_statement();
-    publish_progress(&state, 42.0, 84.0);
+    state.progress.publish_current(Some(42));
     let mut handle = handle_for(state);
     // SAFETY: The handle is a live local.
     let executing = unsafe { acquire(&raw mut handle) }.unwrap();
     let turn = executing.lock().unwrap();
     assert_eq!(progress_through_the_abi(&mut handle, PROGRESS), 42.0);
-    assert_eq!(progress_through_the_abi(&mut handle, MAX_PROGRESS), 84.0);
+    assert_eq!(progress_through_the_abi(&mut handle, MAX_PROGRESS), 0.0);
     assert_nothing_to_cancel(&mut handle);
     drop(turn);
     release(&mut handle);
@@ -277,9 +277,11 @@ fn progress_and_cancel_do_not_wait_for_an_execution() {
 #[test]
 fn the_getter_reads_the_cell_the_statement_publishes_into() {
     let state = test_statement();
-    publish_progress(&state, 42.0, 84.0);
+    state.progress.complete(Some(42));
     let mut handle = handle_for(state);
-    assert_eq!(progress_through_the_abi(&mut handle, PROGRESS), 42.0);
+    for key in [PROGRESS, MAX_PROGRESS] {
+        assert_eq!(progress_through_the_abi(&mut handle, key), 42.0);
+    }
 
     let mut schema = FFI_ArrowSchema::empty();
     // SAFETY: The handle remains live; the empty Arrow schema is an exclusively writable
@@ -459,7 +461,7 @@ fn malformed_bind_streams_leave_the_statement_usable() {
 #[test]
 fn null_schema_outputs_leave_statement_progress_unchanged() {
     let state = test_statement();
-    publish_progress(&state, 3.0, 7.0);
+    state.progress.complete(Some(3));
     let mut handle = handle_for(state);
     for callback in [statement_execute_schema, statement_get_parameter_schema] {
         let (status, message) = call(|error| {
@@ -470,7 +472,7 @@ fn null_schema_outputs_leave_statement_progress_unchanged() {
         assert_eq!(status, ADBC_STATUS_INVALID_ARGUMENT);
         assert_eq!(message.as_deref(), Some("schema must not be null"));
         assert_eq!(progress_through_the_abi(&mut handle, PROGRESS), 3.0);
-        assert_eq!(progress_through_the_abi(&mut handle, MAX_PROGRESS), 7.0);
+        assert_eq!(progress_through_the_abi(&mut handle, MAX_PROGRESS), 3.0);
     }
     assert_eq!(set_sql(&mut handle, c"SELECT 1"), ADBC_STATUS_OK);
     assert_eq!(prepare(&mut handle).0, ADBC_STATUS_OK);
