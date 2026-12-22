@@ -11,10 +11,8 @@ use adbc_driver_bigquery::options::{BigQueryDatabaseOption, BigQueryStatementOpt
 use adbc_driver_bigquery::{BigQueryConnection, BigQueryDatabase, BigQueryDriver, BigQueryStatement};
 use arrow_array::types::DecimalType;
 use arrow_array::{
-    Array, ArrayRef, BooleanArray, Date32Array, Int64Array, IntervalMonthDayNanoArray, ListArray, PrimitiveArray,
-    RecordBatch, RecordBatchReader, StringArray, StructArray, TimestampMicrosecondArray,
+    Array, ArrayRef, Int64Array, ListArray, PrimitiveArray, RecordBatch, RecordBatchReader, StringArray, StructArray,
 };
-use arrow_buffer::IntervalMonthDayNano;
 use arrow_schema::{ArrowError, Field, Schema};
 
 pub(crate) fn project() -> &'static str {
@@ -319,18 +317,6 @@ pub(crate) fn str_value(array: &ArrayRef) -> &str {
 }
 
 #[track_caller]
-pub(crate) fn date_value(array: &ArrayRef) -> i32 {
-    assert!(array.is_valid(0), "expected a non-null date");
-    typed::<Date32Array>(array).value(0)
-}
-
-#[track_caller]
-pub(crate) fn ts_value(array: &ArrayRef) -> i64 {
-    assert!(array.is_valid(0), "expected a non-null timestamp");
-    typed::<TimestampMicrosecondArray>(array).value(0)
-}
-
-#[track_caller]
 pub(crate) fn i64_at(batch: &RecordBatch, column: usize) -> i64 {
     assert!(batch.column(column).is_valid(0), "expected a non-null integer");
     typed::<Int64Array>(batch.column(column)).value(0)
@@ -339,28 +325,6 @@ pub(crate) fn i64_at(batch: &RecordBatch, column: usize) -> i64 {
 #[track_caller]
 pub(crate) fn str_at(batch: &RecordBatch, column: usize) -> &str {
     str_value(batch.column(column))
-}
-
-#[track_caller]
-pub(crate) fn bool_at(batch: &RecordBatch, column: usize) -> bool {
-    assert!(batch.column(column).is_valid(0), "expected a non-null boolean");
-    typed::<BooleanArray>(batch.column(column)).value(0)
-}
-
-#[track_caller]
-pub(crate) fn date_at(batch: &RecordBatch, column: usize) -> i32 {
-    date_value(batch.column(column))
-}
-
-#[track_caller]
-pub(crate) fn ts_at(batch: &RecordBatch, column: usize) -> i64 {
-    ts_value(batch.column(column))
-}
-
-#[track_caller]
-pub(crate) fn interval_at(batch: &RecordBatch, column: usize) -> IntervalMonthDayNano {
-    assert!(batch.column(column).is_valid(0), "expected a non-null interval");
-    typed::<IntervalMonthDayNanoArray>(batch.column(column)).value(0)
 }
 
 #[track_caller]
@@ -508,7 +472,7 @@ pub(crate) const TYPE_SAMPLES: &str = r#"
   BIGNUMERIC '0.00000000000000000000000000000000000001' AS bignumeric_smallest,
   FALSE AS bool_false,
   '' AS empty_string,
-  CODE_POINTS_TO_STRING([97, 0, 233, 128013]) AS string_with_nul,
+  CODE_POINTS_TO_STRING([97, 0, 9, 10, 13, 34, 92, 127, 233, 8232, 128013]) AS string_with_controls,
   b'' AS empty_bytes,
   b'\x00\x01\xff' AS bytes_with_nul,
   DATE '0001-01-01' AS date_min,

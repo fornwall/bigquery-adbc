@@ -111,7 +111,7 @@ project to use:
 ```sh
 gcloud auth application-default login
 export BIGQUERY_ADBC_INTEGRATION_TEST_GCP_PROJECT=my-test-project
-scripts/run-one-live-test.sh executes_scalar_query_and_dry_run_schema
+scripts/run-one-live-test.sh reads_every_type_as_its_dry_run_describes
 ```
 
 The tests expect a dataset named `sq_scratch`, and a bucket named `<project>-adbc-scratch` for the
@@ -161,7 +161,7 @@ starts it, creates the test datasets, runs a command and stops the emulator afte
 ```sh
 export BIGQUERY_ADBC_INTEGRATION_TEST_GCP_PROJECT=my-emulator-project
 export ADBC_BIGQUERY_EMULATOR_BIN=/path/to/emulator
-scripts/run-emulator-tests.py scripts/run-one-live-test.sh executes_scalar_query_and_dry_run_schema
+scripts/run-emulator-tests.py scripts/run-one-live-test.sh reads_every_type_as_its_dry_run_describes
 scripts/run-emulator-tests.py scripts/run-client-tests.sh python -q
 ```
 
