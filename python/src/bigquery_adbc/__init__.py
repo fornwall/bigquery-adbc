@@ -57,13 +57,7 @@ def __getattr__(name: str) -> str:
         raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
     import importlib.metadata
 
-    try:
-        version = importlib.metadata.version("bigquery-adbc")
-    except importlib.metadata.PackageNotFoundError:
-        # Only an uninstalled source tree lacks distribution metadata.
-        version = "0.0.0+unknown"
-    globals()["__version__"] = version
-    return version
+    return importlib.metadata.version("bigquery-adbc")
 
 
 def driver_path() -> str:
