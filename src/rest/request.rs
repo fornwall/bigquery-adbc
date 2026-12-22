@@ -2,6 +2,7 @@
 
 use adbc_core::error::Result;
 use google_cloud_auth::credentials::CacheableResource;
+use http_body::Body as _;
 use tokio::time::Instant;
 
 use crate::cancellation::{Operation, UNCANCELLABLE};
@@ -10,7 +11,7 @@ use crate::rest::client::{
     MEDIA_RESPONSE_BODY_TIMEOUT, RestClient, TimeoutBudget, oversized_response_error, timeout_error,
     upload_stalled_error,
 };
-use crate::rest::upload::{RequestBody, UploadProgress};
+use crate::rest::upload::UploadProgress;
 
 /// One authenticated request. Its failures do not name it: the caller does, with
 /// [`RequestFailure::into_error`](crate::rest::retry::RequestFailure::into_error).
@@ -36,7 +37,7 @@ pub(crate) struct Request<'a> {
 pub(crate) enum Body<'a> {
     Bytes(bytes::Bytes),
     /// A stream can be read only once, so each attempt opens one.
-    Stream(&'a (dyn Fn() -> Result<RequestBody> + Sync)),
+    Stream(&'a (dyn Fn() -> Result<reqwest::Body> + Sync)),
 }
 
 impl<'a> Request<'a> {
@@ -122,13 +123,6 @@ impl<'a> Request<'a> {
     }
 }
 
-/// Whether `status` says the service did nothing with a request that creates something.
-pub(super) fn refused(status: reqwest::StatusCode) -> bool {
-    status.is_client_error()
-        && status != reqwest::StatusCode::CONFLICT
-        && status != reqwest::StatusCode::REQUEST_TIMEOUT
-}
-
 impl RestClient {
     /// Sends one authenticated request and returns the response status and body uninterpreted. A
     /// rejection body may reach an error only through
@@ -144,7 +138,7 @@ impl RestClient {
     ) -> Result<(reqwest::StatusCode, bytes::Bytes)> {
         let timeout = request.timeout;
         let body = match &request.body {
-            Some((content_type, Body::Bytes(bytes))) => Some((*content_type, RequestBody::from(bytes.clone()))),
+            Some((content_type, Body::Bytes(bytes))) => Some((*content_type, reqwest::Body::from(bytes.clone()))),
             Some((content_type, Body::Stream(open))) => Some((*content_type, open()?)),
             None => None,
         };
@@ -163,14 +157,16 @@ impl RestClient {
             .request(request.method.clone(), request.url, timeout)
             .headers(headers);
         if let Some((content_type, body)) = body {
-            let RequestBody { body, content_length } = body;
+            // Stated even if it is zero, which hyper would leave out.
+            let length = body.size_hint().exact();
+            let length = length.ok_or_else(|| driver_defect(format_args!("a request body has no known length")))?;
             let body = match &progress {
                 Some(progress) => progress.watch(body),
                 None => body,
             };
             builder = builder
                 .header(reqwest::header::CONTENT_TYPE, content_type)
-                .header(reqwest::header::CONTENT_LENGTH, content_length)
+                .header(reqwest::header::CONTENT_LENGTH, length)
                 .body(body);
         }
         if !request.etag.is_empty() {
@@ -244,10 +240,9 @@ async fn read_body(
         return Err(oversized_response_error(Some(declared), budget));
     }
 
-    // One chunk is handed on untouched; only a body that arrives in pieces is concatenated.
-    let mut first: Option<bytes::Bytes> = None;
-    let mut collected: Option<bytes::BytesMut> = None;
-    let mut total = 0_usize;
+    // One chunk is handed on untouched; only a body that arrives in pieces is joined.
+    let mut first = bytes::Bytes::new();
+    let mut joined = bytes::BytesMut::new();
     // A whole-request deadline already bounds a `Request` body. A small media-upload reply has one
     // fixed deadline; a query result page a window that only nonempty data renews, independent of
     // the time spent waiting for its headers.
@@ -275,27 +270,22 @@ async fn read_body(
             *at = Instant::now() + *window;
         }
 
-        total = total.saturating_add(chunk.len());
-        if total > limit {
+        if first.len().max(joined.len()) + chunk.len() > limit {
             // Not `declared`: it was under the limit, so it does not describe what arrived.
             return Err(oversized_response_error(None, budget));
         }
-        if let Some(collected) = collected.as_mut() {
-            collected.extend_from_slice(&chunk);
-        } else if let Some(earlier) = first.take() {
-            let mut buffer = bytes::BytesMut::with_capacity(
-                usize::try_from(declared.unwrap_or_default())
-                    .unwrap_or(usize::MAX)
-                    .clamp(earlier.len() + chunk.len(), limit),
-            );
-            buffer.extend_from_slice(&earlier);
-            buffer.extend_from_slice(&chunk);
-            collected = Some(buffer);
-        } else {
-            first = Some(chunk);
+        if first.is_empty() {
+            first = chunk;
+            continue;
         }
+        if joined.is_empty() {
+            let declared = declared.and_then(|length| usize::try_from(length).ok());
+            joined.reserve(declared.unwrap_or_default());
+            joined.extend_from_slice(&first);
+        }
+        joined.extend_from_slice(&chunk);
     }
-    Ok(collected.map_or_else(|| first.unwrap_or_default(), bytes::BytesMut::freeze))
+    Ok(if joined.is_empty() { first } else { joined.freeze() })
 }
 
 #[cfg(test)]

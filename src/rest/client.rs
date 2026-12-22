@@ -74,15 +74,12 @@ pub(crate) struct RestClient {
 
 /// A connection pool, which the databases of one driver reuse one after another.
 ///
-/// When the last client of a database's client generation drops it, the pool and its open
-/// connections join the driver's [`IdlePools`], and the next database the driver opens takes one
-/// instead of building its own: a process that opens a database per connection, as the Python
-/// DB-API does, then skips the TCP and TLS handshakes and reloading the system's root
-/// certificates. A pool serves one generation at a time, so databases open together still get
-/// connections of their own, as they did with a pool each: an HTTP/2 connection carries at most
-/// the server's stream limit. A pool holds nothing that differs between databases, not even a
-/// credential, which each request carries; its proxy settings are read when it is built, as Go
-/// reads them once per process. Hyper closes a connection idle for 90 seconds.
+/// Once the last client of a database drops it, it joins the driver's [`IdlePools`], where the next
+/// database finds it. A process that opens a database per connection, as the Python DB-API does, then
+/// skips the handshakes and reloading the system's root certificates. Databases open together have a
+/// pool each, since the server limits the streams of an HTTP/2 connection. A pool holds nothing that
+/// differs between databases: each request carries its credential. Its proxy settings are read when
+/// it is built, as Go reads them once per process. Hyper closes a connection idle for 90 seconds.
 struct Transport {
     http: reqwest::Client,
     /// Where the pool goes when no client uses it; `None` for a pool nothing reuses.

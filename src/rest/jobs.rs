@@ -30,23 +30,12 @@ pub(crate) use submission::{JobRequest, QueryAnswer, may_still_run, submission_e
 pub(crate) const QUERY_COMPLETION_WAIT_MS: u32 = 45_000;
 
 /// Which read of a query's results one [`RestClient::get_query_results`] call is.
-///
-/// Rendered into "failed to get the BigQuery {read}".
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum QueryResultsRead {
     /// Waiting for the query to complete, which also returns its first page.
     Completion,
     /// One sequential page of an already completed query's results.
     Page,
-}
-
-impl std::fmt::Display for QueryResultsRead {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str(match self {
-            Self::Completion => "query results",
-            Self::Page => "query result page",
-        })
-    }
 }
 
 /// The `reason` values a rejected completion read can carry only as the query job's own
@@ -148,13 +137,15 @@ impl RestClient {
             .map_err(|failure| {
                 // BigQuery maps a failed job's `errorResult` onto every read of its results, so a
                 // completion read rejected with a job-only reason reports the job's failure.
-                let job_failed = matches!(read, QueryResultsRead::Completion)
-                    && failure_reason(&failure.error).is_some_and(|reason| JOB_VERDICT_REASONS.contains(&reason));
-                failure.into_error(&if job_failed {
-                    format!("BigQuery query job {} failed", job_name(reference))
-                } else {
-                    format!("failed to get the BigQuery {read}")
-                })
+                let job_failed =
+                    failure_reason(&failure.error).is_some_and(|reason| JOB_VERDICT_REASONS.contains(&reason));
+                match read {
+                    QueryResultsRead::Completion if job_failed => {
+                        failure.into_error(&format!("BigQuery query job {} failed", job_name(reference)))
+                    }
+                    QueryResultsRead::Completion => failure.into_error("failed to get the BigQuery query results"),
+                    QueryResultsRead::Page => failure.into_error("failed to get the BigQuery query result page"),
+                }
             })
     }
 
@@ -200,8 +191,7 @@ impl RestClient {
     /// local operation was cancelled, so that same signal cannot stop it.
     pub(crate) async fn cancel_job(&self, reference: &JobReference, what: &str) -> Result<()> {
         let url = self.job_url(reference, "/cancel");
-        // BigQuery answers an unframed POST with 411 Length Required; an empty body makes reqwest
-        // send `Content-Length: 0`.
+        // BigQuery answers a POST without a `Content-Length` with 411, so this one has an empty body.
         let request = Request::post_json(&url, bytes::Bytes::new())
             .replayable()
             .of_existing_job();

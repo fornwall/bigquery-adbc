@@ -57,7 +57,7 @@ pub(crate) fn run(run: &Run<'_>) -> Result<OptionOnlyOutcome> {
         let content_type = format!("multipart/related; boundary={boundary}");
         let open = || {
             let (file, length) = open_seed(path)?;
-            multipart_related_file(&boundary, request.body(), file, length, "text/csv")
+            Ok(multipart_related_file(&boundary, request.body(), file, length))
         };
         let upload = Request::post_media(&url, &content_type, Body::Stream(&open));
         let client = context.state.rest_client(&context.runtime)?;

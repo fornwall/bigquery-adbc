@@ -13,7 +13,7 @@ use crate::diag::diag;
 use crate::error::{failure_reason, named, with_remedy};
 use crate::rest::client::RestClient;
 use crate::rest::rejection::service_error;
-use crate::rest::request::{Request, refused};
+use crate::rest::request::Request;
 
 #[cfg(test)]
 mod tests;
@@ -74,13 +74,13 @@ pub(crate) struct RequestFailure {
 }
 
 impl RequestFailure {
-    /// The service rejected the only attempt. That settles it if the service did nothing (see
-    /// [`refused`]) or found it done already.
+    /// The service rejected the only attempt. A 4xx says that it did nothing, or for a 409 that it
+    /// was done already, but a 408 can follow work that was begun.
     pub(crate) fn rejected(status: StatusCode, body: Bytes) -> Self {
         Self {
             error: service_error("", status, &body),
             rejection: Some((status, body)),
-            unsettled: !refused(status) && status != StatusCode::CONFLICT,
+            unsettled: !status.is_client_error() || status == StatusCode::REQUEST_TIMEOUT,
             replayed: false,
         }
     }

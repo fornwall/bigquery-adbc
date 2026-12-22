@@ -4,36 +4,16 @@
 //! [`UploadProgress`] tells when one has stopped moving.
 
 use std::pin::Pin;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, ready};
 use std::time::Duration;
 
-use adbc_core::error::Result;
 use futures_core::Stream as _;
 use tokio::io::AsyncReadExt as _;
+use tokio::time::Instant;
 use tokio_util::io::ReaderStream;
 
-use crate::error::invalid_argument;
-
-/// An HTTP request body and its exact wire length.
-///
-/// The body may be reusable bytes or a one-shot stream. Retrying callers build a fresh
-/// request per attempt from their own bytes; a streamed CSV upload reopens its file for each.
-pub(crate) struct RequestBody {
-    pub(super) body: reqwest::Body,
-    pub(super) content_length: u64,
-}
-
-impl<T: Into<bytes::Bytes>> From<T> for RequestBody {
-    fn from(body: T) -> Self {
-        let body = body.into();
-        Self {
-            content_length: body.len() as u64,
-            body: body.into(),
-        }
-    }
-}
+use crate::lock;
 
 /// A streamed CSV multipart body: prefix, file, closing boundary, and the exact bytes remaining.
 struct MultipartRelatedFileBody {
@@ -45,10 +25,7 @@ struct MultipartRelatedFileBody {
 
 impl MultipartRelatedFileBody {
     fn frame(&mut self, bytes: bytes::Bytes) -> http_body::Frame<bytes::Bytes> {
-        self.remaining = self
-            .remaining
-            .checked_sub(bytes.len() as u64)
-            .expect("a streamed multipart chunk cannot exceed the body's declared remaining size");
+        self.remaining -= bytes.len() as u64;
         http_body::Frame::data(bytes)
     }
 }
@@ -60,7 +37,7 @@ impl http_body::Body for MultipartRelatedFileBody {
     fn poll_frame(
         mut self: Pin<&mut Self>,
         context: &mut Context<'_>,
-    ) -> Poll<Option<std::result::Result<http_body::Frame<Self::Data>, Self::Error>>> {
+    ) -> Poll<Option<Result<http_body::Frame<Self::Data>, Self::Error>>> {
         if let Some(prefix) = self.prefix.take() {
             return Poll::Ready(Some(Ok(self.frame(prefix))));
         }
@@ -102,18 +79,11 @@ impl http_body::Body for MultipartRelatedFileBody {
 const UPLOAD_FRAME_BYTES: usize = 64 * 1024;
 
 /// When a media upload last made progress.
-pub(super) struct UploadProgress {
-    started: tokio::time::Instant,
-    /// Milliseconds after `started`.
-    moved: AtomicU64,
-}
+pub(super) struct UploadProgress(Mutex<Instant>);
 
 impl UploadProgress {
     pub(super) fn start() -> Arc<Self> {
-        Arc::new(Self {
-            started: tokio::time::Instant::now(),
-            moved: AtomicU64::new(0),
-        })
+        Arc::new(Self(Mutex::new(Instant::now())))
     }
 
     /// `body`, recording here each frame the transport takes from it.
@@ -125,20 +95,14 @@ impl UploadProgress {
         })
     }
 
-    fn touch(&self) {
-        let elapsed = u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX);
-        self.moved.store(elapsed, Ordering::Relaxed);
-    }
-
     /// Completes once `timeout` passes without progress.
     ///
     /// The transport takes body frames only as it sends them, so a frame taken is progress; after
     /// the last one, the same window bounds the wait for the response headers.
     pub(super) async fn stalled(&self, timeout: Duration) {
         loop {
-            let moved = Duration::from_millis(self.moved.load(Ordering::Relaxed));
-            let deadline = self.started + moved + timeout;
-            if tokio::time::Instant::now() >= deadline {
+            let deadline = *lock(&self.0) + timeout;
+            if Instant::now() >= deadline {
                 return;
             }
             tokio::time::sleep_until(deadline).await;
@@ -156,7 +120,7 @@ struct WatchedUpload {
 
 impl WatchedUpload {
     fn taken<T>(&self, polled: T) -> Poll<T> {
-        self.progress.touch();
+        *lock(&self.progress.0) = Instant::now();
         Poll::Ready(polled)
     }
 }
@@ -168,7 +132,7 @@ impl http_body::Body for WatchedUpload {
     fn poll_frame(
         mut self: Pin<&mut Self>,
         context: &mut Context<'_>,
-    ) -> Poll<Option<std::result::Result<http_body::Frame<Self::Data>, Self::Error>>> {
+    ) -> Poll<Option<Result<http_body::Frame<Self::Data>, Self::Error>>> {
         let this = &mut *self;
         if this.pending.is_empty() {
             match ready!(Pin::new(&mut this.body).poll_frame(context)) {
@@ -187,17 +151,6 @@ impl http_body::Body for WatchedUpload {
 
     fn is_end_stream(&self) -> bool {
         self.pending.is_empty() && self.body.is_end_stream()
-    }
-
-    fn size_hint(&self) -> http_body::SizeHint {
-        let inner = self.body.size_hint();
-        let pending = self.pending.len() as u64;
-        let mut hint = http_body::SizeHint::new();
-        if let Some(upper) = inner.upper() {
-            hint.set_upper(upper.saturating_add(pending));
-        }
-        hint.set_lower(inner.lower().saturating_add(pending));
-        hint
     }
 }
 
@@ -230,7 +183,7 @@ fn multipart_framing(boundary: &str, metadata: &[u8], media_content_type: &str) 
     )
 }
 
-/// Streams a `multipart/related` body around an already-open file.
+/// Streams a `multipart/related` body around an already-open CSV file.
 ///
 /// Only the prefix and closing boundary are allocated; the file is read in 64 KiB chunks as
 /// reqwest sends. It is capped at `media_length`, so the declared `Content-Length` stays exact if
@@ -240,22 +193,16 @@ pub(crate) fn multipart_related_file(
     metadata: &[u8],
     media: std::fs::File,
     media_length: u64,
-    media_content_type: &str,
-) -> Result<RequestBody> {
-    let (prefix, closing) = multipart_framing(boundary, metadata, media_content_type);
-    let framing_length = (prefix.len() + closing.len()) as u64;
-    let content_length = framing_length
-        .checked_add(media_length)
-        .ok_or_else(|| invalid_argument("BigQuery CSV seed multipart body exceeds the HTTP content-length limit"))?;
-
+) -> reqwest::Body {
+    let (prefix, closing) = multipart_framing(boundary, metadata, "text/csv");
+    let remaining = (prefix.len() + closing.len()) as u64 + media_length;
     let media = ReaderStream::with_capacity(tokio::fs::File::from_std(media).take(media_length), 64 * 1024);
-    let body = reqwest::Body::wrap(MultipartRelatedFileBody {
+    reqwest::Body::wrap(MultipartRelatedFileBody {
         prefix: Some(prefix),
         media,
         closing,
-        remaining: content_length,
-    });
-    Ok(RequestBody { body, content_length })
+        remaining,
+    })
 }
 
 #[cfg(test)]
@@ -274,9 +221,7 @@ mod tests {
         std::fs::write(&path, b"id\n1\n2\n").unwrap();
         let file = std::fs::File::open(&path).unwrap();
         let length = file.metadata().unwrap().len();
-        let mut body = multipart_related_file("test", b"{}", file, length, "text/csv")
-            .unwrap()
-            .body;
+        let mut body = multipart_related_file("test", b"{}", file, length);
         std::fs::OpenOptions::new()
             .write(true)
             .open(&path)

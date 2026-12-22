@@ -16,7 +16,7 @@ use crate::rest::jobs::{JobReference, JobRequest};
 use crate::rest::model::{TableFieldSchema, TableSchema};
 use crate::rest::request::{Body, Request};
 use crate::rest::retry::MAX_ATTEMPTS;
-use crate::rest::upload::{RequestBody, multipart_related, multipart_related_file};
+use crate::rest::upload::{multipart_related, multipart_related_file};
 use crate::runtime::{SharedRuntime, new_runtime};
 use crate::test_support::arrow::ipc_schema;
 use crate::test_support::cancellation::operation_at;
@@ -60,7 +60,7 @@ impl Load {
     }
 
     /// Uploads what `open` opens to `endpoint`, and answers the rows loaded.
-    fn upload(&self, endpoint: &str, open: &(dyn Fn() -> Result<RequestBody> + Sync)) -> Result<Option<i64>> {
+    fn upload(&self, endpoint: &str, open: &(dyn Fn() -> Result<reqwest::Body> + Sync)) -> Result<Option<i64>> {
         let url = format!("{endpoint}/upload");
         let upload = Request::post_media(&url, "multipart/related; boundary=test", Body::Stream(open));
         let job = JobRequest::new(reference(), &json!({}), "the test job")?;
@@ -150,7 +150,7 @@ fn an_accepted_upload_is_polled_until_its_job_is_done() {
 
     let rows = Load::at(&endpoint).upload(&endpoint, &|| {
         let (file, length) = open_seed(path.to_str().unwrap())?;
-        multipart_related_file("test", metadata, file, length, "text/csv")
+        Ok(multipart_related_file("test", metadata, file, length))
     });
     std::fs::remove_file(&path).unwrap();
     assert_eq!(rows.unwrap(), Some(42));
