@@ -29,9 +29,9 @@ pub(crate) struct Definition {
     /// What the option's getter returns.
     pub(crate) kind: OptionKind,
     /// The Rust name, or the Python one of a standard ADBC option.
-    #[cfg(any(test, feature = "python-option-codegen"))]
+    #[cfg(test)]
     pub(crate) variant: &'static str,
-    #[cfg(any(test, feature = "python-option-codegen"))]
+    #[cfg(test)]
     pub(crate) doc: &'static str,
 }
 
@@ -47,9 +47,9 @@ macro_rules! definitions {
         &[$(crate::options::Definition {
             names: &[$name $(, $alias)*],
             kind: option_kind!($($kind)?),
-            #[cfg(any(test, feature = "python-option-codegen"))]
+            #[cfg(test)]
             variant: stringify!($variant),
-            #[cfg(any(test, feature = "python-option-codegen"))]
+            #[cfg(test)]
             doc: concat!($(doc_text!($($meta)*)),*),
         }),+]
     };
@@ -65,7 +65,7 @@ macro_rules! option_kind {
 }
 
 /// The text of a doc comment, and nothing for any other attribute.
-#[cfg(any(test, feature = "python-option-codegen"))]
+#[cfg(test)]
 macro_rules! doc_text {
     (doc = $text:literal) => {
         $text

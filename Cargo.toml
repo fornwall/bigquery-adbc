@@ -104,15 +104,8 @@ default = ["ffi"]
 # src/diag.rs. Cargo would apply that to a whole Rust program, so it is not done without the C ABI.
 # Both crates need it; see docs/BINARY-SIZE.md.
 ffi = ["dep:adbc_ffi", "log/release_max_level_off", "tracing/release_max_level_off"]
-# Developer-only generation of the checked-in Python option constants.
-python-option-codegen = []
 # Developer-only access for `benches/` and `fuzz/` to crate-private functions.
 internals = []
-
-[[bin]]
-name = "generate-python-options"
-path = "tools/generate_python_options.rs"
-required-features = ["python-option-codegen"]
 
 [[bench]]
 name = "rest_rows"

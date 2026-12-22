@@ -61,10 +61,10 @@ For other changes:
 | Documentation | `scripts/check-doc-links.py` and `git diff --check` |
 
 The Python option enums are generated from the Rust definitions. After changing an option, run this
-command. A Rust test checks the result.
+test. It rewrites a stale `_options.py` and fails once; commit the new file.
 
 ```sh
-cargo run --locked --features python-option-codegen --bin generate-python-options
+cargo test --locked --lib python_options
 ```
 
 ### Unsafe Rust

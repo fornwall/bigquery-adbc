@@ -1,6 +1,6 @@
 name: Build and release
 
-# Cargo resolves every declared target's path, so benches/ and tools/ are inputs too.
+# Cargo resolves every declared target's path, so benches/ is an input too.
 on:
   pull_request:
     paths: &wheel-inputs

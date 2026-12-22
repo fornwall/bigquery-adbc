@@ -22,9 +22,8 @@ bigquery-adbc implements a Rust ADBC driver for Google BigQuery, with a C ABI an
 - Run focused tests and the [required local checks](CONTRIBUTING.md#local-checks) for each changed
   language and harness. Use the pinned toolchain and locked dependencies. Check Rust with default
   and all features. Leave live tests ignored in offline runs.
-- Change option definitions and `src/python_options.rs`, then run
-  `cargo run --locked --features python-option-codegen --bin generate-python-options`.
-  Treat `python/src/bigquery_adbc/_options.py` as generated.
+- After changing options in `src/options/`, run `cargo test --locked --lib python_options`, which rewrites a stale
+  `python/src/bigquery_adbc/_options.py` and fails once. Do not edit that file by hand.
 - For IPC, REST row decoder and FFI changes, follow the [fuzz and Miri instructions](CONTRIBUTING.md#fuzzing-and-miri).
 - Build the shared library with `cargo rustc --release --locked --lib --crate-type cdylib`.
 - [Live tests](CONTRIBUTING.md#live-tests) require ADC and `BIGQUERY_ADBC_INTEGRATION_TEST_GCP_PROJECT`.

@@ -105,9 +105,8 @@ mod dbt;
 // Developer-only.
 #[cfg(feature = "internals")]
 pub mod internals;
-#[cfg(any(test, feature = "python-option-codegen"))]
-#[doc(hidden)]
-pub mod python_options;
+#[cfg(test)]
+mod python_options;
 #[cfg(test)]
 mod test_support;
 

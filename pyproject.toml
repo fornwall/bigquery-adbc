@@ -76,7 +76,6 @@ only-include = [
     "benches",
     "python/src",
     "src",
-    "tools/generate_python_options.rs",
 ]
 
 [tool.hatch.build.targets.wheel]
