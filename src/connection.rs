@@ -10,7 +10,6 @@ mod sql_pattern;
 mod statistics;
 mod table_metadata;
 mod table_schema;
-mod transactions;
 
 pub(crate) use namespace::{CurrentNamespace, Namespace};
 pub(crate) use table_metadata::HiddenObjects;
@@ -41,7 +40,7 @@ use crate::rest::metadata::TableView;
 use crate::rest::model::TableSchema;
 use crate::runtime::SharedRuntime;
 use crate::statement::BigQueryStatement;
-use crate::transaction::{FinishAction, TransactionState};
+use crate::transaction::{FinishAction, TransactionState, end_released_session};
 use crate::types::schema::convert_schema;
 use table_metadata::{Listing, table_metadata_error, table_type_name};
 use table_schema::table_schema_metadata;
@@ -64,6 +63,31 @@ pub struct BigQueryConnection {
     hidden_objects: HiddenObjects,
     transaction: Arc<TransactionState>,
     cancellation: Arc<Cancellation>,
+}
+
+impl Drop for BigQueryConnection {
+    /// Ends the BigQuery session the connection opened.
+    ///
+    /// The cleanup runs queries, and `block_on` panics on a Tokio worker thread (Tokio hosts link
+    /// the driver as an rlib). As in `Cancellation::try_cancel`, it runs inline on a host thread
+    /// and on the driver's blocking pool otherwise, so drop never panics or blocks a worker.
+    fn drop(&mut self) {
+        // A `fork` child inherits the session but does not own it: the parent may still use it.
+        if self.context.runtime.orphaned() {
+            return;
+        }
+        let Some((session_id, open_transaction)) = self.transaction.release() else {
+            return;
+        };
+        if tokio::runtime::Handle::try_current().is_ok() {
+            let context = self.context.clone();
+            self.context.runtime.spawn_detached_blocking(Box::new(move || {
+                end_released_session(&context, &session_id, open_transaction);
+            }));
+        } else {
+            end_released_session(&self.context, &session_id, open_transaction);
+        }
+    }
 }
 
 impl BigQueryConnection {
@@ -224,12 +248,13 @@ impl Connection for BigQueryConnection {
     // A cancel finds an operation to accept, but neither call is cancellable; see
     // `transaction::run_to_verdict`.
     fn commit(&mut self) -> Result<()> {
-        self.cancellation.run(|_| self.finish_transaction(FinishAction::Commit))
+        self.cancellation
+            .run(|_| self.transaction.finish(&self.context, FinishAction::Commit))
     }
 
     fn rollback(&mut self) -> Result<()> {
         self.cancellation
-            .run(|_| self.finish_transaction(FinishAction::Rollback))
+            .run(|_| self.transaction.finish(&self.context, FinishAction::Rollback))
     }
 
     fn read_partition(&self, partition: impl AsRef<[u8]>) -> Result<Box<dyn RecordBatchReader + Send + 'static>> {

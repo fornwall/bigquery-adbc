@@ -88,7 +88,7 @@ in the background first.
 | The status and text of an error | [error](../src/error.rs), with the mapping in [error/status.rs](../src/error/status.rs) |
 | Type mappings and casts | [types](../src/types.rs) |
 | `GetObjects`, `GetTableSchema`, `GetStatistics`, `GetInfo` | [connection](../src/connection.rs), with the requests in [rest/metadata.rs](../src/rest/metadata.rs) |
-| Commit, rollback and autocommit | [connection/transactions.rs](../src/connection/transactions.rs) |
+| Commit, rollback and autocommit | [transaction.rs](../src/transaction.rs) |
 | Partition descriptors | [query/partition.rs](../src/query/partition.rs) |
 | Result metadata and statistics | [query/response.rs](../src/query/response.rs) |
 | Seeds, table copies, Python models and other dbt operations | [dbt](../src/dbt.rs) |

@@ -35,17 +35,14 @@ fn manual_insert_at(endpoint: &str) -> (BigQueryConnection, BigQueryStatement) {
 fn statement_in_session(endpoint: &str, session: &str) -> BigQueryStatement {
     let statement = test_statement_at(endpoint);
     statement.transaction.disable_autocommit().unwrap();
-    start_transaction(&statement, session);
+    open_in(&statement.transaction, session);
     statement
 }
 
 /// The statement's next query begins its transaction in a new session.
 #[track_caller]
 fn assert_no_session(statement: &BigQueryStatement) {
-    assert!(matches!(
-        statement.transaction.begin_query().unwrap(),
-        QueryTransaction::Start(None, _)
-    ));
+    assert!(matches!(statement.transaction.begin_query().unwrap(), (None, Some(_))));
 }
 
 /// A script left the transaction's outcome unknown, so the statement's next query is refused.
@@ -327,13 +324,7 @@ fn a_lazy_row_joins_the_next_transaction() {
         let mut reader = statement.execute().unwrap();
         assert_eq!(reader.next().unwrap().unwrap().num_rows(), 1);
 
-        // The state transition performed by a successful connection commit/rollback.
-        let crate::transaction::FinishTransaction::Active(session, finish) =
-            statement.transaction.begin_finish(boundary).unwrap()
-        else {
-            panic!("expected an active transaction")
-        };
-        finish.idle(Some(session)).unwrap();
+        finish_keeping_session(&statement.transaction, boundary);
 
         assert_eq!(reader.next().unwrap().unwrap().num_rows(), 1);
         assert!(reader.next().is_none());
@@ -346,10 +337,7 @@ fn a_lazy_row_joins_the_next_transaction() {
         for row in [&requests[0], &requests[2]] {
             assert_eq!(row.body["connectionProperties"], in_session("bound-session"));
         }
-        assert!(matches!(
-            statement.transaction.begin_query().unwrap(),
-            QueryTransaction::Active(_)
-        ));
+        assert!(is_open_in(&statement.transaction, "bound-session"));
     }
 }
 

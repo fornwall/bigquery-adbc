@@ -5,20 +5,14 @@
 use super::*;
 use crate::query::{ExecutionContext, StatementQueryContext};
 use crate::test_support::http::{capture_requests_responding, ok};
-use crate::transaction::{QueryTransaction, TransactionState};
+use crate::transaction::TransactionState;
+use crate::transaction::tests::{is_open_in, open_in};
 
 fn active_transaction() -> TransactionState {
     let transaction = TransactionState::default();
     transaction.disable_autocommit().unwrap();
-    match transaction.begin_query().unwrap() {
-        QueryTransaction::Start(None, start) => start.active(Arc::from("session")).unwrap(),
-        other => panic!("{other:?}"),
-    }
+    open_in(&transaction, "session");
     transaction
-}
-
-fn still_active(transaction: &TransactionState) -> bool {
-    matches!(transaction.begin_query().unwrap(), QueryTransaction::Active(_))
 }
 
 /// Runs `COMMIT TRANSACTION` in the transaction's session against `endpoint`.
@@ -83,7 +77,7 @@ fn a_replayed_commit_ends_the_transaction() {
             .path()
             .starts_with("/bigquery/v2/projects/project/jobs/job_first?")
     );
-    assert!(!still_active(&transaction));
+    assert!(!is_open_in(&transaction, "session"));
 }
 
 /// A RUNNING `jobs.insert` answer already names the statement type, which the poll that completes
@@ -111,5 +105,5 @@ fn a_running_commit_job_ends_the_transaction() {
     run_commit(&endpoint, &options, &transaction);
 
     captured.served(2);
-    assert!(!still_active(&transaction));
+    assert!(!is_open_in(&transaction, "session"));
 }

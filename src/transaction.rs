@@ -23,28 +23,21 @@ pub(crate) struct TransactionState {
 }
 
 #[derive(Debug, Default)]
-enum State {
+pub(crate) enum State {
     #[default]
     Autocommit,
-    ManualIdle(Option<Arc<str>>),
-    ManualStarting,
-    ManualActive {
+    /// Manual mode with no transaction, and the session to begin the next one in, if any.
+    Idle(Option<Arc<str>>),
+    Active {
         session_id: Arc<str>,
         /// A query may have ended the transaction, but its outcome could not be checked.
         uncertain: bool,
     },
-    ManualFinishing,
-    /// The connection was released in manual-commit mode, which ended its transaction; the
-    /// statements that outlive it may not run anything.
+    /// A [`Transition`] is under way, and every other transaction call is refused.
+    Changing,
+    /// The connection was released in manual mode, which ended its transaction; the statements
+    /// that outlive it may not run anything.
     Released,
-}
-
-#[derive(Debug)]
-pub(crate) enum QueryTransaction<'a> {
-    Autocommit,
-    Active(Arc<str>),
-    /// No transaction is open. Begin one, in the idle session if there is one.
-    Start(Option<Arc<str>>, Transition<'a>),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -54,46 +47,31 @@ pub(crate) enum FinishAction {
     EnableAutocommit,
 }
 
-#[derive(Debug)]
-pub(crate) enum FinishTransaction<'a> {
-    /// Enabling autocommit hands back the idle session to close.
-    Idle(Option<Arc<str>>),
-    Active(Arc<str>, Transition<'a>),
-}
+/// The session a transaction call concerns, if any, and the change of state it is to complete.
+pub(crate) type Step<'a> = (Option<Arc<str>>, Option<Transition<'a>>);
 
-/// A change of state in progress.
+/// A change of state in progress, while the caller runs the fallible remote work and then names
+/// the state to [enter](Self::enter).
 ///
-/// The `begin_*` methods leave the state on an in-progress marker, which refuses every other
-/// transaction call while the caller runs the fallible remote work, and the caller then names the
-/// state to enter. Dropping the transition instead restores the settled state it carries: after a
-/// refused commit, or when a contained panic unwinds through the caller.
+/// Dropping the transition instead restores the state it replaced: after a refused commit, or
+/// when a contained panic unwinds through the caller.
 #[derive(Debug)]
 pub(crate) struct Transition<'a> {
     owner: &'a TransactionState,
     on_drop: Option<State>,
 }
 
-impl Transition<'_> {
-    /// Opens the transaction begun in `session_id`.
-    pub(crate) fn active(self, session_id: Arc<str>) -> Result<()> {
-        self.enter(State::ManualActive {
-            session_id,
-            uncertain: false,
-        })
+impl<'a> Transition<'a> {
+    fn new(owner: &'a TransactionState, state: &mut State) -> Self {
+        Self {
+            owner,
+            on_drop: Some(std::mem::replace(state, State::Changing)),
+        }
     }
 
-    /// Stays in manual mode with no transaction, keeping `session_id` for the next one.
-    pub(crate) fn idle(self, session_id: Option<Arc<str>>) -> Result<()> {
-        self.enter(State::ManualIdle(session_id))
-    }
-
-    pub(crate) fn autocommit(self) -> Result<()> {
-        self.enter(State::Autocommit)
-    }
-
-    /// Replaces the in-progress marker with `next`. Fails if the connection was released while the
-    /// transaction was starting, the only change a marker allows.
-    fn enter(mut self, next: State) -> Result<()> {
+    /// Fails if the connection was released while the transaction was starting, the only change
+    /// possible meanwhile.
+    pub(crate) fn enter(mut self, next: State) -> Result<()> {
         self.on_drop = None;
         let mut state = self.owner.state();
         if matches!(*state, State::Released) {
@@ -106,12 +84,11 @@ impl Transition<'_> {
 
 impl Drop for Transition<'_> {
     fn drop(&mut self) {
-        let Some(restore) = self.on_drop.take() else {
-            return;
-        };
-        let mut state = self.owner.state();
-        if matches!(*state, State::ManualStarting | State::ManualFinishing) {
-            *state = restore;
+        if let Some(restore) = self.on_drop.take() {
+            let mut state = self.owner.state();
+            if matches!(*state, State::Changing) {
+                *state = restore;
+            }
         }
     }
 }
@@ -120,6 +97,19 @@ impl TransactionState {
     fn state(&self) -> MutexGuard<'_, State> {
         // The enum remains valid if a holder panics, so a poisoned guard can be recovered.
         crate::lock(&self.state)
+    }
+
+    /// The state, unless it is changing or the connection is released.
+    fn settled(&self) -> Result<MutexGuard<'_, State>> {
+        let state = self.state();
+        match *state {
+            State::Changing => Err(invalid_state(
+                "the BigQuery transaction state is being changed by another operation on this \
+                 connection; retry once it has finished",
+            )),
+            State::Released => Err(connection_released()),
+            _ => Ok(state),
+        }
     }
 
     /// Whether autocommit is enabled; an error once the connection is released.
@@ -144,58 +134,40 @@ impl TransactionState {
     }
 
     pub(crate) fn session_id(&self) -> Result<Option<Arc<str>>> {
-        match &*self.state() {
-            State::ManualActive { uncertain: true, .. } => Err(uncertain_transaction()),
-            State::Autocommit | State::ManualIdle(None) => Ok(None),
-            State::ManualIdle(Some(session_id)) | State::ManualActive { session_id, .. } => {
-                Ok(Some(session_id.clone()))
-            }
-            State::ManualStarting | State::ManualFinishing => Err(transition_in_progress()),
-            State::Released => Err(connection_released()),
+        match &*self.settled()? {
+            State::Active { uncertain: true, .. } => Err(uncertain_transaction()),
+            State::Active { session_id, .. } => Ok(Some(session_id.clone())),
+            State::Idle(session_id) => Ok(session_id.clone()),
+            _ => Ok(None),
         }
     }
 
     pub(crate) fn disable_autocommit(&self) -> Result<()> {
-        let mut state = self.state();
-        match &*state {
-            State::Autocommit => {
-                *state = State::ManualIdle(None);
-                Ok(())
-            }
-            State::ManualIdle(_) | State::ManualActive { .. } => Ok(()),
-            State::ManualStarting | State::ManualFinishing => Err(transition_in_progress()),
-            State::Released => Err(connection_released()),
+        let mut state = self.settled()?;
+        if matches!(*state, State::Autocommit) {
+            *state = State::Idle(None);
         }
+        Ok(())
     }
 
-    pub(crate) fn begin_query(&self) -> Result<QueryTransaction<'_>> {
-        let mut state = self.state();
+    /// The session of the next query. With a transition, no transaction is open: the caller begins
+    /// one, in the idle session if there is one.
+    pub(crate) fn begin_query(&self) -> Result<Step<'_>> {
+        let mut state = self.settled()?;
         match &mut *state {
-            State::Autocommit => Ok(QueryTransaction::Autocommit),
-            State::ManualActive { uncertain: true, .. } => Err(uncertain_transaction()),
-            State::ManualActive { session_id, .. } => Ok(QueryTransaction::Active(session_id.clone())),
-            State::ManualIdle(session_id) => {
-                let session_id = session_id.take();
-                *state = State::ManualStarting;
-                let starting = Transition {
-                    owner: self,
-                    // Whether the session survived an interrupted start is unknown, so it is not
-                    // reused.
-                    on_drop: Some(State::ManualIdle(None)),
-                };
-                Ok(QueryTransaction::Start(session_id, starting))
-            }
-            State::ManualStarting | State::ManualFinishing => Err(transition_in_progress()),
-            State::Released => Err(connection_released()),
+            State::Active { uncertain: true, .. } => Err(uncertain_transaction()),
+            State::Active { session_id, .. } => Ok((Some(session_id.clone()), None)),
+            // Whether the session survives an interrupted start is unknown, so it is not restored.
+            State::Idle(session_id) => Ok((session_id.take(), Some(Transition::new(self, &mut state)))),
+            _ => Ok((None, None)),
         }
     }
 
     /// Blocks further SQL until an explicit transaction boundary resolves the uncertainty.
     pub(crate) fn mark_uncertain(&self, session_id: &str) {
-        if let State::ManualActive {
+        if let State::Active {
             session_id: active,
             uncertain,
-            ..
         } = &mut *self.state()
             && **active == *session_id
         {
@@ -208,10 +180,10 @@ impl TransactionState {
     /// transaction in it.
     pub(crate) fn ended_by_statement(&self, session_id: &str) {
         let mut state = self.state();
-        if let State::ManualActive { session_id: active, .. } = &*state
+        if let State::Active { session_id: active, .. } = &*state
             && **active == *session_id
         {
-            *state = State::ManualIdle(Some(active.clone()));
+            *state = State::Idle(Some(active.clone()));
         }
     }
 
@@ -223,111 +195,123 @@ impl TransactionState {
     /// [`start`]), the state no longer names it and nothing changes.
     pub(crate) fn forget_ended_session(&self, session_id: &str) -> bool {
         let mut state = self.state();
-        let forgotten = matches!(&*state, State::ManualIdle(Some(idle)) if **idle == *session_id);
+        let forgotten = matches!(&*state, State::Idle(Some(idle)) if **idle == *session_id);
         if forgotten {
-            *state = State::ManualIdle(None);
+            *state = State::Idle(None);
         }
         forgotten
     }
 
-    pub(crate) fn begin_finish(&self, action: FinishAction) -> Result<FinishTransaction<'_>> {
-        let mut state = self.state();
+    /// The session of the transaction to finish, with a transition; or else the idle session that
+    /// enabling autocommit leaves to end.
+    pub(crate) fn begin_finish(&self, action: FinishAction) -> Result<Step<'_>> {
+        let mut state = self.settled()?;
         match &mut *state {
-            State::Autocommit => {
-                let operation = match action {
-                    FinishAction::Commit => "commit",
-                    FinishAction::Rollback => "roll back",
-                    FinishAction::EnableAutocommit => return Ok(FinishTransaction::Idle(None)),
-                };
-                Err(invalid_state(format!(
-                    "cannot {operation} while BigQuery autocommit is enabled; set \
-                     {ADBC_CONNECTION_OPTION_AUTOCOMMIT} to false before the first statement of a \
-                     transaction"
-                )))
-            }
-            State::ManualIdle(session_id) if action == FinishAction::EnableAutocommit => {
+            State::Active { session_id, .. } => Ok((Some(session_id.clone()), Some(Transition::new(self, &mut state)))),
+            State::Idle(session_id) if action == FinishAction::EnableAutocommit => {
                 let session_id = session_id.take();
                 *state = State::Autocommit;
-                Ok(FinishTransaction::Idle(session_id))
+                Ok((session_id, None))
             }
-            State::ManualIdle(_) => Ok(FinishTransaction::Idle(None)),
-            State::ManualActive { session_id, .. } => {
-                let session_id = session_id.clone();
-                let finish = Transition {
-                    owner: self,
-                    on_drop: Some(std::mem::replace(&mut *state, State::ManualFinishing)),
-                };
-                Ok(FinishTransaction::Active(session_id, finish))
-            }
-            State::ManualStarting | State::ManualFinishing => Err(transition_in_progress()),
-            State::Released => Err(connection_released()),
+            State::Autocommit if action != FinishAction::EnableAutocommit => Err(invalid_state(format!(
+                "cannot {} while BigQuery autocommit is enabled; set {ADBC_CONNECTION_OPTION_AUTOCOMMIT} \
+                 to false before the first statement of a transaction",
+                if action == FinishAction::Commit {
+                    "commit"
+                } else {
+                    "roll back"
+                }
+            ))),
+            _ => Ok((None, None)),
         }
     }
 
-    /// Takes the server-side session a released connection owns.
-    ///
-    /// A connection released in manual-commit mode leaves its state [`State::Released`], so a
-    /// statement that outlives it refuses to run rather than silently autocommitting work meant
-    /// for a transaction. A statement outliving an autocommit connection keeps working.
-    ///
-    /// Returns `None` when there is nothing to clean up, or when a transition is in progress. A
-    /// statement still starting a transaction owns the session it opens or reuses, so it finds
-    /// the state released when it completes and ends that session itself. A commit, rollback or
-    /// autocommit change in progress is a call on the connection being released, which ADBC
-    /// forbids; BigQuery's session timeout is safer than tearing that session away.
-    pub(crate) fn release(&self) -> Option<SessionRelease> {
-        let mut state = self.state();
-        let release = match &*state {
-            State::Autocommit | State::ManualFinishing | State::Released => return None,
-            State::ManualStarting => None,
-            State::ManualIdle(session_id) => session_id.clone().map(|session_id| SessionRelease {
-                session_id,
-                open_transaction: false,
-            }),
-            State::ManualActive { session_id, .. } => Some(SessionRelease {
-                session_id: session_id.clone(),
-                open_transaction: true,
-            }),
+    /// Commits or rolls back the open transaction, or commits it to enable autocommit.
+    pub(crate) fn finish(&self, context: &ExecutionContext, action: FinishAction) -> Result<()> {
+        let (session_id, finish) = self.begin_finish(action)?;
+        let Some(session_id) = session_id else {
+            return Ok(());
         };
-        *state = State::Released;
-        release
+        let Some(finish) = finish else {
+            abort(context, &session_id);
+            return Ok(());
+        };
+        let committing = action != FinishAction::Rollback;
+        let sql = if committing {
+            "COMMIT TRANSACTION"
+        } else {
+            "ROLLBACK TRANSACTION"
+        };
+        let outcome = run_to_verdict(context, &session_id, sql);
+        // A definitive commit refusal leaves the transaction open for retry or rollback: dropping
+        // `finish` restores it.
+        if let Err(source) = &outcome
+            && committing
+            && !transaction_lost(source)
+            && !outcome_unknown(source)
+        {
+            return outcome;
+        }
+        let next = if action == FinishAction::EnableAutocommit {
+            finish.enter(State::Autocommit)?;
+            "autocommit is now enabled"
+        } else if outcome.is_ok() {
+            return finish.enter(State::Idle(Some(session_id)));
+        } else {
+            finish.enter(State::Idle(None))?;
+            "the next statement starts a new transaction"
+        };
+        let ended = abort(context, &session_id);
+        outcome.map_err(|mut failure| {
+            let what = if transaction_lost(&failure) {
+                // It ended outside the driver's view: its session expired, or a script ended it and
+                // then failed or could not be inspected.
+                failure.status = Status::InvalidState;
+                "the BigQuery transaction had already ended: its session expired, which rolled it \
+                 back, or a script ran COMMIT or ROLLBACK; earlier work may already have committed"
+            } else if committing {
+                "BigQuery did not say whether the transaction was committed, so check the data \
+                 before retrying; ending the session discards its changes unless the commit took \
+                 effect"
+            } else {
+                "ending the session discards the transaction's changes"
+            };
+            with_remedy(failure, &format!("{what}. {ended} and {next}"))
+        })
     }
-}
 
-/// What became of a session the driver tried to end.
-#[derive(Clone, Copy, Debug)]
-pub(crate) enum SessionEnd {
-    Ended,
-    /// No answer said, and the job may yet end it once the session finishes what it is running.
-    Unconfirmed,
-    /// BigQuery refused, so the session lives on until it expires.
-    Refused,
-}
-
-impl SessionEnd {
-    /// The sentence a failure closes on, up to what the connection does next.
-    pub(crate) fn describe(self) -> &'static str {
-        match self {
-            Self::Ended => "The session was ended",
-            Self::Unconfirmed => {
-                "The driver could not confirm that the session ended; if it did not, BigQuery ends \
-                 it when it expires, and any open transaction keeps its locks until then,"
-            }
-            Self::Refused => {
-                "The driver could not end the session, which BigQuery ends when it expires, so any \
-                 open transaction keeps its locks until then,"
-            }
+    /// Takes the server-side session a released connection owns, and whether a transaction is
+    /// still open in it.
+    ///
+    /// A connection released in manual mode leaves its state [`State::Released`], so a statement
+    /// that outlives it refuses to run rather than silently autocommitting work meant for a
+    /// transaction. A statement outliving an autocommit connection keeps working. One still
+    /// starting a transaction owns the session it opens or reuses, so it finds the state released
+    /// when it completes and ends that session itself.
+    pub(crate) fn release(&self) -> Option<(Arc<str>, bool)> {
+        let mut state = self.state();
+        if matches!(*state, State::Autocommit) {
+            return None;
+        }
+        match std::mem::replace(&mut *state, State::Released) {
+            State::Idle(session_id) => session_id.map(|session_id| (session_id, false)),
+            State::Active { session_id, .. } => Some((session_id, true)),
+            _ => None,
         }
     }
 }
 
-/// What releasing a connection has left running on the service.
-#[derive(Debug)]
-pub(crate) struct SessionRelease {
-    pub(crate) session_id: Arc<str>,
-    /// Whether a transaction is still open in that session and has to be rolled back before the
-    /// session is aborted.
-    pub(crate) open_transaction: bool,
+/// Ends the BigQuery session a released connection owned, best effort.
+///
+/// An abandoned session keeps its open transaction's locks until BigQuery times it out, which can
+/// block DML on the tables it touched.
+pub(crate) fn end_released_session(context: &ExecutionContext, session_id: &Arc<str>, open_transaction: bool) {
+    if open_transaction {
+        // Aborting the session leaves its transaction for the service to roll back on its own
+        // schedule.
+        let _ = run_to_verdict(context, session_id, "ROLLBACK TRANSACTION");
+    }
+    abort(context, session_id);
 }
 
 /// `value` as a GoogleSQL single-quoted string literal, with backslash escapes.
@@ -385,7 +369,7 @@ const CONTROL_TIMEOUT: Duration = Duration::from_secs(60);
 /// Only proof rules that out ([`job_verdict`]), never a status: a statement recovered after a
 /// lost answer can fail on a request about something else, such as a job lookup or a listing. A
 /// job's own transient failure ([`retryable_failure`]) is no refusal either.
-pub(crate) fn outcome_unknown(failure: &adbc_core::error::Error) -> bool {
+fn outcome_unknown(failure: &adbc_core::error::Error) -> bool {
     job_verdict(failure).is_none() || retryable_failure(failure.status)
 }
 
@@ -410,6 +394,12 @@ pub(crate) fn session_expired(failure: &adbc_core::error::Error) -> bool {
     failure.message.contains("has expired and is no longer available")
 }
 
+/// Whether BigQuery answered a `COMMIT` or `ROLLBACK` with the transaction already gone, or with
+/// its session ended.
+fn transaction_lost(failure: &adbc_core::error::Error) -> bool {
+    no_active_transaction(failure) || session_expired(failure)
+}
+
 fn connection_released() -> adbc_core::error::Error {
     invalid_state(
         "the BigQuery connection this statement belongs to was released with autocommit \
@@ -424,13 +414,6 @@ fn uncertain_transaction() -> adbc_core::error::Error {
     )
 }
 
-fn transition_in_progress() -> adbc_core::error::Error {
-    invalid_state(
-        "the BigQuery transaction state is being changed by another operation on this connection; \
-         retry once it has finished",
-    )
-}
-
 /// Resolves the session for one query of a statement, including a later bound parameter row; the
 /// first query of a manual-commit transaction begins it. `context.session_id` is not read.
 pub(crate) fn execution_session(context: StatementQueryContext<'_>) -> Result<Option<Arc<str>>> {
@@ -438,41 +421,32 @@ pub(crate) fn execution_session(context: StatementQueryContext<'_>) -> Result<Op
     if context.options.dry_run {
         return context.transaction.session_id();
     }
-    match context.transaction.begin_query()? {
-        QueryTransaction::Autocommit => Ok(None),
-        QueryTransaction::Active(session_id) => Ok(Some(session_id)),
-        QueryTransaction::Start(previous_session_id, start) => begin(context, start, previous_session_id).map(Some),
-    }
-}
-
-/// Completes `starting` with a transaction begun by [`start`].
-fn begin(context: StatementQueryContext<'_>, starting: Transition<'_>, previous: Option<Arc<str>>) -> Result<Arc<str>> {
-    match start(context, previous) {
-        Ok(session_id) => {
-            if let Err(source) = starting.active(session_id.clone()) {
-                // The state did not take the session (the connection was released meanwhile), so
-                // nothing else ends it. Its transaction has run nothing, so there is nothing to
-                // roll back first.
-                abort(context.execution, &session_id);
-                return Err(source);
-            }
-            Ok(session_id)
+    let (session_id, starting) = context.transaction.begin_query()?;
+    let Some(starting) = starting else {
+        return Ok(session_id);
+    };
+    let (session_id, begun) = start(context, session_id);
+    let next = match &session_id {
+        Some(session_id) if begun.is_ok() => State::Active {
+            session_id: session_id.clone(),
+            uncertain: false,
+        },
+        _ => State::Idle(session_id.clone()),
+    };
+    if let Err(released) = starting.enter(next) {
+        // Nothing else ends the session now. Its transaction has run nothing, so there is nothing
+        // to roll back first.
+        if let Some(session_id) = &session_id {
+            abort(context.execution, session_id);
         }
-        Err((source, kept)) => {
-            if let Err(released) = starting.idle(kept.clone()) {
-                if let Some(session_id) = kept {
-                    abort(context.execution, &session_id);
-                }
-                return Err(released);
-            }
-            Err(source)
-        }
+        return Err(released);
     }
+    begun.map(|()| session_id)
 }
 
 /// Begins a transaction in the session the previous one ended in, or in a new session (see
-/// [`begin_in_new_session`]). A failure returns the session to keep for the next statement, if
-/// any.
+/// [`begin_in_new_session`]). Returns the session the driver then holds, which a failure can leave
+/// for the next statement.
 ///
 /// In a previous session, `BEGIN TRANSACTION` runs to a verdict like a commit (see
 /// [`run_to_verdict`]): once sent it can land, and a session with a transaction the driver does
@@ -480,36 +454,32 @@ fn begin(context: StatementQueryContext<'_>, starting: Transition<'_>, previous:
 /// 24 idle hours, or through `BQ.ABORT_SESSION`) took its temporary tables and variables with it,
 /// so the transaction begins in a new session. One BigQuery refused to begin in keeps them; only
 /// when the outcome is unknown is it ended, and the error says so.
-fn start(
-    context: StatementQueryContext<'_>,
-    previous: Option<Arc<str>>,
-) -> std::result::Result<Arc<str>, (adbc_core::error::Error, Option<Arc<str>>)> {
+fn start(context: StatementQueryContext<'_>, previous: Option<Arc<str>>) -> (Option<Arc<str>>, Result<()>) {
     let execution = context.execution;
     if let Some(session_id) = previous {
         match run_to_verdict(execution, &session_id, "BEGIN TRANSACTION") {
-            Ok(()) => return Ok(session_id),
             Err(source) if session_expired(&source) => diag!(
                 Warn,
                 "the BigQuery session ended with its temporary tables; beginning the transaction \
                  in a new session"
             ),
-            Err(source) if !outcome_unknown(&source) => return Err((source, Some(session_id))),
-            Err(mut source) => {
-                let end = abort(execution, &session_id).describe();
-                source = with_remedy(
-                    source,
-                    &format!(
-                        "whether the transaction began is unknown, so the driver gave up the \
-                         session, with its temporary tables and variables. {end} and the next \
-                         statement opens a new one"
-                    ),
+            Err(source) if outcome_unknown(&source) => {
+                let ended = abort(execution, &session_id);
+                let remedy = format!(
+                    "whether the transaction began is unknown, so the driver gave up the session, \
+                     with its temporary tables and variables. {ended} and the next statement opens \
+                     a new one"
                 );
-                return Err((source, None));
+                return (None, Err(with_remedy(source, &remedy)));
             }
+            settled => return (Some(session_id), settled),
         }
     }
     let defaults = execution.statement_defaults(context.options);
-    begin_in_new_session(execution, defaults, context.operation, CONTROL_TIMEOUT).map_err(|source| (source, None))
+    match begin_in_new_session(execution, defaults, context.operation, CONTROL_TIMEOUT) {
+        Ok(session_id) => (Some(session_id), Ok(())),
+        Err(source) => (None, Err(source)),
+    }
 }
 
 /// Begins the transaction in a new session, with one job that creates the session, and returns
@@ -584,7 +554,7 @@ fn begin_in_new_session(
 /// after it landed would leave the transaction active in the driver while BigQuery autocommits
 /// every later statement in the session. [`outcome_unknown`] says when a failure leaves the
 /// outcome open.
-pub(crate) fn run_to_verdict(context: &ExecutionContext, session_id: &Arc<str>, sql: &str) -> Result<()> {
+fn run_to_verdict(context: &ExecutionContext, session_id: &Arc<str>, sql: &str) -> Result<()> {
     run_within(context, CONTROL_TIMEOUT, session_id, sql)
 }
 
@@ -628,14 +598,15 @@ fn run_within(execution: &ExecutionContext, timeout: Duration, session_id: &Arc<
     }
 }
 
-/// Ends the session and says what became of it, waiting at most
+/// Ends the session, waiting at most
 /// [`Timing::session_end`](crate::rest::retry::Timing::session_end). Best-effort: a failure is only
-/// written as a diagnostic, and a caller that reports on the session says so.
-pub(crate) fn abort(context: &ExecutionContext, session_id: &Arc<str>) -> SessionEnd {
+/// written as a diagnostic. Returns the sentence that an error about the session closes on, up to
+/// what the connection does next.
+fn abort(context: &ExecutionContext, session_id: &Arc<str>) -> &'static str {
     let sql = format!("CALL BQ.ABORT_SESSION({})", googlesql_string_literal(session_id));
     let failure = match run_within(context, context.state.timing.session_end, session_id, &sql) {
         Err(failure) if !session_expired(&failure) => failure,
-        _ => return SessionEnd::Ended,
+        _ => return "The session was ended",
     };
     // Service error messages may contain SQL or other user data, so only the status.
     diag!(
@@ -645,11 +616,14 @@ pub(crate) fn abort(context: &ExecutionContext, session_id: &Arc<str>) -> Sessio
         failure.status
     );
     if outcome_unknown(&failure) {
-        SessionEnd::Unconfirmed
+        // The job may yet end it, once the session finishes what it is running.
+        "The driver could not confirm that the session ended; if it did not, BigQuery ends it when \
+         it expires, and any open transaction keeps its locks until then,"
     } else {
-        SessionEnd::Refused
+        "The driver could not end the session, which BigQuery ends when it expires, so any open \
+         transaction keeps its locks until then,"
     }
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

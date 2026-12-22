@@ -47,7 +47,7 @@ impl Optionable for BigQueryConnection {
         self.cancellation.clone().run(|operation| match key {
             OptionConnection::AutoCommit => {
                 if boolean_value(name, value)? {
-                    self.finish_transaction(FinishAction::EnableAutocommit)
+                    self.transaction.finish(&self.context, FinishAction::EnableAutocommit)
                 } else {
                     self.transaction.disable_autocommit()
                 }

@@ -172,19 +172,14 @@ fn the_cached_parameter_schema_is_per_session() {
     let outside = statement.get_parameter_schema().unwrap();
 
     statement.transaction.disable_autocommit().unwrap();
-    start_transaction(&statement, "parameter-session");
+    open_in(&statement.transaction, "parameter-session");
     let inside = statement.get_parameter_schema().unwrap();
     assert_ne!(inside, outside);
     assert_eq!(statement.get_parameter_schema().unwrap(), inside);
 
-    let crate::transaction::FinishTransaction::Active(_, finish) = statement
-        .transaction
-        .begin_finish(crate::transaction::FinishAction::EnableAutocommit)
-        .unwrap()
-    else {
-        panic!("expected an active transaction")
-    };
-    finish.autocommit().unwrap();
+    let enable = crate::transaction::FinishAction::EnableAutocommit;
+    finish_keeping_session(&statement.transaction, enable);
+    statement.transaction.begin_finish(enable).unwrap();
     assert_eq!(statement.get_parameter_schema().unwrap(), outside);
 
     statement.transaction.disable_autocommit().unwrap();
