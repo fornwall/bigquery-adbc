@@ -10,7 +10,7 @@ use adbc_core::options::{OptionDatabase, OptionValue};
 use super::BigQueryDatabase;
 use crate::config::endpoints::{normalize_endpoint, parse_url};
 use crate::config::external_account::{SUBJECT_TOKEN_TYPES, impersonation_principal, reject_workforce_pool_audience};
-use crate::config::{DatabaseConfig, Secret, ServiceEndpointKind, valid_service_account_principal};
+use crate::config::{DatabaseConfig, Secret, valid_service_account_principal};
 use crate::driver::uri::{parse_uri, redact_uri};
 use crate::duration::{format_go_duration, parse_impersonation_lifetime};
 use crate::error::{invalid_argument, not_found, option_get_refusal, option_not_set, option_set_refusal};
@@ -56,16 +56,15 @@ fn keeps_clients(option: BigQueryDatabaseOption) -> bool {
 /// An option set to the empty string clears its value, so `config` never holds an empty string.
 fn apply_option(config: &mut DatabaseConfig, option: BigQueryDatabaseOption, key: &str, value: String) -> Result<()> {
     use BigQueryDatabaseOption as O;
-    use ServiceEndpointKind as Service;
     match option {
         O::Endpoint => {
-            config.endpoints.set(Service::BigQuery, endpoint(key, &value)?);
+            config.endpoints.bigquery = endpoint(key, &value)?;
             config.endpoint_from_uri = false;
         }
-        O::StorageEndpoint => config.endpoints.set(Service::Storage, endpoint(key, &value)?),
-        O::GcsEndpoint => config.endpoints.set(Service::Gcs, endpoint(key, &value)?),
-        O::DataprocEndpoint => config.endpoints.set(Service::Dataproc, endpoint(key, &value)?),
-        O::VertexEndpoint => config.endpoints.set(Service::Vertex, endpoint(key, &value)?),
+        O::StorageEndpoint => config.endpoints.storage = endpoint(key, &value)?,
+        O::GcsEndpoint => config.endpoints.gcs = endpoint(key, &value)?,
+        O::DataprocEndpoint => config.endpoints.dataproc = endpoint(key, &value)?,
+        O::VertexEndpoint => config.endpoints.vertex = endpoint(key, &value)?,
         O::ProjectId => config.project_id = ProjectIdentifier::from_option(key, value)?,
         O::DatasetId => {
             validate_dataset_id(&format!("BigQuery option {key}"), &value)?;
@@ -172,7 +171,6 @@ impl DatabaseConfig {
     /// The value of `option`, secrets included. An empty list is unset.
     pub(crate) fn value(&self, option: BigQueryDatabaseOption) -> Option<Cow<'_, str>> {
         use BigQueryDatabaseOption as O;
-        use ServiceEndpointKind as Service;
         let list = |values: &[Arc<str>]| (!values.is_empty()).then(|| values.join(",").into());
         let user = &self.user_authentication;
         let external = &self.external_account;
@@ -181,11 +179,11 @@ impl DatabaseConfig {
             O::ProjectId => self.project_id.as_deref(),
             O::DatasetId => self.dataset_id.as_deref(),
             O::Location => self.location.as_deref(),
-            O::Endpoint => self.endpoints.get(Service::BigQuery),
-            O::StorageEndpoint => self.endpoints.get(Service::Storage),
-            O::GcsEndpoint => self.endpoints.get(Service::Gcs),
-            O::DataprocEndpoint => self.endpoints.get(Service::Dataproc),
-            O::VertexEndpoint => self.endpoints.get(Service::Vertex),
+            O::Endpoint => self.endpoints.bigquery.as_deref(),
+            O::StorageEndpoint => self.endpoints.storage.as_deref(),
+            O::GcsEndpoint => self.endpoints.gcs.as_deref(),
+            O::DataprocEndpoint => self.endpoints.dataproc.as_deref(),
+            O::VertexEndpoint => self.endpoints.vertex.as_deref(),
             O::AllowUntrustedEndpoint => return Some(self.allow_untrusted_endpoint.to_string().into()),
             O::SkipHiddenDatasets => return Some(self.hidden_objects.skip_hidden_datasets.to_string().into()),
             O::SkipQueryResultTables => {
@@ -290,7 +288,7 @@ impl Optionable for BigQueryDatabase {
     }
 }
 
-fn endpoint(key: &str, value: &str) -> Result<Option<String>> {
+fn endpoint(key: &str, value: &str) -> Result<Option<Arc<str>>> {
     if value.is_empty() {
         return Ok(None);
     }
@@ -300,7 +298,7 @@ fn endpoint(key: &str, value: &str) -> Result<Option<String>> {
              https://bigquery.googleapis.com or localhost:9050 (value not echoed)"
         ))
     })?;
-    Ok(Some(endpoint))
+    Ok(Some(endpoint.into()))
 }
 
 /// Whether a URL may receive a credential depends on other options, and is checked when a

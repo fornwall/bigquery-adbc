@@ -8,7 +8,6 @@ use super::{
     FinishAction, State, TransactionState, Transition, begin_in_new_session, googlesql_string_literal, outcome_unknown,
 };
 use crate::clients::ClientState;
-use crate::config::ServiceEndpointKind;
 use crate::error::{JobVerdict, error, with_job_verdict};
 use crate::identifiers::ProjectIdentifier;
 use crate::pipeline::QueryResultOptions;
@@ -229,7 +228,7 @@ fn a_begin_past_its_deadline_ends_its_session() {
     });
     let context = ExecutionContext {
         runtime: new_runtime().unwrap(),
-        state: ClientState::for_test_at(ServiceEndpointKind::BigQuery, &endpoint),
+        state: ClientState::for_test_at(&endpoint),
         billing_project_id: Some(ProjectIdentifier::try_new_from("test", "project").unwrap()),
         namespace: Default::default(),
         location: Some(Arc::from("EU")),

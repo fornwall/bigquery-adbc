@@ -7,7 +7,7 @@ use crate::test_support::http::{capture_requests_responding, ok};
 /// Begins a transaction in a new session at `endpoint`, in `location`.
 fn begin_in_new_session_at(endpoint: &str, location: Option<&str>) -> Result<Arc<str>> {
     let runtime = new_runtime().unwrap();
-    let state = ClientState::for_test_at(ServiceEndpointKind::BigQuery, endpoint);
+    let state = ClientState::for_test_at(endpoint);
     crate::query::begin_in_new_session(
         &runtime,
         &state,

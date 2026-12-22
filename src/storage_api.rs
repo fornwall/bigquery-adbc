@@ -15,7 +15,7 @@ use prost::Message as _;
 use tokio::sync::mpsc;
 use tokio::time::Instant;
 
-use crate::config::{ServiceEndpointKind, ServiceEndpoints};
+use crate::config::ServiceEndpoints;
 use crate::rest::retry::Schedule;
 
 mod messages;
@@ -65,7 +65,7 @@ impl StorageClient {
     /// Takes its endpoint from the configuration, which has checked that it may receive the
     /// credentials.
     pub(crate) fn new(endpoints: &ServiceEndpoints, credentials: Credentials, user_agent: &str) -> AdbcResult<Self> {
-        let endpoint = endpoints.get(ServiceEndpointKind::Storage).unwrap_or(DEFAULT_ENDPOINT);
+        let endpoint = endpoints.storage.as_deref().unwrap_or(DEFAULT_ENDPOINT);
         Channel::new(endpoint, credentials, user_agent).map(Self)
     }
 

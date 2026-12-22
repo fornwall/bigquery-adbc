@@ -359,7 +359,6 @@ mod mock_reads {
 
     use super::*;
     use crate::cancellation::{Cancellation, OperationCancelHandle, operation_reader};
-    use crate::config::ServiceEndpointKind;
     use crate::test_support::cancellation::operation;
     use crate::test_support::grpc::{
         GOAWAY, INVALID_ARGUMENT, MockPlan, RESET, RESOURCE_EXHAUSTED, ReadEvent, SILENCE, StorageMock, UNAVAILABLE,
@@ -417,7 +416,7 @@ mod mock_reads {
 
     /// The client state addressing one scripted server.
     fn clients(mock: &StorageMock) -> Arc<ClientState> {
-        ClientState::for_test_at(ServiceEndpointKind::Storage, mock.endpoint())
+        ClientState::for_test_storage_at(mock.endpoint())
     }
 
     /// The table a scripted session reads, as it is now.
@@ -656,10 +655,7 @@ mod mock_reads {
             &["universe", "bigquery.storage_endpoint"],
         );
 
-        config.endpoints.set(
-            ServiceEndpointKind::Storage,
-            Some(crate::test_support::UNREACHABLE_ENDPOINT),
-        );
+        config.endpoints.storage = Some(crate::test_support::UNREACHABLE_ENDPOINT.into());
         let clients = ClientState::for_test_with(&config);
         let client = clients.read_client(&fixture.runtime);
         fixture.runtime.block_on(client).unwrap();
@@ -681,9 +677,7 @@ mod mock_reads {
                 });
                 let mut config = crate::clients::test_config();
                 config.user_agent = caller.map(Arc::from);
-                config
-                    .endpoints
-                    .set(ServiceEndpointKind::Storage, Some(mock.endpoint()));
+                config.endpoints.storage = Some(mock.endpoint().into());
                 let clients = ClientState::for_test_with(&config);
                 let batches = storage_reader(&fixture.runtime, &clients, 3, fixture.schema.clone())
                     .collect::<Result<Vec<_>, _>>()
@@ -751,7 +745,7 @@ mod mock_reads {
     fn a_session_stalled_in_the_handshake_times_out() {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let endpoint = format!("https://{}", listener.local_addr().unwrap());
-        let clients = ClientState::for_test_at(ServiceEndpointKind::Storage, &endpoint);
+        let clients = ClientState::for_test_storage_at(&endpoint);
         let runtime = crate::runtime::new_runtime().unwrap();
         let (_cancellation, operation) = operation(&runtime, clients.clone());
         let paused = tokio::runtime::Builder::new_current_thread()

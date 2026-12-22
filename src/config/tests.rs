@@ -5,7 +5,7 @@ use adbc_core::error::Status;
 use adbc_core::options::OptionDatabase;
 use adbc_core::{Connection as _, Database as _, Driver as _, Optionable as _};
 
-use super::{AuthenticationType, ClientConfiguration, CredentialsType, DatabaseConfig, Secret, ServiceEndpointKind};
+use super::{AuthenticationType, ClientConfiguration, CredentialsType, DatabaseConfig, Secret};
 use crate::identifiers::ProjectIdentifier;
 use crate::test_support::credentials::{
     IMPERSONATION_URL, external_account_document, impersonated_document, service_account_json,

@@ -11,7 +11,6 @@ use tokio::time::{Instant, advance};
 use super::*;
 use crate::cancellation::{Cancellation, OperationCancelHandle};
 use crate::clients::ClientState;
-use crate::config::ServiceEndpointKind;
 use crate::runtime::SharedRuntime;
 use crate::storage_api::{APPEND_TIMEOUT, RETRY_TIME, Status as RpcStatus};
 use crate::test_support::grpc::{Gate, MockPlan, NOT_FOUND, StorageMock, UNAVAILABLE, ipc_messages};
@@ -28,7 +27,7 @@ fn one_row() -> (Bytes, Bytes) {
 
 /// A client of `mock`, and an operation to run it under.
 fn client(runtime: &SharedRuntime, mock: &StorageMock) -> (StorageClient, Arc<Cancellation>) {
-    let clients = ClientState::for_test_at(ServiceEndpointKind::Storage, mock.endpoint());
+    let clients = ClientState::for_test_storage_at(mock.endpoint());
     let client = runtime.block_on(clients.write_client(runtime)).unwrap();
     (client, Cancellation::new(runtime.clone(), clients, "statement"))
 }

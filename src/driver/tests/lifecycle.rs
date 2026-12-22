@@ -40,8 +40,8 @@ fn changing_an_option_replaces_every_client() {
     let mut database = new_database();
     database.config.authentication_type = AuthenticationType::Anonymous;
     let endpoints = &mut database.config.endpoints;
-    endpoints.set(ServiceEndpointKind::BigQuery, Some("http://127.0.0.1:1"));
-    endpoints.set(ServiceEndpointKind::Storage, Some("http://127.0.0.1:2"));
+    endpoints.bigquery = Some("http://127.0.0.1:1".into());
+    endpoints.storage = Some("http://127.0.0.1:2".into());
     database.clients.take();
 
     let original = database.clients().clone();

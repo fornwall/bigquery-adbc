@@ -16,7 +16,6 @@ use tokio::sync::Notify;
 use super::write::{FirstBatch, NORMALIZED_ROWS, write_batches};
 use crate::cancellation::{Cancellation, Operation, OperationCancelHandle, UNCANCELLABLE};
 use crate::clients::ClientState;
-use crate::config::ServiceEndpointKind;
 use crate::error::{DETAIL_HTTP_STATUS, DETAIL_REASON};
 use crate::identifiers::ProjectIdentifier;
 use crate::ingest::{IngestContext, IngestOptions, TablePlan, Target, execute_ingest, resolve_table, validate_ingest};
@@ -104,7 +103,7 @@ fn in_context<T>(
 /// Runs `run` against the mock BigQuery at `endpoint`.
 fn at_bigquery<T>(endpoint: &str, run: impl FnOnce(&IngestContext<'_>) -> T) -> T {
     let runtime = new_runtime().unwrap();
-    let clients = ClientState::for_test_at(ServiceEndpointKind::BigQuery, endpoint);
+    let clients = ClientState::for_test_at(endpoint);
     let (_cancellation, operation) = operation(&runtime, clients.clone());
     let outcome = in_context(&runtime, &clients, &operation, run);
     operation.finish();
@@ -202,10 +201,8 @@ fn ingest_cancelled_at(
     let runtime = new_runtime().unwrap();
     let storage = StorageMock::start(&runtime, plan);
     let mut config = crate::clients::test_config();
-    config.endpoints.set(ServiceEndpointKind::BigQuery, Some(endpoint));
-    config
-        .endpoints
-        .set(ServiceEndpointKind::Storage, Some(storage.endpoint()));
+    config.endpoints.bigquery = Some(endpoint.into());
+    config.endpoints.storage = Some(storage.endpoint().into());
     let clients = ClientState::for_test_with(&config);
     let (cancellation, operation) = operation(&runtime, clients.clone());
     if let Some(gate) = gate {
@@ -417,7 +414,7 @@ fn a_cancel_ends_the_wait_to_repeat_a_commit() {
         ..MockPlan::default()
     };
     let mock = StorageMock::start(&runtime, plan);
-    let clients = ClientState::for_test_at(ServiceEndpointKind::Storage, mock.endpoint());
+    let clients = ClientState::for_test_storage_at(mock.endpoint());
     let client = runtime.block_on(clients.write_client(&runtime)).unwrap();
     let (cancellation, operation) = operation(&runtime, clients);
     let failure = crate::test_support::block_on_paused_clock(async {
@@ -461,7 +458,7 @@ fn a_refused_configuration_changes_no_table() {
     ] {
         let (endpoint, server) = capture_requests_until_stopped(answers);
         let mut config = crate::clients::other_universe_config();
-        config.endpoints.set(ServiceEndpointKind::BigQuery, Some(endpoint));
+        config.endpoints.bigquery = Some(endpoint.into());
         let clients = ClientState::for_test_with(&config);
         let runtime = new_runtime().unwrap();
         let (_cancellation, operation) = operation(&runtime, clients.clone());
@@ -688,7 +685,7 @@ fn a_cancelled_replace_warns_about_the_old_rows() {
                 capture_requests(Vec::new())
             };
             let runtime = new_runtime().unwrap();
-            let clients = ClientState::for_test_at(ServiceEndpointKind::BigQuery, &endpoint);
+            let clients = ClientState::for_test_at(&endpoint);
             let (cancellation, operation) = operation(&runtime, clients.clone());
             if sent {
                 *cancellation_slot.lock().unwrap() = Some(cancellation);
@@ -902,7 +899,7 @@ fn cancelling_an_ingest_stops_its_table_setup() {
     for mode in [IngestMode::Create, IngestMode::Append, IngestMode::Replace] {
         let (endpoint, captured) = capture_requests(Vec::new());
         let runtime = new_runtime().unwrap();
-        let clients = ClientState::for_test_at(ServiceEndpointKind::BigQuery, &endpoint);
+        let clients = ClientState::for_test_at(&endpoint);
         let (cancellation, operation) = operation(&runtime, clients.clone());
         OperationCancelHandle(cancellation).try_cancel().unwrap();
         let failure = in_context(&runtime, &clients, &operation, |context| {

@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use adbc_core::error::Result;
 
 use crate::cancellation::Operation;
-use crate::config::{ClientConfiguration, DatabaseConfig, ServiceEndpointKind};
+use crate::config::{ClientConfiguration, DatabaseConfig};
 use crate::error::invalid_argument;
 use crate::identifiers::ProjectIdentifier;
 use crate::lock;
@@ -101,7 +101,7 @@ impl ClientState {
     /// network for theirs, and the auth library remembers the answer.
     pub(crate) async fn read_client(&self, runtime: &SharedRuntime) -> Result<StorageClient> {
         let configuration = self.configuration(runtime)?;
-        if configuration.endpoints.get(ServiceEndpointKind::Storage).is_none()
+        if configuration.endpoints.storage.is_none()
             && let Some(universe) = configuration.credentials.universe_domain().await
             && universe != "googleapis.com"
         {
@@ -187,11 +187,19 @@ impl ClientState {
         Self::new(config, None, crate::test_support::short_timing())
     }
 
-    /// Points one service at a mock; all other services stay unreachable.
+    /// Points BigQuery REST at a mock; all other services stay unreachable.
     #[cfg(test)]
-    pub(crate) fn for_test_at(kind: ServiceEndpointKind, endpoint: &str) -> Arc<Self> {
+    pub(crate) fn for_test_at(endpoint: &str) -> Arc<Self> {
         let mut config = test_config();
-        config.endpoints.set(kind, Some(endpoint));
+        config.endpoints.bigquery = Some(endpoint.into());
+        Self::for_test_with(&config)
+    }
+
+    /// Points the Storage API at a mock; all other services stay unreachable.
+    #[cfg(test)]
+    pub(crate) fn for_test_storage_at(endpoint: &str) -> Arc<Self> {
+        let mut config = test_config();
+        config.endpoints.storage = Some(endpoint.into());
         Self::for_test_with(&config)
     }
 }
@@ -229,16 +237,18 @@ fn unauthenticated_remedy(settings: &DatabaseConfig) -> Option<String> {
 /// An anonymous configuration whose every service endpoint is unreachable.
 #[cfg(test)]
 pub(crate) fn test_config() -> DatabaseConfig {
-    let mut config = DatabaseConfig {
+    let unreachable = Some(Arc::from(crate::test_support::UNREACHABLE_ENDPOINT));
+    DatabaseConfig {
         authentication_type: crate::options::AuthenticationType::Anonymous,
+        endpoints: crate::config::ServiceEndpoints {
+            bigquery: unreachable.clone(),
+            storage: unreachable.clone(),
+            gcs: unreachable.clone(),
+            dataproc: unreachable.clone(),
+            vertex: unreachable,
+        },
         ..DatabaseConfig::default()
-    };
-    for kind in ServiceEndpointKind::ALL {
-        config
-            .endpoints
-            .set(kind, Some(crate::test_support::UNREACHABLE_ENDPOINT));
     }
-    config
 }
 
 /// Like [`test_config`], without a Storage endpoint and with the credentials of another universe.
@@ -250,7 +260,7 @@ pub(crate) fn other_universe_config() -> DatabaseConfig {
     config.authentication_type = crate::options::AuthenticationType::JsonCredentialString;
     config.credentials = Some(document.to_string().into());
     config.allow_untrusted_endpoint = true;
-    config.endpoints.set(ServiceEndpointKind::Storage, None::<&str>);
+    config.endpoints.storage = None;
     config
 }
 
@@ -275,7 +285,7 @@ mod tests {
 
     use super::{ClientState, DATASET_LOCATION_CACHE_ENTRIES, test_config};
     use crate::cancellation::{Operation, OperationCancelHandle, UNCANCELLABLE};
-    use crate::config::{ClientConfiguration, ServiceEndpointKind, ServiceEndpoints};
+    use crate::config::{ClientConfiguration, ServiceEndpoints};
     use crate::options::AuthenticationType;
     use crate::runtime::{SharedRuntime, new_runtime};
     use crate::test_support::cancellation::operation;
@@ -367,7 +377,7 @@ mod tests {
             let mut config = test_config();
             config.authentication_type = AuthenticationType::TemporaryAccessToken;
             config.access_token = Some("test-access-token".into());
-            config.endpoints.set(ServiceEndpointKind::Storage, Some(endpoint));
+            config.endpoints.storage = Some(endpoint.into());
             config.allow_untrusted_endpoint = true;
             let runtime = new_runtime().unwrap();
             let state = ClientState::for_test_with(&config);
@@ -381,7 +391,7 @@ mod tests {
     fn a_dataset_location_is_read_once() {
         let (endpoint, requests) = capture_requests(vec![(200, serde_json::json!({"location": "asia-northeast1"}))]);
         let runtime = new_runtime().unwrap();
-        let state = ClientState::for_test_at(ServiceEndpointKind::BigQuery, &endpoint);
+        let state = ClientState::for_test_at(&endpoint);
         let dataset = (project("data-project"), Arc::from("reporting"));
         let (_cancellation, cancelled) = operation(&runtime, state.clone());
         cancelled.finish();

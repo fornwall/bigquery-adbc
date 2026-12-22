@@ -34,7 +34,7 @@ fn client(endpoint: Option<&str>) -> StorageClient {
     config.authentication_type = AuthenticationType::TemporaryAccessToken;
     config.access_token = Some("test-access-token".into());
     config.allow_untrusted_endpoint = true;
-    config.endpoints.set(ServiceEndpointKind::Storage, endpoint);
+    config.endpoints.storage = endpoint.map(Into::into);
     let configuration = ClientConfiguration::build(&config).unwrap();
     StorageClient::new(&configuration.endpoints, configuration.credentials, "test").unwrap()
 }

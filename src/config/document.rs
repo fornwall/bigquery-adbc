@@ -17,7 +17,7 @@ use serde_json::Value;
 
 use super::DatabaseConfig;
 use super::credentials::{base_exchange, scope_list, with};
-use super::endpoints::{Receiver, has_plain_authority};
+use super::endpoints::{GOOGLE_APIS, OAUTH};
 use super::external_account::impersonation_principal;
 use crate::error::{CREDENTIAL_TYPES, error, invalid_argument, unreadable_file};
 use crate::identifiers::ProjectIdentifier;
@@ -258,13 +258,13 @@ fn field_name(prefix: &str, field: &str) -> String {
 /// than receiving one.
 fn check_destinations(settings: &DatabaseConfig, document: &Value) -> Result<()> {
     for (prefix, document) in document_chain(document) {
-        for (field, receiver) in [
-            ("token_uri", Receiver::OAuthTokenEndpoint),
-            ("token_url", Receiver::GoogleApi),
-            ("service_account_impersonation_url", Receiver::GoogleApi),
+        for (field, domains) in [
+            ("token_uri", OAUTH),
+            ("token_url", GOOGLE_APIS),
+            ("service_account_impersonation_url", GOOGLE_APIS),
         ] {
             if let Some(url) = text(document, field) {
-                settings.check_destination(&field_name(&prefix, field), url, receiver)?;
+                settings.check_destination(&field_name(&prefix, field), url, domains)?;
             }
         }
         // The auth library sends the source token of `bigquery.impersonate.target_principal` to the
@@ -276,14 +276,14 @@ fn check_destinations(settings: &DatabaseConfig, document: &Value) -> Result<()>
             settings.check_destination(
                 &field_name(&prefix, "universe_domain"),
                 &format!("https://iamcredentials.{universe}"),
-                Receiver::GoogleApi,
+                GOOGLE_APIS,
             )?;
         }
     }
     Ok(())
 }
 
-/// Checks what each `credential_source` has the auth library fetch, read or run for a subject token.
+/// Checks what each `credential_source` has the auth library read or run for a subject token.
 ///
 /// A document that a URI supplies, inline or by path, may not name a command, and only a small
 /// regular file, which the library reads whole at every token request. An application often builds
@@ -314,20 +314,6 @@ fn check_credential_sources(settings: &DatabaseConfig, document: &Value) -> Resu
                     "file",
                     "does not name a regular file of at most 1 MiB, the only kind a connection URI can make the \
                      driver read; set the document as a database option instead",
-                ));
-            }
-        }
-        for field in [
-            "url",
-            "region_url",
-            "regional_cred_verification_url",
-            "imdsv2_session_token_url",
-        ] {
-            if text(source, field).is_some_and(|url| !has_plain_authority(url)) {
-                return Err(refusal(
-                    field,
-                    "has a host that is not ASCII or is percent-encoded; write an internationalized host in Punycode \
-                     (xn--)",
                 ));
             }
         }

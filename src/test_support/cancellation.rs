@@ -6,7 +6,6 @@ use google_cloud_auth::credentials::{Credentials, anonymous};
 
 use crate::cancellation::{Cancellation, Operation};
 use crate::clients::ClientState;
-use crate::config::ServiceEndpointKind;
 use crate::rest::client::{RestClient, USER_AGENT};
 use crate::runtime::{SharedRuntime, new_runtime};
 
@@ -31,7 +30,7 @@ pub(crate) fn job_client(endpoint: &str) -> (SharedRuntime, RestClient) {
 
 /// A statement's cancellation scope, whose remote cancels go to `endpoint`.
 pub(crate) fn cancellation_at(runtime: &SharedRuntime, endpoint: &str) -> Arc<Cancellation> {
-    let state = ClientState::for_test_at(ServiceEndpointKind::BigQuery, endpoint);
+    let state = ClientState::for_test_at(endpoint);
     Cancellation::new(runtime.clone(), state, "statement")
 }
 

@@ -27,57 +27,54 @@ use reqwest::Url;
 
 use super::DatabaseConfig;
 use crate::error::{invalid_argument, with_remedy};
-use crate::options::{AuthenticationType, BigQueryDatabaseOption, BigQueryStatementOption};
+use crate::options::{AuthenticationType, BigQueryDatabaseOption as O, BigQueryStatementOption, or_list};
 
-/// What receives a credential, which decides the hosts it may be on.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Receiver {
-    GoogleApi,
-    OAuthTokenEndpoint,
-}
+/// The hosts that may receive an access token, besides the subdomains of `googleapis.com`.
+pub(super) const GOOGLE_APIS: &[&str] = &["googleapis.com"];
+/// The hosts that may receive a refresh token, besides the subdomains of `googleapis.com`.
+pub(super) const OAUTH: &[&str] = &["googleapis.com", "accounts.google.com"];
+const ANY_HOST: &[&str] = &[];
 
-impl Receiver {
-    /// Whether `url` may receive a credential without `bigquery.allow_untrusted_endpoint`.
-    fn trusts(self, url: &Url) -> bool {
-        let host = url.host_str().unwrap_or_default().trim_end_matches('.');
-        let google_api = host == "googleapis.com" || host.ends_with(".googleapis.com");
-        let accounts = self == Self::OAuthTokenEndpoint && host == "accounts.google.com";
-        url.scheme() == "https" && (google_api || accounts)
-    }
+/// Whether `url` may receive a credential without `bigquery.allow_untrusted_endpoint`.
+fn trusted(url: &Url, hosts: &[&str]) -> bool {
+    let host = url.host_str().unwrap_or_default().trim_end_matches('.');
+    let listed = hosts.is_empty() || hosts.contains(&host) || host.ends_with(".googleapis.com");
+    url.scheme() == "https" && listed
 }
 
 impl DatabaseConfig {
     /// Checks the credential destinations that options and the URI name. Those in a credential
     /// document are checked when it is read.
-    pub(super) fn validate_endpoints(&self) -> Result<()> {
-        for kind in ServiceEndpointKind::ALL {
-            let rest = kind == ServiceEndpointKind::BigQuery;
-            let exempt = self.authentication_type == AuthenticationType::Anonymous || (rest && !self.endpoint_from_uri);
-            let Some(endpoint) = self.endpoints.get(kind).filter(|_| !exempt) else {
-                continue;
-            };
-            let (setting, remedy) = if rest {
-                (
-                    "the host of the BigQuery URI".to_owned(),
-                    "to trust only this host, set bigquery.endpoint as a database option; for an emulator, set \
-                     bigquery.auth_type to \"anonymous\"",
-                )
-            } else {
-                (
-                    format!("BigQuery option {}", kind.option().as_str()),
-                    "for an emulator, set bigquery.auth_type to \"anonymous\"",
-                )
-            };
-            self.check_destination(&setting, endpoint, Receiver::GoogleApi)
-                .map_err(|error| with_remedy(error, remedy))?;
+    pub(super) fn validate_destinations(&self) -> Result<()> {
+        const EMULATOR: &str = "for an emulator, set bigquery.auth_type to \"anonymous\"";
+        const URI_HOST: &str = "to trust only this host, set bigquery.endpoint as a database option";
+
+        if self.authentication_type == AuthenticationType::Anonymous {
+            return Ok(());
         }
-        if let Some(url) = &self.user_authentication.access_token_endpoint {
-            let setting = "BigQuery option bigquery.auth.access_token_endpoint";
-            self.check_destination(setting, url, Receiver::OAuthTokenEndpoint)?;
+        if self.endpoint_from_uri
+            && let Some(url) = self.value(O::Endpoint)
+        {
+            self.check_destination("the host of the BigQuery URI", &url, GOOGLE_APIS)
+                .map_err(|error| with_remedy(with_remedy(error, URI_HOST), EMULATOR))?;
         }
-        if let Some(url) = &self.external_account.token_url {
-            let setting = "BigQuery option bigquery.auth.external_account.token_url";
-            self.check_destination(setting, url, Receiver::GoogleApi)?;
+        for (option, hosts, remedy) in [
+            (O::StorageEndpoint, GOOGLE_APIS, Some(EMULATOR)),
+            (O::GcsEndpoint, GOOGLE_APIS, Some(EMULATOR)),
+            (O::DataprocEndpoint, GOOGLE_APIS, Some(EMULATOR)),
+            (O::VertexEndpoint, GOOGLE_APIS, Some(EMULATOR)),
+            // An emulator needs none of these, and `anonymous` refuses them.
+            (O::AuthenticationAccessTokenEndpoint, OAUTH, None),
+            (O::AuthenticationExternalAccountTokenUrl, GOOGLE_APIS, None),
+            (O::AuthenticationExternalAccountRequestUrl, ANY_HOST, None),
+        ] {
+            if let Some(url) = self.value(option) {
+                let checked = self.check_destination(&format!("BigQuery option {}", option.as_str()), &url, hosts);
+                checked.map_err(|error| match remedy {
+                    Some(remedy) => with_remedy(error, remedy),
+                    None => error,
+                })?;
+            }
         }
         Ok(())
     }
@@ -87,24 +84,25 @@ impl DatabaseConfig {
     ///
     /// `setting` is where the URL comes from. An error quotes the host, since a misspelled one is
     /// hard to find otherwise, but not the rest of the URL, which can hold a secret.
-    pub(super) fn check_destination(&self, setting: &str, url: &str, receiver: Receiver) -> Result<()> {
+    pub(super) fn check_destination(&self, setting: &str, url: &str, hosts: &[&str]) -> Result<()> {
         let url = parse_url(url).ok_or_else(|| {
             invalid_argument(format!(
                 "{setting} must name an HTTP or HTTPS destination with a valid ASCII host, without user information, \
                  whitespace or a fragment (value not echoed)"
             ))
         })?;
-        if self.allow_untrusted_endpoint || receiver.trusts(&url) {
+        if self.allow_untrusted_endpoint || trusted(&url, hosts) {
             return Ok(());
         }
-        let hosts = match receiver {
-            Receiver::GoogleApi => "googleapis.com",
-            Receiver::OAuthTokenEndpoint => "googleapis.com or accounts.google.com",
+        let hosts = if hosts.is_empty() {
+            "any host".to_owned()
+        } else {
+            or_list(hosts)
         };
         let cleartext = if url.scheme() == "https" { "" } else { " in cleartext" };
         Err(invalid_argument(format!(
             "{setting} would send a credential{cleartext} to host {:?} over {}, but credentials go only to HTTPS on \
-             {hosts}; to permit any host, set bigquery.allow_untrusted_endpoint=true as a database option",
+             {hosts}; to lift this rule, set bigquery.allow_untrusted_endpoint=true as a database option",
             url.host_str().unwrap_or_default(),
             url.scheme(),
         )))
@@ -113,43 +111,27 @@ impl DatabaseConfig {
 
 /// Parses an absolute HTTP or HTTPS URL as the HTTP client will, so that the host checked is the
 /// host a request reaches.
+///
+/// The host must be ASCII without percent-escapes. The driver builds the `idna` crate without its
+/// Unicode tables: the URL parser refuses a host that needs them, but in a debug build panics on some,
+/// such as `https://Bü/`.
 pub(crate) fn parse_url(value: &str) -> Option<Url> {
-    // The parser drops the `@` of empty user information.
-    if !has_plain_authority(value) || authority(value).contains('@') || value.contains(char::is_whitespace) {
+    // As the URL parser finds it, which skips slashes, backslashes, tabs and newlines after the
+    // scheme, and drops the `@` of empty user information.
+    let (_, rest) = value.split_once(':')?;
+    let rest = rest.trim_start_matches(['/', '\\', '\t', '\n', '\r']);
+    let authority = rest.split(['/', '\\', '?', '#']).next()?;
+    if !authority.is_ascii() || authority.contains(['%', '@']) || value.contains(char::is_whitespace) {
         return None;
     }
     let url = Url::parse(value).ok()?;
+    // The parser also accepts hosts such as `{}` and `a,b`, which no name server knows. Only an IPv6
+    // address has brackets.
+    let in_name = |byte: u8| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'_');
+    let is_host = |host: &str| host.starts_with('[') || host.bytes().all(in_name);
     let plain =
         matches!(url.scheme(), "http" | "https") && url.host_str().is_some_and(is_host) && url.fragment().is_none();
     plain.then_some(url)
-}
-
-/// Whether a host from the URL parser is an IP address or can be a name. The parser also accepts
-/// hosts such as `{}` and `a,b`, which no name server knows.
-fn is_host(host: &str) -> bool {
-    let in_name = |byte: u8| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'_');
-    // Only an IPv6 address has brackets.
-    host.starts_with('[') || host.bytes().all(in_name)
-}
-
-/// Whether a URL's authority is free of non-ASCII characters and percent-escapes.
-///
-/// The driver builds the `idna` crate without its Unicode tables. The URL parser then refuses a
-/// host that needs them, but in a debug build panics on some, such as `https://Bü/`, so no URL from
-/// a caller may reach it unchecked.
-pub(super) fn has_plain_authority(url: &str) -> bool {
-    let authority = authority(url);
-    authority.is_ascii() && !authority.contains('%')
-}
-
-/// The authority of an HTTP or HTTPS URL as the URL parser finds it, which skips slashes,
-/// backslashes, tabs and newlines after the scheme.
-fn authority(url: &str) -> &str {
-    let (_, rest) = url.split_once(':').unwrap_or_default();
-    rest.trim_start_matches(['/', '\\', '\t', '\n', '\r'])
-        .split(['/', '\\', '?', '#'])
-        .next()
-        .unwrap_or_default()
 }
 
 /// Normalizes `[scheme://]host[:port]` to a URL without a trailing slash, with HTTPS as the default
@@ -164,95 +146,55 @@ pub(crate) fn normalize_endpoint(value: &str) -> Option<String> {
     (no_path && url.port() != Some(0)).then(|| url.origin().ascii_serialization())
 }
 
-/// A Google service whose endpoint an option can replace.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ServiceEndpointKind {
-    BigQuery,
-    Storage,
-    Gcs,
-    Dataproc,
-    Vertex,
-}
-
-impl ServiceEndpointKind {
-    /// Every kind, in declaration order.
-    pub(crate) const ALL: [Self; 5] = [Self::BigQuery, Self::Storage, Self::Gcs, Self::Dataproc, Self::Vertex];
-
-    pub(crate) const fn option(self) -> BigQueryDatabaseOption {
-        match self {
-            Self::BigQuery => BigQueryDatabaseOption::Endpoint,
-            Self::Storage => BigQueryDatabaseOption::StorageEndpoint,
-            Self::Gcs => BigQueryDatabaseOption::GcsEndpoint,
-            Self::Dataproc => BigQueryDatabaseOption::DataprocEndpoint,
-            Self::Vertex => BigQueryDatabaseOption::VertexEndpoint,
-        }
-    }
-}
-
-/// The configured endpoints, as [`normalize_endpoint`] returns them, by [`ServiceEndpointKind`].
+/// The configured endpoints, as [`normalize_endpoint`] returns them.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) struct ServiceEndpoints([Option<Arc<str>>; ServiceEndpointKind::ALL.len()]);
+pub(crate) struct ServiceEndpoints {
+    pub(crate) bigquery: Option<Arc<str>>,
+    pub(crate) storage: Option<Arc<str>>,
+    pub(crate) gcs: Option<Arc<str>>,
+    pub(crate) dataproc: Option<Arc<str>>,
+    pub(crate) vertex: Option<Arc<str>>,
+}
 
 /// The BigQuery REST endpoint, unless `bigquery.endpoint` is set.
 pub(crate) const DEFAULT_ENDPOINT: &str = "https://bigquery.googleapis.com";
 
 impl ServiceEndpoints {
-    pub(crate) fn get(&self, kind: ServiceEndpointKind) -> Option<&str> {
-        self.0
-            .get(kind as usize)
-            .expect("every service kind has an endpoint slot")
-            .as_deref()
-    }
-
-    pub(crate) fn set(&mut self, kind: ServiceEndpointKind, value: Option<impl Into<Arc<str>>>) {
-        *self
-            .0
-            .get_mut(kind as usize)
-            .expect("every service kind has an endpoint slot") = value.map(Into::into);
-    }
-
     pub(crate) fn bigquery(&self) -> &str {
-        self.get(ServiceEndpointKind::BigQuery).unwrap_or(DEFAULT_ENDPOINT)
+        self.bigquery.as_deref().unwrap_or(DEFAULT_ENDPOINT)
     }
 
     /// The Cloud Storage JSON API endpoint.
     pub(crate) fn gcs(&self) -> &str {
-        self.get(ServiceEndpointKind::Gcs)
-            .unwrap_or("https://storage.googleapis.com")
+        self.gcs.as_deref().unwrap_or("https://storage.googleapis.com")
     }
 
     /// The Dataproc endpoint for `region`, the value of the option `key`.
     pub(crate) fn dataproc(&self, region: &str, key: BigQueryStatementOption) -> Result<String> {
-        self.regional(ServiceEndpointKind::Dataproc, region, "dataproc", key)
+        regional(self.dataproc.as_deref(), "dataproc", region, key)
     }
 
     /// The Vertex AI endpoint for `region`, the value of the option `key`.
     pub(crate) fn vertex(&self, region: &str, key: BigQueryStatementOption) -> Result<String> {
-        self.regional(ServiceEndpointKind::Vertex, region, "aiplatform", key)
+        regional(self.vertex.as_deref(), "aiplatform", region, key)
     }
+}
 
-    /// The configured endpoint, which serves every region, or the region's own host. A region such
-    /// as `attacker.example\` would make that another host, so it is checked as well.
-    fn regional(
-        &self,
-        kind: ServiceEndpointKind,
-        region: &str,
-        service: &str,
-        key: BigQueryStatementOption,
-    ) -> Result<String> {
-        if let Some(configured) = self.get(kind) {
-            return Ok(configured.to_owned());
-        }
-        let endpoint = format!("https://{region}-{service}.googleapis.com");
-        if parse_url(&endpoint).is_some_and(|url| Receiver::GoogleApi.trusts(&url)) {
-            return Ok(endpoint);
-        }
-        Err(invalid_argument(format!(
-            "BigQuery option {} must be a Google Cloud region such as us-central1, since it names the googleapis.com \
-             host that receives a credential (value not echoed)",
-            key.as_str()
-        )))
+/// The configured endpoint, which serves every region, or the region's own host. A region such as
+/// `attacker.example\` would make that another host, so it is checked as well.
+fn regional(configured: Option<&str>, service: &str, region: &str, key: BigQueryStatementOption) -> Result<String> {
+    if let Some(configured) = configured {
+        return Ok(configured.to_owned());
     }
+    let endpoint = format!("https://{region}-{service}.googleapis.com");
+    if parse_url(&endpoint).is_some_and(|url| trusted(&url, GOOGLE_APIS)) {
+        return Ok(endpoint);
+    }
+    Err(invalid_argument(format!(
+        "BigQuery option {} must be a Google Cloud region such as us-central1, since it names the googleapis.com host \
+         that receives a credential (value not echoed)",
+        key.as_str()
+    )))
 }
 
 #[cfg(test)]

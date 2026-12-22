@@ -124,31 +124,29 @@ fn database_options_round_trip_and_redact_credentials() {
 
 #[test]
 fn every_endpoint_option_has_its_own_slot() {
-    let mut database = new_database();
-    let expected = ServiceEndpointKind::ALL.map(|kind| {
-        format!(
-            "https://{}.googleapis.com",
-            kind.option().as_str().replace(['.', '_'], "-")
-        )
-    });
-
-    for (kind, endpoint) in ServiceEndpointKind::ALL.into_iter().zip(&expected) {
-        set_option(&mut database, kind.option(), endpoint.clone());
+    let options = [
+        (Key::Endpoint, "https://a.googleapis.com"),
+        (Key::StorageEndpoint, "https://b.googleapis.com"),
+        (Key::GcsEndpoint, "https://c.googleapis.com"),
+        (Key::DataprocEndpoint, "https://d.googleapis.com"),
+        (Key::VertexEndpoint, "https://e.googleapis.com"),
+    ];
+    let database = database_with(&options);
+    for (option, endpoint) in options {
+        assert_eq!(option_string(&database, option), endpoint);
     }
-
-    for (kind, endpoint) in ServiceEndpointKind::ALL.into_iter().zip(&expected) {
-        assert_eq!(
-            option_string(&database, kind.option()),
-            *endpoint,
-            "{}",
-            kind.option().as_str()
-        );
-        assert_eq!(
-            database.config.endpoints.get(kind),
-            Some(endpoint.as_str()),
-            "{kind:?} was not stored in its own endpoint slot"
-        );
-    }
+    let endpoints = &database.config.endpoints;
+    let stored = [
+        &endpoints.bigquery,
+        &endpoints.storage,
+        &endpoints.gcs,
+        &endpoints.dataproc,
+        &endpoints.vertex,
+    ];
+    assert_eq!(
+        stored.map(|endpoint| endpoint.as_deref().unwrap()),
+        options.map(|(_, endpoint)| endpoint)
+    );
 }
 
 #[test]

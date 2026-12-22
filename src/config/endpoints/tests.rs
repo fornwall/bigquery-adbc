@@ -1,12 +1,10 @@
 use adbc_core::error::Status;
 
-use super::{Receiver, ServiceEndpointKind, ServiceEndpoints, normalize_endpoint};
-use crate::config::DatabaseConfig;
-use crate::options::{AuthenticationType, BigQueryStatementOption};
-use crate::test_support::errors::{assert_failure, assert_message_omits};
+use super::*;
+use crate::test_support::errors::{assert_failure, assert_message, assert_message_omits};
 
-/// The whole rule, for one URL at a time: who may receive a credential there without
-/// `bigquery.allow_untrusted_endpoint`, or else the host and scheme of the refusal.
+/// The whole rule, for one URL at a time: which lists of hosts allow it, or else the host and
+/// scheme of the refusal.
 #[test]
 fn credentials_go_only_to_trusted_destinations() {
     let strict = DatabaseConfig::default();
@@ -14,72 +12,83 @@ fn credentials_go_only_to_trusted_destinations() {
         allow_untrusted_endpoint: true,
         ..Default::default()
     };
-    let receivers = [Receiver::GoogleApi, Receiver::OAuthTokenEndpoint];
+    let lists = [GOOGLE_APIS, OAUTH, ANY_HOST];
+    let hosts = [
+        "on googleapis.com;",
+        "on googleapis.com or accounts.google.com;",
+        "on any host;",
+    ];
     for (url, trusted_by, host, scheme) in [
-        ("https://googleapis.com", &receivers[..], "", ""),
-        ("https://oauth2.googleapis.com/token", &receivers, "", ""),
-        ("https://OAuth2.GoogleAPIs.COM/token", &receivers, "", ""),
-        ("https://sts.eu.rep.googleapis.com:8443/v1/token", &receivers, "", ""),
-        ("https://googleapis.com./token", &receivers, "", ""),
+        ("https://googleapis.com", &lists[..], "", ""),
+        ("https://oauth2.googleapis.com/token", &lists, "", ""),
+        ("https://OAuth2.GoogleAPIs.COM/token", &lists, "", ""),
+        ("https://sts.eu.rep.googleapis.com:8443/v1/token", &lists, "", ""),
+        ("https://googleapis.com./token", &lists, "", ""),
         // Only the host has to be ASCII.
-        ("https://googleapis.com/t\u{f6}ken?x=%C3%A9", &receivers, "", ""),
+        ("https://googleapis.com/t\u{f6}ken?x=%C3%A9", &lists, "", ""),
         (
-            "https://accounts.google.com/o/oauth2/token",
-            &receivers[1..],
+            "https://accounts.google.com/token",
+            &lists[1..],
             "accounts.google.com",
             "https",
         ),
         (
-            "https://accounts.google.com./o/oauth2/token",
-            &receivers[1..],
+            "https://accounts.google.com./token",
+            &lists[1..],
             "accounts.google.com.",
             "https",
         ),
-        ("http://accounts.google.com/token", &[], "accounts.google.com", "http"),
         (
-            "https://myaccount.google.com/token",
-            &[],
+            "https://evil.accounts.google.com",
+            &lists[2..],
+            "evil.accounts.google.com",
+            "https",
+        ),
+        (
+            "https://myaccount.google.com",
+            &lists[2..],
             "myaccount.google.com",
             "https",
         ),
         (
             "https://accounts.google.com.evil.example",
-            &[],
+            &lists[2..],
             "accounts.google.com.evil.example",
             "https",
         ),
+        (
+            "https://googleapis.com.evil.example/secret?key=secret",
+            &lists[2..],
+            "googleapis.com.evil.example",
+            "https",
+        ),
+        ("https://notgoogleapis.com", &lists[2..], "notgoogleapis.com", "https"),
+        // The HTTP client ends a host at a backslash.
+        (
+            "https://evil.example\\.googleapis.com/token",
+            &lists[2..],
+            "evil.example",
+            "https",
+        ),
+        (
+            "https://xn--bcher-kva.example/token",
+            &lists[2..],
+            "xn--bcher-kva.example",
+            "https",
+        ),
+        ("http://accounts.google.com/token", &[], "accounts.google.com", "http"),
         (
             "http://oauth2.googleapis.com/token",
             &[],
             "oauth2.googleapis.com",
             "http",
         ),
-        (
-            "https://googleapis.com.evil.example/secret?key=secret",
-            &[],
-            "googleapis.com.evil.example",
-            "https",
-        ),
-        ("https://notgoogleapis.com", &[], "notgoogleapis.com", "https"),
-        // The HTTP client ends a host at a backslash.
-        (
-            "https://evil.example\\.googleapis.com/token",
-            &[],
-            "evil.example",
-            "https",
-        ),
-        (
-            "https://xn--bcher-kva.example/token",
-            &[],
-            "xn--bcher-kva.example",
-            "https",
-        ),
         ("http://127.0.0.1:9050/token", &[], "127.0.0.1", "http"),
     ] {
-        for receiver in receivers {
-            permissive.check_destination("setting", url, receiver).unwrap();
-            let outcome = strict.check_destination("setting", url, receiver);
-            if trusted_by.contains(&receiver) {
+        for (list, hosts) in lists.into_iter().zip(hosts) {
+            permissive.check_destination("setting", url, list).unwrap();
+            let outcome = strict.check_destination("setting", url, list);
+            if trusted_by.contains(&list) {
                 outcome.unwrap_or_else(|error| panic!("{url}: {error}"));
                 continue;
             }
@@ -88,6 +97,7 @@ fn credentials_go_only_to_trusted_destinations() {
             let facts = [
                 "setting would send a credential",
                 &destination,
+                hosts,
                 "bigquery.allow_untrusted_endpoint=true",
             ];
             assert_failure(&error, Status::InvalidArguments, &facts);
@@ -129,46 +139,84 @@ fn a_destination_must_name_its_host_plainly() {
                 allow_untrusted_endpoint,
                 ..Default::default()
             };
-            let error = settings
-                .check_destination("setting", url, Receiver::GoogleApi)
-                .unwrap_err();
+            let error = settings.check_destination("setting", url, ANY_HOST).unwrap_err();
             assert_failure(&error, Status::InvalidArguments, &["setting must name", "not echoed"]);
             assert_message_omits(&error, &["secret"]);
         }
     }
 }
 
-/// Trusting a REST endpoint trusts no other service, and the host of a URI is not trusted at all.
+/// Trusting a REST endpoint trusts no other service or exchange, and the host of a URI is not trusted
+/// at all.
 #[test]
 fn only_the_rest_endpoint_option_trusts_its_own_host() {
-    for endpoint in ["https://private.example", "http://127.0.0.1:9050"] {
-        for kind in ServiceEndpointKind::ALL {
-            let mut settings = DatabaseConfig::default();
-            settings
-                .endpoints
-                .set(ServiceEndpointKind::BigQuery, Some("http://proxy.example"));
-            settings.endpoints.set(kind, Some(endpoint));
-            if kind == ServiceEndpointKind::BigQuery {
-                settings.validate_endpoints().unwrap();
-                settings.endpoint_from_uri = true;
+    const TOKEN_URL: &str = "bigquery.auth.external_account.token_url";
+    const REQUEST_URL: &str = "bigquery.auth.external_account.request_url";
+    type Set = fn(&mut DatabaseConfig, &str);
+    let settings: [(Set, &str); 8] = [
+        (
+            |config, _| config.endpoint_from_uri = true,
+            "the host of the BigQuery URI",
+        ),
+        (
+            |config, url| config.endpoints.storage = Some(url.into()),
+            "bigquery.storage_endpoint",
+        ),
+        (
+            |config, url| config.endpoints.gcs = Some(url.into()),
+            "bigquery.gcs_endpoint",
+        ),
+        (
+            |config, url| config.endpoints.dataproc = Some(url.into()),
+            "bigquery.dataproc_endpoint",
+        ),
+        (
+            |config, url| config.endpoints.vertex = Some(url.into()),
+            "bigquery.vertex_endpoint",
+        ),
+        (
+            |config, url| config.user_authentication.access_token_endpoint = Some(url.into()),
+            "bigquery.auth.access_token_endpoint",
+        ),
+        (
+            |config, url| config.external_account.token_url = Some(url.into()),
+            TOKEN_URL,
+        ),
+        (
+            |config, url| config.external_account.request_url = Some(url.into()),
+            REQUEST_URL,
+        ),
+    ];
+    for url in ["https://private.example", "http://127.0.0.1:9050"] {
+        for (set, setting) in settings {
+            let mut config = DatabaseConfig::default();
+            config.endpoints.bigquery = Some(url.into());
+            config.validate_destinations().unwrap();
+            set(&mut config, url);
+            if setting == REQUEST_URL && url.starts_with("https") {
+                config.validate_destinations().unwrap();
+                continue;
             }
-            let error = settings.validate_endpoints().unwrap_err();
-            let setting = if kind == ServiceEndpointKind::BigQuery {
-                "the host of the BigQuery URI"
-            } else {
-                kind.option().as_str()
-            };
-            assert_failure(&error, Status::InvalidArguments, &[setting, "\"anonymous\""]);
+            let error = config.validate_destinations().unwrap_err();
+            assert_failure(&error, Status::InvalidArguments, &[setting]);
+            // The options of an exchange are refused with it.
+            let exchange = setting.starts_with("bigquery.auth.");
+            assert_ne!(error.message.contains("\"anonymous\""), exchange, "{}", error.message);
 
-            let anonymous = DatabaseConfig {
-                authentication_type: AuthenticationType::Anonymous,
-                ..settings.clone()
-            };
-            anonymous.validate_endpoints().unwrap();
-            settings.allow_untrusted_endpoint = true;
-            settings.validate_endpoints().unwrap();
+            let mut anonymous = config.clone();
+            anonymous.authentication_type = AuthenticationType::Anonymous;
+            anonymous.validate_destinations().unwrap();
+            config.allow_untrusted_endpoint = true;
+            config.validate_destinations().unwrap();
         }
     }
+    // An exchange that may be on `accounts.google.com`, and one that may not.
+    let accounts = "https://accounts.google.com/o/oauth2/token";
+    let mut config = DatabaseConfig::default();
+    config.user_authentication.access_token_endpoint = Some(accounts.into());
+    config.validate_destinations().unwrap();
+    config.external_account.token_url = Some(accounts.into());
+    assert_message(&config.validate_destinations().unwrap_err(), &[TOKEN_URL]);
 }
 
 #[test]
@@ -248,6 +296,6 @@ fn a_region_cannot_select_a_host_outside_google() {
         let error = endpoints.dataproc(region, key).unwrap_err();
         assert_failure(&error, Status::InvalidArguments, &[key.as_str()]);
     }
-    endpoints.set(ServiceEndpointKind::Dataproc, Some("http://127.0.0.1:9"));
+    endpoints.dataproc = Some("http://127.0.0.1:9".into());
     assert_eq!(endpoints.dataproc("us-central1", key).unwrap(), "http://127.0.0.1:9");
 }

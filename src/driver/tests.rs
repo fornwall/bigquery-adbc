@@ -5,7 +5,6 @@ use adbc_core::options::{OptionDatabase, OptionValue};
 use adbc_core::{Database, Driver, Optionable};
 
 use super::{BigQueryDatabase, BigQueryDriver, new_runtime};
-use crate::config::ServiceEndpointKind;
 use crate::options::{AuthenticationType, BigQueryDatabaseOption as Key, CredentialsType};
 
 mod credentials;

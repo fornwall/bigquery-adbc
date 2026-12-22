@@ -22,7 +22,7 @@ use crate::options::{AuthenticationType, BigQueryDatabaseOption as O};
 impl ClientConfiguration {
     pub(crate) fn build(settings: &DatabaseConfig) -> Result<Self> {
         settings.validate_authentication()?;
-        settings.validate_endpoints()?;
+        settings.validate_destinations()?;
         let (mut credentials, mut execution_principal) = base_credentials(settings)?;
         if let Some(target) = settings.impersonation.target_principal.clone() {
             let (source, rebuilt, principal) = (credentials, settings.clone(), target.clone());

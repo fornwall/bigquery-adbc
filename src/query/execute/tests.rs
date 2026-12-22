@@ -13,7 +13,6 @@ use serde_json::json;
 use super::*;
 use crate::cancellation::{Cancellation, OperationCancelHandle, UNCANCELLABLE};
 use crate::clients::ClientState;
-use crate::config::ServiceEndpointKind;
 use crate::identifiers::ProjectIdentifier;
 use crate::options::QueryPriority;
 use crate::query::StatementQueryOptions;

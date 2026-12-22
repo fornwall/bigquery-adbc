@@ -176,7 +176,7 @@ fn a_partition_reader_never_cancels_the_job_it_reads() {
     let runtime = new_runtime().unwrap();
     let execution = ExecutionContext {
         runtime: runtime.clone(),
-        state: ClientState::for_test_at(ServiceEndpointKind::BigQuery, &endpoint),
+        state: ClientState::for_test_at(&endpoint),
         billing_project_id: None,
         namespace: Default::default(),
         location: None,

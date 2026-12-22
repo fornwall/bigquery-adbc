@@ -4,7 +4,6 @@ use serde_json::{Value, json};
 use super::*;
 use crate::cancellation::{Cancellation, OperationCancelHandle, UNCANCELLABLE};
 use crate::clients::ClientState;
-use crate::config::ServiceEndpointKind;
 use crate::runtime::new_runtime;
 use crate::test_support::UNREACHABLE_ENDPOINT;
 use crate::test_support::http::{capture_requests, error_body, ok};
@@ -124,7 +123,7 @@ fn unreadable_children_leave_the_transaction_unknown() {
 #[test]
 fn a_cancelled_listing_reports_the_cancellation() {
     let runtime = new_runtime().unwrap();
-    let state = ClientState::for_test_at(ServiceEndpointKind::BigQuery, UNREACHABLE_ENDPOINT);
+    let state = ClientState::for_test_at(UNREACHABLE_ENDPOINT);
     let cancellation = Cancellation::new(runtime.clone(), state, "statement");
     let operation = cancellation.begin();
     OperationCancelHandle(cancellation).try_cancel().unwrap();

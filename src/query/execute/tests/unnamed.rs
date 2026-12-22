@@ -18,7 +18,7 @@ fn active_transaction() -> TransactionState {
 /// Runs `COMMIT TRANSACTION` in the transaction's session against `endpoint`.
 fn run_commit(endpoint: &str, options: &StatementQueryOptions, transaction: &TransactionState) {
     let runtime = new_runtime().unwrap();
-    let state = ClientState::for_test_at(ServiceEndpointKind::BigQuery, endpoint);
+    let state = ClientState::for_test_at(endpoint);
     let execution = ExecutionContext {
         runtime: runtime.clone(),
         state: state.clone(),

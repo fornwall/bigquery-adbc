@@ -1,4 +1,4 @@
-//! That every setting naming a credential destination is held to the rule in `config::endpoints`,
+//! That every document field naming a credential destination is held to the rule in `config::endpoints`,
 //! whose own tests cover the rule itself.
 
 use futures_util::FutureExt as _;
@@ -13,32 +13,6 @@ use crate::test_support::http::capture_requests;
 /// The auth library reads the principal from an impersonation URL, so this has the path it expects.
 const EVIL_URL: &str = "https://evil.example/secret/serviceAccounts/sa:generateAccessToken?key=secret";
 const IMPERSONATION: &str = "service_account_impersonation_url";
-
-#[test]
-fn exchange_urls_in_options_are_checked() {
-    let user = |url: &str| user_authentication_via(url, false);
-    let external = |url: &str| {
-        settings(|config| {
-            config.authentication_type = AuthenticationType::ExternalAccount;
-            config.external_account.token_url = Some(Arc::from(url));
-        })
-    };
-    let accounts = "https://accounts.google.com/o/oauth2/token";
-    user(accounts).validate_endpoints().unwrap();
-    for (mut settings, option) in [
-        (user(EVIL_URL), "bigquery.auth.access_token_endpoint"),
-        (external(EVIL_URL), "bigquery.auth.external_account.token_url"),
-        (external(accounts), "bigquery.auth.external_account.token_url"),
-    ] {
-        // A trusted REST endpoint does not make another host trusted.
-        settings
-            .endpoints
-            .set(ServiceEndpointKind::BigQuery, Some("https://evil.example"));
-        let error = settings.validate_endpoints().unwrap_err();
-        assert_failure(&error, Status::InvalidArguments, &[option, "would send a credential"]);
-        assert_message_omits(&error, &["secret/", "key=", "client-secret", "refresh-token"]);
-    }
-}
 
 fn service_account_document() -> Value {
     service_account_json("document@data-project.iam.gserviceaccount.com")
@@ -86,9 +60,7 @@ fn exchange_urls_in_a_document_are_checked() {
     for (field, document) in documents_sending_a_credential_to(EVIL_URL) {
         let (_file, modes) = in_both_credential_modes("document-destinations", &document);
         for mut settings in modes {
-            settings
-                .endpoints
-                .set(ServiceEndpointKind::BigQuery, Some("https://evil.example"));
+            settings.endpoints.bigquery = Some("https://evil.example".into());
             let error = ClientConfiguration::build(&settings).unwrap_err();
             let named = format!("the {field} field");
             assert_failure(&error, Status::InvalidArguments, &[&named, "\"evil.example\""]);
@@ -157,34 +129,6 @@ fn documents_as_google_issues_them_are_accepted() {
     }
     for document in documents {
         ClientConfiguration::build(&json_credentials(&document)).unwrap_or_else(|error| panic!("{document}: {error}"));
-    }
-}
-
-/// The auth library would panic on such a host in a debug build.
-#[test]
-fn a_credential_source_url_needs_a_plain_host() {
-    for field in [
-        "url",
-        "region_url",
-        "regional_cred_verification_url",
-        "imdsv2_session_token_url",
-    ] {
-        for url in ["https://B\u{fc}.example/secret", "https://B%C3%BC.example/secret"] {
-            let mut source = json!({});
-            source[field] = url.into();
-            let document = with_field(external_account_document(), "credential_source", source);
-            for (prefix, document) in [
-                ("", document.clone()),
-                ("source_credentials.", impersonated_document(document)),
-            ] {
-                let mut settings = json_credentials(&document);
-                settings.allow_untrusted_endpoint = true;
-                let error = ClientConfiguration::build(&settings).unwrap_err();
-                let named = format!("the {prefix}credential_source.{field} field");
-                assert_failure(&error, Status::InvalidArguments, &[&named, "Punycode"]);
-                assert_message_omits(&error, &["secret"]);
-            }
-        }
     }
 }
 

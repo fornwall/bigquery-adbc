@@ -11,7 +11,7 @@ use adbc_core::error::Result;
 use google_cloud_auth::credentials::Credentials;
 
 pub(crate) use crate::config::document::ADC_SOURCES;
-pub(crate) use crate::config::endpoints::{ServiceEndpointKind, ServiceEndpoints};
+pub(crate) use crate::config::endpoints::ServiceEndpoints;
 use crate::config::external_account::ExternalAccountConfig;
 use crate::error::invalid_argument;
 use crate::identifiers::ProjectIdentifier;

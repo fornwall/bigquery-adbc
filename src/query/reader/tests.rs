@@ -9,7 +9,6 @@ use serde_json::json;
 
 use crate::cancellation::{Cancellation, OperationCancelHandle, operation_reader};
 use crate::clients::ClientState;
-use crate::config::ServiceEndpointKind;
 use crate::pipeline::QueryResultOptions;
 use crate::runtime::SharedRuntime;
 use crate::test_support::http::{capture_requests_until_stopped, ok};
@@ -19,7 +18,7 @@ use super::*;
 fn execution_at(runtime: &SharedRuntime, endpoint: &str) -> ExecutionContext {
     ExecutionContext {
         runtime: runtime.clone(),
-        state: ClientState::for_test_at(ServiceEndpointKind::BigQuery, endpoint),
+        state: ClientState::for_test_at(endpoint),
         billing_project_id: None,
         namespace: Default::default(),
         location: None,
@@ -30,8 +29,8 @@ fn execution_at(runtime: &SharedRuntime, endpoint: &str) -> ExecutionContext {
 /// An execution whose REST requests reach `endpoint` and whose read sessions reach `storage`.
 fn execution_with_storage(runtime: &SharedRuntime, endpoint: &str, storage: &str) -> ExecutionContext {
     let mut config = crate::clients::test_config();
-    config.endpoints.set(ServiceEndpointKind::BigQuery, Some(endpoint));
-    config.endpoints.set(ServiceEndpointKind::Storage, Some(storage));
+    config.endpoints.bigquery = Some(endpoint.into());
+    config.endpoints.storage = Some(storage.into());
     ExecutionContext {
         state: ClientState::for_test_with(&config),
         ..execution_at(runtime, endpoint)
