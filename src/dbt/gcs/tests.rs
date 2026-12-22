@@ -1,3 +1,4 @@
+use adbc_core::error::Status;
 use adbc_core::{Connection as _, Statement as _};
 use serde_json::json;
 
@@ -5,6 +6,7 @@ use crate::BigQueryStatement;
 use crate::options::{BigQueryDatabaseOption, BigQueryStatementOption as Key};
 use crate::test_support::UNREACHABLE_ENDPOINT;
 use crate::test_support::driver::{execute_option_only, test_connection_with};
+use crate::test_support::errors::assert_failure;
 use crate::test_support::http::{CapturedRequest, capture_requests, error_body, ok};
 use crate::test_support::options::set_option;
 
@@ -67,4 +69,14 @@ fn a_transiently_failed_upload_is_resent() {
     let requests = captured.served(2);
     assert_uploads(&requests[0], "");
     assert_eq!(requests[0].raw_body, requests[1].raw_body);
+}
+
+/// The job that dbt submits next would run what the object held before.
+#[test]
+fn an_answer_that_is_no_object_is_a_failed_upload() {
+    let (endpoint, captured) = capture_requests(vec![ok(json!("sign in to the network"))]);
+    let failure = upload(&endpoint, "").execute_update().unwrap_err();
+    let expected = ["failed to write Cloud Storage object gs://dbt.python/analytics/my model.py"];
+    assert_failure(&failure, Status::InvalidData, &expected);
+    captured.served(1);
 }

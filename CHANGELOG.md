@@ -28,13 +28,17 @@ Release notes for bigquery-adbc. The project is experimental and releases may br
   temporary `IO` error, which the driver retries, and not with a message that there are none.
 - If a submission to Dataproc or Vertex AI fails and `adbc.bigquery.dataproc.pooling_timeout` leaves
   no time for another attempt, the service's failure is returned at once. The driver used to wait
-  for the timeout and report that instead.
+  for the timeout and report that instead. A Dataproc submission whose answer cannot be read is sent
+  once more, and not four times.
 - A query whose submission was lost is looked for five times instead of three, and a submission or
   change that never left the machine is sent again.
 - A result whose Storage Read schema does not decode is read over REST, with a warning, instead of
   failing.
 - A query refused because `bigquery.auth.access_token` has expired leaves an open transaction open, as
   other refusals do. The driver used to call the state of the transaction unknown.
+- A duration below a second reads back as a fraction, such as `0.5s` instead of `500ms`. This applies
+  to `bigquery.impersonate.lifetime` and to the partition expiration in the metadata of a table's
+  schema.
 - Errors say more:
   - An unknown option gets a suggestion if it resembles a standard ADBC option too, and otherwise a
     link to the list of options.

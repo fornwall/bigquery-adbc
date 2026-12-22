@@ -3,6 +3,7 @@
 
 use adbc_core::error::Result;
 
+use super::lro::decode;
 use super::resource::resource_segment;
 use super::statement::Run;
 use crate::options::BigQueryStatementOption as Key;
@@ -54,6 +55,8 @@ pub(crate) fn run(run: &Run<'_>) -> Result<OptionOnlyOutcome> {
     context
         .runtime
         .block_on(Box::pin(client.call(run.operation, &request, client.timing.service)))
+        // A proxy that answers with a page of its own has not written the object.
+        .and_then(|body| Ok(decode(&body)?))
         .map_err(|failure| {
             failure.into_error(&format!(
                 "failed to write Cloud Storage object gs://{bucket}/{object_name}"

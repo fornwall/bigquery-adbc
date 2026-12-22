@@ -215,7 +215,7 @@ fn unreadable(failure: &Error) -> bool {
     failure.status == Status::InvalidData
 }
 
-fn decode(body: &[u8]) -> Result<JsonValue> {
+pub(super) fn decode(body: &[u8]) -> Result<JsonValue> {
     let value: JsonValue = decode_json(body, "the response")?;
     if value.is_object() {
         Ok(value)
