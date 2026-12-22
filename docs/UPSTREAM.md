@@ -33,7 +33,7 @@ Only a live test can show that one of these has been fixed.
 | Credentials can be sent to whatever host an endpoint or credential document names. | Check [every destination](AUTHENTICATION.md#where-credentials-may-be-sent) first. |
 | External account files and token URLs are read without a size limit. | Accept only regular files up to 1 MiB if a URI names the credentials. Other sources have no limit. |
 | External account documents ignore `token_lifetime_seconds` and do not check the AWS `environment_id`. | Nothing. Tokens last the default 3,600 seconds, and any environment is treated as `aws1`. |
-| Signing AWS requests brings in the `jiff` crate for date formatting. | Accept about 130 KB in the library. |
+| Signing AWS requests brings in the `jiff` crate to format one timestamp. The `time` crate, which the library already uses, could do it. | Accept 142 KB in our library. |
 
 ### Token exchanges follow redirects
 
