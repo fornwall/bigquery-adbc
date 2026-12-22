@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use adbc_core::Statement as _;
 use adbc_core::error::Status;
@@ -201,7 +202,7 @@ fn column_names_match_as_bigquery_folds_case() {
         .iter()
         .map(|(column, path)| ((*path).to_owned(), format!("Column {column}.")))
         .collect();
-    super::apply_column_metadata(&mut schema, Some(&descriptions), None);
+    super::apply_column_metadata(&mut schema, &Some(Arc::new(descriptions)), &None);
     for (field, (column, _)) in schema.fields.iter().zip(cases) {
         assert_eq!(
             field.description.as_deref(),

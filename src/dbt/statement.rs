@@ -210,8 +210,8 @@ fn checked_text(option: Key, text: String, defaults: QueryDefaults<'_>) -> Resul
             let table = defaults.table_option(key, &text)?;
             return Ok(table.map_or_default(|table| table.as_option_value()));
         }
-        Key::UpdateColumnsDescription => return table_mutation::checked_descriptions(&text),
-        Key::UpdateColumnsPolicyTags => return table_mutation::checked_policy_tags(&text),
+        Key::UpdateColumnsDescription => return table_mutation::checked::<String>(option, &text),
+        Key::UpdateColumnsPolicyTags => return table_mutation::checked::<Vec<String>>(option, &text),
         Key::GetDatasetLocation if !text.is_empty() => {
             dataset_location::parse(&text)?;
         }

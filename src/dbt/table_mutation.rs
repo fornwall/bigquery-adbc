@@ -6,6 +6,8 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use adbc_core::error::Result;
+use serde::Serialize;
+use serde::de::DeserializeOwned;
 
 use super::statement::Run;
 use crate::error::{invalid_data, option_value_json};
@@ -15,47 +17,32 @@ use crate::rest::model::{PolicyTagList, TableFieldSchema, TableSchema};
 use crate::statement::OptionOnlyOutcome;
 use crate::types::{BigQueryType, folded_name};
 
-type ColumnDescriptions = BTreeMap<String, String>;
-type ColumnPolicyTags = BTreeMap<String, Vec<String>>;
+/// The value of each column path, or `None` if there are none.
+type Columns<V> = Option<Arc<BTreeMap<String, V>>>;
 
-fn descriptions(payload: &str) -> Result<Option<Arc<ColumnDescriptions>>> {
-    json_object_value(
-        Key::UpdateColumnsDescription.as_str(),
-        payload,
-        "a JSON object mapping column paths to string descriptions",
-    )
+fn columns<V: DeserializeOwned>(option: Key, payload: &str) -> Result<Columns<V>> {
+    let requirement = match option {
+        Key::UpdateColumnsDescription => "a JSON object mapping column paths to string descriptions",
+        _ => "a JSON object mapping column paths to arrays of policy tag names",
+    };
+    json_object_value(option.as_str(), payload, requirement)
 }
 
-fn policy_tags(payload: &str) -> Result<Option<Arc<ColumnPolicyTags>>> {
-    json_object_value(
-        Key::UpdateColumnsPolicyTags.as_str(),
-        payload,
-        "a JSON object mapping column paths to arrays of policy tag names",
-    )
-}
-
-/// The descriptions in `payload` as they read back: with sorted paths, or empty if there are none.
-pub(super) fn checked_descriptions(payload: &str) -> Result<String> {
-    descriptions(payload)?.map_or_else(
+/// Checks the column descriptions or policy tags in `payload` and returns them as they read back:
+/// with sorted paths, or empty if there are none.
+pub(super) fn checked<V: DeserializeOwned + Serialize>(option: Key, payload: &str) -> Result<String> {
+    columns::<V>(option, payload)?.map_or_else(
         || Ok(String::new()),
-        |columns| option_value_json(&*columns, "column descriptions"),
-    )
-}
-
-/// Like [`checked_descriptions`], for policy tags.
-pub(super) fn checked_policy_tags(payload: &str) -> Result<String> {
-    policy_tags(payload)?.map_or_else(
-        || Ok(String::new()),
-        |columns| option_value_json(&*columns, "column policy tags"),
+        |columns| option_value_json(&*columns, "column metadata"),
     )
 }
 
 /// Applies column metadata before the table description, as dbt's `persist_docs` does.
 pub(crate) fn run(run: &Run<'_>) -> Result<OptionOnlyOutcome> {
     let table = run.destination_table()?.id();
-    let text = |option| run.options.text(option).unwrap_or_default();
-    let descriptions = descriptions(text(Key::UpdateColumnsDescription))?;
-    let policy_tags = policy_tags(text(Key::UpdateColumnsPolicyTags))?;
+    let payload = |option| run.options.text(option).unwrap_or_default();
+    let descriptions = columns(Key::UpdateColumnsDescription, payload(Key::UpdateColumnsDescription))?;
+    let policy_tags = columns(Key::UpdateColumnsPolicyTags, payload(Key::UpdateColumnsPolicyTags))?;
     let context = run.context;
     let operation = run.operation;
     let client = context.state.rest_client(&context.runtime)?;
@@ -72,7 +59,7 @@ pub(crate) fn run(run: &Run<'_>) -> Result<OptionOnlyOutcome> {
             let mut schema = metadata.schema.ok_or_else(|| {
                 invalid_data(format!("BigQuery returned table metadata without a schema for {table}"))
             })?;
-            apply_column_metadata(&mut schema, descriptions.as_deref(), policy_tags.as_deref());
+            apply_column_metadata(&mut schema, &descriptions, &policy_tags);
             // The patch replaces the schema, so it carries every field as fetched, REPEATED
             // modes included. There is no ETag precondition: the last writer wins.
             client
@@ -100,40 +87,24 @@ pub(crate) fn run(run: &Run<'_>) -> Result<OptionOnlyOutcome> {
 /// map for both payloads, so each field is looked up once.
 type PathIndex<'a> = BTreeMap<String, (Option<&'a str>, Option<&'a [String]>)>;
 
-/// Matches dbt's dotted column paths case-insensitively; unknown paths are ignored.
-/// BigQuery rejects dots in field names and sibling names that fold alike.
-fn apply_column_metadata(
-    schema: &mut TableSchema,
-    descriptions: Option<&ColumnDescriptions>,
-    policy_tags: Option<&ColumnPolicyTags>,
-) {
-    let index = path_index(descriptions, policy_tags);
-    // One buffer for the whole walk: each field appends its own name and truncates back.
-    let mut path = String::new();
-    apply_field_metadata(&mut schema.fields, &mut path, &index);
-}
-
-/// Indexes both payloads by folded path. Keys that fold alike name one field; the first in sort
-/// order wins.
-fn path_index<'a>(
-    descriptions: Option<&'a ColumnDescriptions>,
-    policy_tags: Option<&'a ColumnPolicyTags>,
-) -> PathIndex<'a> {
+/// Matches dbt's dotted column paths case-insensitively; unknown paths are ignored, and the first
+/// in sort order wins of those that fold alike. BigQuery rejects dots in field names and sibling
+/// names that fold alike.
+fn apply_column_metadata(schema: &mut TableSchema, descriptions: &Columns<String>, policy_tags: &Columns<Vec<String>>) {
     let mut index = PathIndex::new();
-    for (path, description) in descriptions.into_iter().flatten() {
+    for (path, description) in descriptions.as_deref().into_iter().flatten() {
         let entry = index.entry(folded_name(path)).or_default();
         entry.0.get_or_insert(description);
     }
-    for (path, names) in policy_tags.into_iter().flatten() {
+    for (path, names) in policy_tags.as_deref().into_iter().flatten() {
         let entry = index.entry(folded_name(path)).or_default();
         entry.1.get_or_insert(names);
     }
-    index
+    apply_field_metadata(&mut schema.fields, &mut String::new(), &index);
 }
 
-/// Applies metadata to `fields` and, recursively, to their nested schemas. `path` names the
-/// `STRUCT` these fields belong to, folded, and is empty at the top level. BigQuery caps
-/// `STRUCT` nesting at 15 levels, so the recursion is shallow.
+/// Applies metadata to `fields` and to their nested schemas, which BigQuery caps at 15 levels.
+/// `path` is the folded path of the `STRUCT` they belong to, empty at the top level.
 fn apply_field_metadata(fields: &mut [TableFieldSchema], path: &mut String, index: &PathIndex<'_>) {
     let parent = path.len();
     for field in fields {
