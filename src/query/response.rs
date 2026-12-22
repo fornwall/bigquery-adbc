@@ -7,6 +7,7 @@ use adbc_core::error::Result;
 use arrow_schema::{Schema, SchemaRef};
 use bytes::Bytes;
 use serde::Deserialize;
+use serde::de::IgnoredAny;
 use tokio::sync::Semaphore;
 
 use crate::cancellation::Operation;
@@ -30,38 +31,29 @@ pub(super) const INLINE_RESULT_BYTES: usize = 4 * 1024;
 /// Decodes the answers of `jobs.query` and `jobs.getQueryResults`. Neither they nor the job's
 /// resource report everything, so [`Self::absorb`] and [`Self::absorb_job`] combine them.
 #[derive(Debug, Default, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", default)]
 pub(super) struct QueryResponse {
-    #[serde(default)]
     pub(super) schema: Option<TableSchema>,
-    #[serde(default)]
     pub(super) job_reference: Option<JobReference>,
-    #[serde(default)]
     pub(super) query_id: String,
-    #[serde(default)]
     pub(super) location: String,
-    #[serde(default, deserialize_with = "optional_json_int")]
+    #[serde(deserialize_with = "optional_json_int")]
     pub(super) total_rows: Option<u64>,
     /// Empty when no further page follows.
-    #[serde(default)]
     pub(super) page_token: String,
     #[serde(skip)]
     pub(super) rows: Vec<RestRows>,
-    #[serde(default, deserialize_with = "optional_json_int")]
+    #[serde(deserialize_with = "optional_json_int")]
     pub(super) total_bytes_processed: Option<i64>,
-    #[serde(default, deserialize_with = "optional_json_int")]
+    #[serde(deserialize_with = "optional_json_int")]
     pub(super) total_bytes_billed: Option<i64>,
-    #[serde(default, deserialize_with = "optional_json_int")]
+    #[serde(deserialize_with = "optional_json_int")]
     pub(super) total_slot_ms: Option<i64>,
-    #[serde(default)]
     pub(super) job_complete: bool,
-    #[serde(default)]
     pub(super) errors: Vec<ErrorProto>,
-    #[serde(default, deserialize_with = "optional_json_int")]
+    #[serde(deserialize_with = "optional_json_int")]
     pub(super) num_dml_affected_rows: Option<i64>,
-    #[serde(default)]
     pub(super) session_info: Option<SessionInfo>,
-    #[serde(default)]
     pub(super) statement_type: String,
     #[serde(skip)]
     pub(super) undeclared_query_parameters: Option<Vec<QueryParameter>>,
@@ -282,18 +274,14 @@ pub(super) async fn decode_response(
     Ok(response)
 }
 
-/// A query job's resource, as `jobs.insert` and `jobs.get` return it. Load and copy jobs read
+/// A query job's resource, as `jobs.insert`, `jobs.get` and `jobs.list` return it. Load and copy jobs read
 /// their own projection, `crate::dbt::jobs::LoadOrCopyJob`.
 #[derive(Debug, Default, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", default)]
 pub(super) struct JobResponse {
-    #[serde(default)]
     pub(super) job_reference: Option<JobReference>,
-    #[serde(default)]
     pub(super) configuration: Option<JobConfiguration>,
-    #[serde(default)]
     pub(super) statistics: Option<JobStatistics>,
-    #[serde(default)]
     pub(super) status: Option<JobStatus>,
 }
 
@@ -343,57 +331,51 @@ impl JobResponse {
 }
 
 #[derive(Debug, Default, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", default)]
 pub(super) struct JobConfiguration {
-    #[serde(default)]
     pub(super) query: Option<JobQueryConfiguration>,
 }
 
 #[derive(Debug, Default, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", default)]
 pub(super) struct JobQueryConfiguration {
-    #[serde(default)]
     pub(super) destination_table: Option<TableReference>,
 }
 
 #[derive(Debug, Default, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", default)]
 pub(super) struct JobStatistics {
-    #[serde(default, deserialize_with = "optional_json_int")]
+    #[serde(deserialize_with = "optional_json_int")]
     end_time: Option<i64>,
-    #[serde(default, deserialize_with = "optional_json_int")]
+    #[serde(deserialize_with = "optional_json_int")]
     total_bytes_processed: Option<i64>,
-    #[serde(default, deserialize_with = "optional_json_int")]
+    #[serde(deserialize_with = "optional_json_int")]
     total_slot_ms: Option<i64>,
-    #[serde(default)]
     pub(super) query: Option<QueryStatistics>,
-    #[serde(default)]
     session_info: Option<SessionInfo>,
+    /// Present on a statement of a script that ran inside a transaction.
+    pub(super) transaction_info: Option<IgnoredAny>,
 }
 
 #[derive(Debug, Default, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", default)]
 pub(super) struct QueryStatistics {
-    #[serde(default, deserialize_with = "optional_json_int")]
+    #[serde(deserialize_with = "optional_json_int")]
     total_bytes_processed: Option<i64>,
-    #[serde(default, deserialize_with = "optional_json_int")]
+    #[serde(deserialize_with = "optional_json_int")]
     total_bytes_billed: Option<i64>,
-    #[serde(default, deserialize_with = "optional_json_int")]
+    #[serde(deserialize_with = "optional_json_int")]
     total_slot_ms: Option<i64>,
-    #[serde(default, deserialize_with = "optional_json_int")]
+    #[serde(deserialize_with = "optional_json_int")]
     num_dml_affected_rows: Option<i64>,
-    #[serde(default)]
     pub(super) statement_type: String,
-    #[serde(default)]
     pub(super) schema: Option<TableSchema>,
-    #[serde(default)]
     pub(super) undeclared_query_parameters: Option<Vec<QueryParameter>>,
 }
 
 #[derive(Debug, Default, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", default)]
 pub(super) struct SessionInfo {
-    #[serde(default)]
     session_id: String,
 }
 

@@ -10,15 +10,12 @@ use std::time::Duration;
 use adbc_core::error::{Result, Status};
 use tokio::time::Instant;
 
-use crate::cancellation::Operation;
 use crate::diag::diag;
 use crate::error::{failure_reason, invalid_data, query_error, with_job_link};
-use crate::rest::client::RestClient;
 use crate::rest::jobs::{JobReference, QueryResultsRead};
 use crate::rest::json::decode_json;
 use crate::rest::retry::retryable_failure;
 
-use super::ExecutionContext;
 use super::execute::{Execution, JobFailure, QueryFailure};
 use super::request::{FIRST_JOB_PAGE_ROWS, ResultMode};
 use super::response::{JobResponse, QueryResponse, decode_response};
@@ -175,7 +172,7 @@ impl Execution<'_> {
     ///
     /// `statement_type` applies when the job resource names none.
     async fn verify(self, reference: &JobReference, statement_type: &str) -> Result<JobOutcome> {
-        let mut job = match fetch_job(self.client, self.operation, reference, "failed query").await {
+        let mut job = match self.fetch_job(reference, "failed query").await {
             Ok(job) if job.is_done() => job,
             Ok(_) => return Ok(JobOutcome::Running),
             Err(source) if source.status == Status::Cancelled => return Err(source),
@@ -190,6 +187,46 @@ impl Execution<'_> {
             reported => reported,
         };
         Ok(JobOutcome::Failed(JobFailure::new(errors, reference, statement_type)))
+    }
+
+    /// Adds to a completed query what its job says and `jobs.getQueryResults` does not: the
+    /// statement type, session, statistics and result table.
+    ///
+    /// Only cancellation fails, since anything else must not report executed DML as failed. The
+    /// request is retried, so that one transient error does not cost a large result its Storage
+    /// Read.
+    pub(super) async fn describe_job(self, complete: &mut QueryResponse) -> Result<()> {
+        let Some(reference) = &complete.job_reference else {
+            return Ok(());
+        };
+        match self.fetch_job(reference, "query metadata").await {
+            Ok(job) => complete.absorb_job(job),
+            Err(source) if source.status == Status::Cancelled => return Err(with_job_link(source, Some(reference))),
+            Err(source) => {
+                // Storage Read needs this request for its table, and a denial would recur on every
+                // query, so stop trying for the project rather than pay for the denial per query.
+                if source.status == Status::Unauthorized {
+                    self.context.state.disable_storage_read(&reference.project_id);
+                }
+                diag!(
+                    Warn,
+                    "the statement type, session or statistics of a BigQuery query are unknown: {source}"
+                );
+            }
+        }
+        Ok(())
+    }
+
+    /// Fetches the job `reference` names with a retried `jobs.get`, as `what` names it, confirming
+    /// the resource is that job before recording its canonical identity and terminal status.
+    async fn fetch_job(self, reference: &JobReference, what: &str) -> Result<JobResponse> {
+        const RESPONSE: &str = "the BigQuery jobs.get response";
+        let body = self.client.poll_job(self.operation, reference, what).await?;
+        let mut job: JobResponse = decode_json(&body, RESPONSE)?;
+        let reference = reference.confirm(job.job_reference.as_ref(), RESPONSE)?;
+        self.operation.register_job(&reference, job.is_done())?;
+        job.job_reference = Some(reference);
+        Ok(job)
     }
 }
 
@@ -216,55 +253,6 @@ enum JobOutcome {
     Running,
     /// The fetch failed or was undecodable, or the resource named another job.
     Unverified,
-}
-
-/// Adds to a completed query what its job says and `jobs.getQueryResults` does not: the statement
-/// type, session, statistics and result table.
-///
-/// Only cancellation fails, since anything else must not report executed DML as failed. The request
-/// is retried, so that one transient error does not cost a large result its Storage Read.
-pub(super) async fn describe_job(
-    context: &ExecutionContext,
-    operation: &Operation,
-    complete: &mut QueryResponse,
-) -> Result<()> {
-    let Some(reference) = &complete.job_reference else {
-        return Ok(());
-    };
-    let client = context.state.rest_client(&context.runtime)?;
-    match fetch_job(client, operation, reference, "query metadata").await {
-        Ok(job) => complete.absorb_job(job),
-        Err(source) if source.status == Status::Cancelled => return Err(with_job_link(source, Some(reference))),
-        Err(source) => {
-            // Storage Read needs this request for its table, and a denial would recur on every
-            // query, so stop trying for the project rather than pay for the denial per query.
-            if source.status == Status::Unauthorized {
-                context.state.disable_storage_read(&reference.project_id);
-            }
-            diag!(
-                Warn,
-                "the statement type, session or statistics of a BigQuery query are unknown: {source}"
-            );
-        }
-    }
-    Ok(())
-}
-
-/// Fetches the job `reference` names with a retried `jobs.get`, as `what` names it, confirming
-/// the resource is that job before recording its canonical identity and terminal status.
-async fn fetch_job(
-    client: &RestClient,
-    operation: &Operation,
-    reference: &JobReference,
-    what: &str,
-) -> Result<JobResponse> {
-    const RESPONSE: &str = "the BigQuery jobs.get response";
-    let body = client.poll_job(operation, reference, what).await?;
-    let mut job: JobResponse = decode_json(&body, RESPONSE)?;
-    let reference = reference.confirm(job.job_reference.as_ref(), RESPONSE)?;
-    operation.register_job(&reference, job.is_done())?;
-    job.job_reference = Some(reference);
-    Ok(job)
 }
 
 #[cfg(test)]

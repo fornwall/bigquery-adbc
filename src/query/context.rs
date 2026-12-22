@@ -36,9 +36,7 @@ pub(crate) struct StatementQueryContext<'a> {
     pub(crate) options: &'a StatementQueryOptions,
     /// Updated when the caller's SQL commits or rolls back a transaction.
     pub(crate) transaction: &'a TransactionState,
-    /// Where query responses publish progress. `None` for the parameter rows a reader runs while
-    /// it is drained, which leave the first job's progress in place.
-    pub(crate) progress: Option<&'a ExecutionProgress>,
+    pub(crate) progress: &'a ExecutionProgress,
 }
 
 #[cfg(test)]

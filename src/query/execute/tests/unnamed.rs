@@ -28,7 +28,7 @@ fn run_commit(endpoint: &str, options: &StatementQueryOptions, transaction: &Tra
         operation: &operation,
         options,
         transaction,
-        progress: None,
+        progress: &ExecutionProgress::default(),
     };
     let parameters = QueryParameters::default();
     execute_statement(context, "COMMIT TRANSACTION", parameters, ResultMode::Metadata).unwrap();

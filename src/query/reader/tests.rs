@@ -7,12 +7,13 @@ use arrow_array::types::Int64Type;
 use arrow_schema::{ArrowError, DataType, Field, Schema};
 use serde_json::json;
 
-use crate::cancellation::{Cancellation, OperationCancelHandle, operation_reader};
+use crate::cancellation::{Cancellation, Operation, OperationCancelHandle, operation_reader};
 use crate::clients::ClientState;
 use crate::runtime::SharedRuntime;
 use crate::test_support::http::{capture_requests, ok};
 
 use super::*;
+use crate::query::ExecutionProgress;
 
 fn execution_at(runtime: &SharedRuntime, endpoint: &str) -> ExecutionContext {
     ExecutionContext {
@@ -53,11 +54,20 @@ fn integer_result(values: &[&str]) -> QueryResponse {
     completed(&serde_json::to_vec(&body).unwrap())
 }
 
+fn reader_of(
+    context: &ExecutionContext,
+    complete: QueryResponse,
+    operation: &Operation,
+) -> Result<Box<dyn RecordBatchReader + Send + 'static>> {
+    let progress = ExecutionProgress::default();
+    result_reader(Execution::new(context, operation, &progress, "test")?, complete)
+}
+
 /// Reads `complete` as a statement does.
 fn read(execution: &ExecutionContext, complete: QueryResponse) -> Result<Box<dyn RecordBatchReader + Send + 'static>> {
     let cancellation = Cancellation::new(execution.runtime.clone(), execution.state.clone(), "statement");
     let operation = cancellation.begin();
-    let reader = result_reader(execution, complete, &operation, None)?;
+    let reader = reader_of(execution, complete, &operation)?;
     Ok(operation_reader(reader, operation))
 }
 
@@ -123,7 +133,7 @@ fn a_resident_result_reports_a_cancel_once() {
     for after_batch in [false, true] {
         let cancellation = Cancellation::new(execution.runtime.clone(), execution.state.clone(), "statement");
         let operation = cancellation.begin();
-        let inner = result_reader(&execution, integer_result(&["7"]), &operation, None).unwrap();
+        let inner = reader_of(&execution, integer_result(&["7"]), &operation).unwrap();
         let mut reader = operation_reader(inner, operation);
         if after_batch {
             assert_eq!(reader.next().unwrap().unwrap().num_rows(), 1);
@@ -148,7 +158,7 @@ fn a_wait_for_the_conversion_permit_can_be_cancelled() {
     let permit = runtime.result_conversion_permits.clone().try_acquire_owned().unwrap();
     let cancellation = Cancellation::new(runtime, execution.state.clone(), "statement");
     let operation = cancellation.begin();
-    let inner = result_reader(&execution, integer_result(&["7"]), &operation, None)
+    let inner = reader_of(&execution, integer_result(&["7"]), &operation)
         .expect("creating a resident reader must not wait for row conversion");
     let mut reader = operation_reader(inner, operation);
     let (started, wait_for_start) = mpsc::sync_channel(0);

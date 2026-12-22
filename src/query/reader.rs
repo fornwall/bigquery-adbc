@@ -5,35 +5,33 @@ use adbc_core::error::{Result, Status};
 use arrow_array::RecordBatchReader;
 use arrow_schema::SchemaRef;
 
-use crate::cancellation::Operation;
 use crate::diag::diag;
 use crate::error::{error, invalid_argument, job_name, with_job_link};
 use crate::pipeline::spawn_result_reader;
 use crate::rest::jobs::JobReference;
 use crate::storage_read::{self, Opened, ResultTable};
 
+use super::ExecutionContext;
+use super::execute::Execution;
 use super::response::{INLINE_RESULT_BYTES, JobResponse, QueryResponse};
 use super::rest_reader::{Pager, ResidentReader, deliver_pages, empty_reader};
-use super::wait::describe_job;
-use super::{ExecutionContext, ExecutionProgress};
 
 /// Returns the reader for a completed query's rows.
 pub(super) fn result_reader(
-    execution: &ExecutionContext,
+    execution: Execution<'_>,
     complete: QueryResponse,
-    operation: &Operation,
-    progress: Option<&ExecutionProgress>,
 ) -> Result<Box<dyn RecordBatchReader + Send + 'static>> {
     let reference = complete.job_reference.clone();
-    open(execution, complete, operation, progress).map_err(|failure| with_job_link(failure, reference.as_ref()))
+    open(execution, complete).map_err(|failure| with_job_link(failure, reference.as_ref()))
 }
 
-fn open(
-    execution: &ExecutionContext,
-    mut complete: QueryResponse,
-    operation: &Operation,
-    progress: Option<&ExecutionProgress>,
-) -> Result<Box<dyn RecordBatchReader + Send + 'static>> {
+fn open(execution: Execution<'_>, mut complete: QueryResponse) -> Result<Box<dyn RecordBatchReader + Send + 'static>> {
+    let ExecutionContext {
+        runtime,
+        state,
+        result_options,
+        ..
+    } = execution.context;
     let reference = complete.job_reference.clone();
     let rows_exceed_rest = complete.rows_exceed_rest;
     let last_page = complete.page_token.is_empty();
@@ -42,9 +40,9 @@ fn open(
     // the two APIs to avoid omissions or duplicates.
     let storage_read = reference.as_ref().filter(|reference| {
         (rows_exceed_rest || !last_page)
-            && execution.result_options.use_storage_read
+            && result_options.use_storage_read
             && complete.schema.as_ref().is_some_and(|schema| !schema.fields.is_empty())
-            && !execution.state.storage_read_disabled(&reference.project_id)
+            && !state.storage_read_disabled(&reference.project_id)
     });
 
     // The job names the table that Storage Read reads, the statement type if no response did, and
@@ -53,13 +51,9 @@ fn open(
     if complete.job.is_none()
         && (storage_read.is_some() || complete.statement_type.is_empty() || complete.completed_by_poll)
     {
-        execution
-            .runtime
-            .block_on(describe_job(execution, operation, &mut complete))?;
-        if let Some(progress) = progress
-            && let Some(job) = complete.job.as_ref().filter(|job| job.is_done())
-        {
-            progress.complete(job.total_bytes_processed());
+        runtime.block_on(execution.describe_job(&mut complete))?;
+        if let Some(job) = complete.job.as_ref().filter(|job| job.is_done()) {
+            execution.progress.complete(job.total_bytes_processed());
         }
     }
     let schema = complete.described_schema()?;
@@ -73,7 +67,7 @@ fn open(
 
     let refusal = match storage_read {
         None => None,
-        Some(reference) => match open_storage_read(execution, operation, reference, complete.job.as_ref(), &schema)? {
+        Some(reference) => match open_storage_read(execution, reference, complete.job.as_ref(), &schema)? {
             Opened::Reader(reader) => {
                 diag!(
                     Debug,
@@ -98,9 +92,9 @@ fn open(
         && batch.allocated_bytes() <= INLINE_RESULT_BYTES
     {
         return Ok(Box::new(ResidentReader {
-            runtime: execution.runtime.clone(),
+            runtime: runtime.clone(),
             schema,
-            operation: operation.clone(),
+            operation: execution.operation.clone(),
             rows: rows.pop(),
         }));
     }
@@ -113,23 +107,22 @@ fn open(
         );
     }
     let pager = Pager {
-        client: execution.state.rest_client(&execution.runtime)?.clone(),
+        client: execution.client.clone(),
         reference,
         rows: rows.into_iter(),
         page_token: complete.page_token,
     };
     Ok(spawn_result_reader(
-        execution.runtime.clone(),
+        runtime.clone(),
         schema,
-        operation.clone(),
-        |sink| deliver_pages(pager, sink, execution.result_options),
+        execution.operation.clone(),
+        |sink| deliver_pages(pager, sink, *result_options),
     ))
 }
 
 /// Opens the table that holds the results of `job`.
 fn open_storage_read(
-    execution: &ExecutionContext,
-    operation: &Operation,
+    execution: Execution<'_>,
     reference: &JobReference,
     job: Option<&JobResponse>,
     schema: &SchemaRef,
@@ -147,10 +140,10 @@ fn open_storage_read(
         )));
     };
     storage_read::reader(
-        &execution.runtime,
-        &execution.state,
-        operation,
-        storage_read::max_stream_count(execution.result_options.unordered_read),
+        &execution.context.runtime,
+        &execution.context.state,
+        execution.operation,
+        storage_read::max_stream_count(execution.context.result_options.unordered_read),
         reference,
         table,
         schema.clone(),

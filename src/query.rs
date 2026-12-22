@@ -31,6 +31,7 @@ mod wait;
 #[cfg(feature = "internals")]
 pub(crate) mod benchmark;
 
+use execute::{Execution, QUERY_FAILED};
 use partition::{decode_partition, encode_partition};
 use reader::result_reader;
 use request::ResultMode;
@@ -62,7 +63,8 @@ pub(crate) fn execute_query(
     if context.options.dry_run {
         return Ok((empty_reader(dry_run_schema(&complete)?), None));
     }
-    let reader = result_reader(context.execution, complete, context.operation, context.progress)?;
+    let execution = Execution::new(context.execution, context.operation, context.progress, QUERY_FAILED)?;
+    let reader = result_reader(execution, complete)?;
     Ok((reader, rows_affected))
 }
 
@@ -119,17 +121,23 @@ fn known_count(count: i64) -> Option<i64> {
 /// Reads a partition with the result options of the statement that created it, not the reading
 /// connection's.
 pub(crate) fn read_query_partition(
-    execution: &ExecutionContext,
+    context: &ExecutionContext,
     operation: &Operation,
     partition: &[u8],
 ) -> Result<Box<dyn RecordBatchReader + Send + 'static>> {
     let (reference, result_options) = decode_partition(partition)?;
-    let execution = &ExecutionContext {
+    let context = ExecutionContext {
         result_options,
-        ..execution.clone()
+        ..context.clone()
     };
-    let complete = execute::attach(execution, &reference, operation)?;
-    result_reader(execution, complete, operation, None)
+    let progress = ExecutionProgress::default();
+    let execution = Execution::new(
+        &context,
+        operation,
+        &progress,
+        "reading BigQuery query partition failed",
+    )?;
+    result_reader(execution, execution.attach(reference)?)
 }
 
 /// Runs a statement the driver issues itself (session control, ingest DDL) for its effect.
@@ -145,15 +153,7 @@ pub(crate) fn execute_driver_statement(
         job_timeout_ms,
         ..StatementQueryOptions::default()
     };
-    execute::execute_driver_query(
-        context,
-        operation,
-        session_id,
-        sql,
-        &options,
-        "BigQuery query execution failed",
-    )
-    .map(drop)
+    execute::execute_driver_query(context, operation, session_id, sql, &options, QUERY_FAILED).map(drop)
 }
 
 pub(crate) fn execute_update(

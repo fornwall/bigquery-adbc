@@ -182,7 +182,10 @@ fn a_partition_reader_never_cancels_the_job_it_reads() {
     let operation = cancellation.begin_concurrent();
 
     let reference = JobReference::new("project", Some("EU"), "partition-job".to_owned());
-    let failure = attach(&execution, &reference, &operation).unwrap_err();
+    let progress = ExecutionProgress::default();
+    let failure = Execution::new(&execution, &operation, &progress, "test")
+        .and_then(|execution| execution.attach(reference))
+        .unwrap_err();
     assert_eq!(failure.status, Status::Unauthorized, "{failure}");
     OperationCancelHandle(cancellation).try_cancel().unwrap();
     operation.finish();

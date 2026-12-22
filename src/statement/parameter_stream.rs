@@ -11,7 +11,7 @@ use crate::cancellation::Operation;
 use crate::error::{invalid_data, invalid_state};
 use crate::options::ParameterMode;
 use crate::parameters::{ParameterPlan, QueryParameters, explain_untyped_null, parameters_for_schema};
-use crate::query::{ExecutionContext, StatementQueryContext, StatementQueryOptions, execute_query};
+use crate::query::{ExecutionContext, ExecutionProgress, StatementQueryContext, StatementQueryOptions, execute_query};
 use crate::transaction::TransactionState;
 
 /// Bound Arrow data, as `bind_stream` receives it.
@@ -315,8 +315,8 @@ impl ParameterizedRecordBatchReader {
                 operation: &self.operation,
                 options: &self.query_options,
                 transaction: &self.transaction,
-                // Keep progress tied to the initial execute call.
-                progress: None,
+                // The statement keeps reporting the progress of the execute call itself.
+                progress: &ExecutionProgress::default(),
             };
             self.current = execute_query(context, &self.sql, parameters)
                 .and_then(|(reader, _)| {

@@ -21,11 +21,13 @@ use crate::transaction::{execution_session, no_active_transaction, session_expir
 use super::request::{QueryIdentity, QueryPlan, ResultMode};
 use super::response::{JobResponse, QueryResponse, decode_response};
 use super::transaction_end::{ended_transaction, may_end_transaction};
-use super::wait::describe_job;
 use super::{ExecutionContext, ExecutionProgress, StatementQueryContext, StatementQueryOptions};
 
 /// How many times a query may run again after its initial execution.
 const MAX_JOB_REISSUES: u32 = 3;
+
+/// How the error of a query that BigQuery ran and failed starts.
+pub(super) const QUERY_FAILED: &str = "BigQuery query execution failed";
 
 /// Runs a caller's statement in its transaction's session, if autocommit is disabled. The first
 /// query of a transaction begins it. A dry run, which the statement's options can also ask for,
@@ -70,16 +72,12 @@ fn execute_in_session(context: StatementQueryContext<'_>, plan: &mut QueryPlan<'
     // A dry run reports an estimate rather than work, and describing parameters can run beside an
     // earlier execution, whose progress stays.
     let unreported = ExecutionProgress::default();
-    let execution = Execution::new(
-        context.execution,
-        context.operation,
-        context.progress.filter(|_| !dry_run).unwrap_or(&unreported),
-        if dry_run {
-            "BigQuery dry run failed"
-        } else {
-            "BigQuery query execution failed"
-        },
-    )?;
+    let (progress, what) = if dry_run {
+        (&unreported, "BigQuery dry run failed")
+    } else {
+        (context.progress, QUERY_FAILED)
+    };
+    let execution = Execution::new(context.execution, context.operation, progress, what)?;
     context.operation.check()?;
     // A statement carries a session only inside the driver's transaction. When the caller's SQL
     // ends that transaction, the next statement must begin a new one.
@@ -179,27 +177,6 @@ pub(super) fn execute_driver_query(
         .map_err(|failure| failure.into_error(what))
 }
 
-/// Reads the first result page of a job that a partition descriptor names, without ever running its
-/// SQL.
-///
-/// `ExecutePartitions` ran the job to completion before returning the descriptor, so the reader,
-/// possibly another principal's, has nothing to register for cancellation.
-pub(super) fn attach(
-    context: &ExecutionContext,
-    reference: &JobReference,
-    operation: &Operation,
-) -> Result<QueryResponse> {
-    operation.check()?;
-    let progress = ExecutionProgress::default();
-    let execution = Execution::new(context, operation, &progress, "reading BigQuery query partition failed")?;
-    let mut complete = QueryResponse::naming(reference.clone());
-    context
-        .runtime
-        .block_on(execution.wait(ResultMode::Rows, &mut complete))
-        .map_err(|failure| failure.into_error(execution.what))?;
-    Ok(complete)
-}
-
 /// What every request of one query execution shares.
 #[derive(Clone, Copy)]
 pub(super) struct Execution<'a> {
@@ -227,6 +204,21 @@ impl<'a> Execution<'a> {
         })
     }
 
+    /// Reads the first result page of a job that a partition descriptor names, without ever running
+    /// its SQL.
+    ///
+    /// `ExecutePartitions` ran the job to completion before returning the descriptor, so the reader,
+    /// possibly another principal's, has nothing to register for cancellation.
+    pub(super) fn attach(self, reference: JobReference) -> Result<QueryResponse> {
+        self.operation.check()?;
+        let mut complete = QueryResponse::naming(reference);
+        self.context
+            .runtime
+            .block_on(self.wait(ResultMode::Rows, &mut complete))
+            .map_err(|failure| failure.into_error(self.what))?;
+        Ok(complete)
+    }
+
     /// Runs `plan` to completion, again under a fresh identity after a failure that permits it.
     async fn run(self, plan: &mut QueryPlan<'_>) -> std::result::Result<QueryResponse, QueryFailure> {
         self.operation.check()?;
@@ -246,7 +238,7 @@ impl<'a> Execution<'a> {
                         && complete.job.is_none()
                         && complete.statement_type.is_empty()
                     {
-                        describe_job(self.context, self.operation, &mut complete).await?;
+                        self.describe_job(&mut complete).await?;
                     }
                     // `maxResults=0` returns no rows, but can still return a page token.
                     if plan.results != ResultMode::Rows {

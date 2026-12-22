@@ -11,7 +11,6 @@
 
 use adbc_core::error::{Result, Status};
 use serde::Deserialize;
-use serde::de::IgnoredAny;
 
 use crate::cancellation::Operation;
 use crate::diag::diag;
@@ -20,7 +19,7 @@ use crate::rest::client::RestClient;
 use crate::rest::jobs::JobReference;
 use crate::rest::json::decode_json;
 
-use super::response::QueryResponse;
+use super::response::{JobResponse, QueryResponse};
 
 /// Whether `sql` could end the transaction it runs in, before it failed or by failing.
 ///
@@ -74,7 +73,7 @@ async fn script_ended_transaction(
         .await
         .and_then(|body| decode_json::<ChildJobs>(&body, "the BigQuery jobs.list response"));
     match children {
-        Ok(children) => Ok(children.jobs.first().and_then(ChildJob::ended_transaction)),
+        Ok(children) => Ok(children.jobs.first().and_then(child_ended_transaction)),
         Err(failure) if failure.status == Status::Cancelled => Err(with_job_link(failure, Some(script))),
         Err(failure) => {
             diag!(
@@ -93,44 +92,15 @@ async fn script_ended_transaction(
 #[derive(Deserialize)]
 struct ChildJobs {
     #[serde(default)]
-    jobs: Vec<ChildJob>,
+    jobs: Vec<JobResponse>,
 }
 
-#[derive(Deserialize)]
-struct ChildJob {
-    #[serde(default)]
-    statistics: Option<ChildStatistics>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ChildStatistics {
-    #[serde(default)]
-    query: Option<ChildQueryStatistics>,
-    #[serde(default)]
-    transaction_info: Option<IgnoredAny>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ChildQueryStatistics {
-    #[serde(default)]
-    statement_type: String,
-}
-
-impl ChildJob {
-    fn ended_transaction(&self) -> Option<bool> {
-        let statistics = self.statistics.as_ref()?;
-        let query = statistics.query.as_ref()?;
-        if query.statement_type.is_empty() {
-            return None;
-        }
-        Some(
-            matches!(
-                query.statement_type.as_str(),
-                "COMMIT_TRANSACTION" | "ROLLBACK_TRANSACTION"
-            ) || statistics.transaction_info.is_none(),
-        )
+/// Whether the newest statement of a script left no transaction active; `None` means unknown.
+fn child_ended_transaction(child: &JobResponse) -> Option<bool> {
+    match child.statement_type() {
+        "" => None,
+        "COMMIT_TRANSACTION" | "ROLLBACK_TRANSACTION" => Some(true),
+        _ => Some(child.statistics.as_ref()?.transaction_info.is_none()),
     }
 }
 

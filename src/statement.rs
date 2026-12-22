@@ -170,7 +170,7 @@ impl BigQueryStatement {
             operation,
             options: &self.query_options,
             transaction: &self.transaction,
-            progress: Some(&self.progress),
+            progress: &self.progress,
         }
     }
 

@@ -9,10 +9,11 @@ use adbc_core::CancelHandle as _;
 use serde_json::json;
 
 use super::*;
-use crate::cancellation::{Cancellation, OperationCancelHandle, UNCANCELLABLE};
+use crate::cancellation::{Cancellation, Operation, OperationCancelHandle, UNCANCELLABLE};
 use crate::query::ExecutionProgress;
-use crate::query::StatementQueryOptions;
 use crate::query::execute::tests::{plan, plan_at, run};
+use crate::query::{ExecutionContext, StatementQueryOptions};
+use crate::rest::client::RestClient;
 use crate::rest::retry::MAX_ATTEMPTS;
 use crate::runtime::SharedRuntime;
 use crate::test_support::cancellation::operation_at;

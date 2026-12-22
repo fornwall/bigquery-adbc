@@ -4,6 +4,8 @@ use arrow_array::RecordBatch;
 use bytes::Bytes;
 use std::sync::Arc;
 
+use super::ExecutionProgress;
+use super::execute::Execution;
 use super::request::{QueryPlan, ResultMode};
 use super::response::{QueryResponse, decode_response};
 use super::{ExecutionContext, StatementQueryOptions, result_reader};
@@ -158,7 +160,10 @@ impl QueryResultFixture {
     /// Reads the decoded response to EOF through the production reader selection and pipeline.
     pub fn read(&self, input: QueryResultInput) -> Vec<RecordBatch> {
         let QueryResultInput(complete, operation) = input;
-        let reader = result_reader(&self.execution, complete, &operation, None).expect("the benchmark reader opens");
+        let progress = ExecutionProgress::default();
+        let reader = Execution::new(&self.execution, &operation, &progress, "benchmark")
+            .and_then(|execution| result_reader(execution, complete))
+            .expect("the benchmark reader opens");
         operation_reader(reader, operation)
             .collect::<Result<_, _>>()
             .expect("the benchmark rows convert")
