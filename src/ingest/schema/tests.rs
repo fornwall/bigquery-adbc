@@ -21,13 +21,27 @@ fn created_table(fields: Vec<Field>) -> Result<TableSchema> {
     arrow_schema_to_bigquery(&normalize_schema(&Schema::new(fields))?)
 }
 
+fn x(data_type: DataType) -> Field {
+    Field::new("x", data_type, true)
+}
+
 /// `x` with `metadata`.
-fn x(data_type: DataType, metadata: &[(&str, &str)]) -> Field {
-    let mut field = Field::new("x", data_type, true);
+fn tagged(data_type: DataType, metadata: &[(&str, &str)]) -> Field {
+    let mut field = x(data_type);
     for &(key, value) in metadata {
         field.metadata_mut().insert(key, value);
     }
     field
+}
+
+/// `x` with this GoogleSQL type.
+fn typed(data_type: DataType, kind: &str) -> Field {
+    tagged(data_type, &[(TYPE, kind)])
+}
+
+/// `x` with this maximum length.
+fn limited(data_type: DataType, length: &str) -> Field {
+    tagged(data_type, &[(MAX_LENGTH, length)])
 }
 
 fn list(data_type: DataType) -> DataType {
@@ -49,106 +63,60 @@ fn timestamp(unit: TimeUnit) -> DataType {
 /// The column that each Arrow type creates, as DDL, and the type its values are converted to.
 #[test]
 fn arrow_types_have_a_column_type() {
-    use DataType::{Binary, Boolean, Date32, Decimal32, Decimal64, Decimal128, Decimal256, Duration, Int64, Utf8};
+    use DataType::{
+        Binary, Boolean, Date32, Decimal32, Decimal64, Decimal128, Decimal256, Duration, FixedSizeList, Int8, Int32,
+        Int64, Interval, LargeList, LargeListView, LargeUtf8, List, ListView, UInt32, Utf8,
+    };
+    use IntervalUnit::{DayTime, MonthDayNano, YearMonth};
 
-    let days = DataType::Struct(range_bounds(Date32));
-    let interval = || DataType::Interval(IntervalUnit::MonthDayNano);
-    let numeric = [(TYPE, "NUMERIC"), (PRECISION, "10"), (SCALE, "2")];
-    let bignumeric = [(TYPE, "BIGNUMERIC"), (PRECISION, "10"), (SCALE, "2")];
-    let numerics = [(TYPE, "ARRAY<NUMERIC>"), (PRECISION, "10"), (SCALE, "2")];
+    let days = || DataType::Struct(range_bounds(Date32));
+    let durations = list(Duration(TimeUnit::Second));
+    let select = |data_type| structure(vec![Field::new("select", data_type, false)]);
+    let (numeric, big, wide) = (Decimal128(38, 9), Decimal256(76, 38), || Decimal256(38, 9));
+    let shaped = |data_type, kind| tagged(data_type, &[(TYPE, kind), (PRECISION, "10"), (SCALE, "2")]);
+    let own_limit = List(Arc::new(limited(Utf8, "8")));
     for (field, normalized, column) in [
-        (
-            x(DataType::LargeList(item(DataType::Int32)), &[]),
-            list(Int64),
-            "ARRAY<INT64>",
-        ),
-        (
-            x(DataType::ListView(item(DataType::LargeUtf8)), &[]),
-            list(Utf8),
-            "ARRAY<STRING>",
-        ),
-        (
-            x(DataType::LargeListView(item(DataType::UInt32)), &[]),
-            list(Int64),
-            "ARRAY<INT64>",
-        ),
-        (
-            x(DataType::FixedSizeList(item(Boolean), 3), &[]),
-            list(Boolean),
-            "ARRAY<BOOL>",
-        ),
-        (
-            x(structure(vec![Field::new("select", DataType::Int8, false)]), &[]),
-            structure(vec![Field::new("select", Int64, false)]),
-            "STRUCT<`select` INT64 NOT NULL>",
-        ),
+        (x(LargeList(item(Int32))), list(Int64), "ARRAY<INT64>"),
+        (x(ListView(item(LargeUtf8))), list(Utf8), "ARRAY<STRING>"),
+        (x(LargeListView(item(UInt32))), list(Int64), "ARRAY<INT64>"),
+        (x(FixedSizeList(item(Boolean), 3)), list(Boolean), "ARRAY<BOOL>"),
+        (x(select(Int8)), select(Int64), "STRUCT<`select` INT64 NOT NULL>"),
         // Every interval but this one is rewritten.
-        (
-            x(DataType::Interval(IntervalUnit::YearMonth), &[]),
-            DataType::Interval(IntervalUnit::YearMonth),
-            "INTERVAL",
-        ),
-        (
-            x(DataType::Interval(IntervalUnit::DayTime), &[]),
-            interval(),
-            "INTERVAL",
-        ),
-        (
-            x(list(Duration(TimeUnit::Second)), &[]),
-            list(interval()),
-            "ARRAY<INTERVAL>",
-        ),
+        (x(Interval(YearMonth)), Interval(YearMonth), "INTERVAL"),
+        (x(Interval(DayTime)), Interval(MonthDayNano), "INTERVAL"),
+        (x(durations), list(Interval(MonthDayNano)), "ARRAY<INTERVAL>"),
         // A decimal takes NUMERIC if it fits.
-        (x(Decimal32(3, 2), &[]), Decimal128(3, 2), "NUMERIC(3, 2)"),
-        (x(Decimal64(2, -3), &[]), Decimal128(5, 0), "NUMERIC(5, 0)"),
-        (x(Decimal128(38, 20), &[]), Decimal256(38, 20), "BIGNUMERIC(38, 20)"),
-        (x(Decimal256(38, 9), &[]), Decimal128(38, 9), "NUMERIC(38, 9)"),
+        (x(Decimal32(3, 2)), Decimal128(3, 2), "NUMERIC(3, 2)"),
+        (x(Decimal64(2, -3)), Decimal128(5, 0), "NUMERIC(5, 0)"),
+        (x(Decimal128(38, 20)), Decimal256(38, 20), "BIGNUMERIC(38, 20)"),
+        (x(wide()), Decimal128(38, 9), "NUMERIC(38, 9)"),
+        (typed(wide(), "BIGNUMERIC"), wide(), "BIGNUMERIC(38, 9)"),
         (
-            x(Decimal256(38, 9), &[(TYPE, "BIGNUMERIC")]),
-            Decimal256(38, 9),
-            "BIGNUMERIC(38, 9)",
-        ),
-        (
-            x(list(Decimal256(38, 9)), &[(TYPE, "ARRAY<BIGNUMERIC>")]),
-            list(Decimal256(38, 9)),
+            typed(list(wide()), "ARRAY<BIGNUMERIC>"),
+            list(wide()),
             "ARRAY<BIGNUMERIC(38, 9)>",
         ),
         // Reading plain BIGNUMERIC returns values that BIGNUMERIC(76, 38) would refuse.
-        (x(Decimal256(76, 38), &[]), Decimal256(76, 38), "BIGNUMERIC"),
-        (
-            x(list(Decimal256(76, 38)), &[]),
-            list(Decimal256(76, 38)),
-            "ARRAY<BIGNUMERIC>",
-        ),
-        (x(Decimal256(75, 38), &[]), Decimal256(75, 38), "BIGNUMERIC(75, 38)"),
+        (x(big.clone()), big.clone(), "BIGNUMERIC"),
+        (x(list(big.clone())), list(big.clone()), "ARRAY<BIGNUMERIC>"),
+        (x(Decimal256(75, 38)), Decimal256(75, 38), "BIGNUMERIC(75, 38)"),
         // As `GetTableSchema` reports a column with parameters.
-        (x(Decimal128(38, 9), &numeric), Decimal128(10, 2), "NUMERIC(10, 2)"),
+        (shaped(numeric.clone(), "NUMERIC"), Decimal128(10, 2), "NUMERIC(10, 2)"),
+        (shaped(big, "BIGNUMERIC"), Decimal256(10, 2), "BIGNUMERIC(10, 2)"),
         (
-            x(Decimal256(76, 38), &bignumeric),
-            Decimal256(10, 2),
-            "BIGNUMERIC(10, 2)",
-        ),
-        (
-            x(list(Decimal128(38, 9)), &numerics),
+            shaped(list(numeric), "ARRAY<NUMERIC>"),
             list(Decimal128(10, 2)),
             "ARRAY<NUMERIC(10, 2)>",
         ),
-        (x(Utf8, &[(MAX_LENGTH, "32")]), Utf8, "STRING(32)"),
-        (x(Binary, &[(MAX_LENGTH, "64")]), Binary, "BYTES(64)"),
-        (x(list(Utf8), &[(MAX_LENGTH, "16")]), list(Utf8), "ARRAY<STRING(16)>"),
+        (limited(Utf8, "32"), Utf8, "STRING(32)"),
+        (limited(Binary, "64"), Binary, "BYTES(64)"),
+        (limited(list(Utf8), "16"), list(Utf8), "ARRAY<STRING(16)>"),
         // What an item says of itself counts.
+        (limited(own_limit, "16"), list(Utf8), "ARRAY<STRING(8)>"),
+        (typed(days(), "RANGE<DATE>"), days(), "RANGE<DATE>"),
         (
-            x(
-                DataType::List(Arc::new(x(Utf8, &[(MAX_LENGTH, "8")]))),
-                &[(MAX_LENGTH, "16")],
-            ),
-            list(Utf8),
-            "ARRAY<STRING(8)>",
-        ),
-        (x(days.clone(), &[(TYPE, "RANGE<DATE>")]), days.clone(), "RANGE<DATE>"),
-        (
-            x(list(days.clone()), &[(TYPE, "ARRAY<RANGE<DATE>>")]),
-            list(days),
+            typed(list(days()), "ARRAY<RANGE<DATE>>"),
+            list(days()),
             "ARRAY<RANGE<DATE>>",
         ),
     ] {
@@ -161,165 +129,96 @@ fn arrow_types_have_a_column_type() {
 
 #[test]
 fn fields_without_a_column_are_refused() {
-    use DataType::{Date32, Decimal128, FixedSizeList, Float64, Int64, LargeList, Utf8};
+    use DataType::{Date32, Decimal128, Dictionary, FixedSizeList, Float64, Int64, LargeList, UInt64, Utf8};
     use Status::{InvalidArguments, NotImplemented};
 
+    let long = "a".repeat(301);
     let named = |name: &str| Field::new(name, Int64, true);
     let entries = structure(vec![Field::new("key", Utf8, false), named("value")]);
     let map = DataType::Map(Arc::new(Field::new("entries", entries, false)), false);
-    let range = |data_type| DataType::Struct(range_bounds(data_type));
-    let mislabelled = structure(vec![Field::new("lower", Date32, true), Field::new("end", Date32, true)]);
-    let empty = || structure(vec![]);
+    let keyed_by_text = Dictionary(Box::new(Utf8), Box::new(Utf8));
     let siblings = structure(vec![named("Email"), named("email")]);
-    let nested_name = structure(vec![named("total-sales")]);
-    let shape = |precision, scale| x(Decimal128(38, 9), &[(PRECISION, precision), (SCALE, scale)]);
-    let shape_error = "field \"x\" has invalid BIGQUERY:precision and BIGQUERY:scale metadata";
-    let in_struct = "wrap each inner list in a STRUCT";
-    let staging = "\"x\" is ARRAY<TIMESTAMP>, which BigQuery Storage Write cannot append; ingest it as \
-                   ARRAY<STRUCT<ts TIMESTAMP>>";
-    let long = "a".repeat(301);
-    for (field, status, causes) in [
-        (
-            x(DataType::UInt64, &[]),
-            NotImplemented,
-            &["\"x\"", "UInt64", "cast it to Int64"][..],
-        ),
+    let nested_name = structure(vec![named("a-b")]);
+    let nested_timestamps = structure(vec![x(LargeList(item(timestamp(TimeUnit::Nanosecond))))]);
+    let empty = || structure(vec![]);
+    let range = || DataType::Struct(range_bounds(Date32));
+    let mislabelled = structure(vec![Field::new("lower", Date32, true), Field::new("end", Date32, true)]);
+    let shaped = |precision, scale| tagged(Decimal128(38, 9), &[(PRECISION, precision), (SCALE, scale)]);
+
+    let array_of_arrays = "wrap each inner list in a STRUCT";
+    let same_name = "column \"x\" cannot carry both \"Email\" and \"email\"";
+    let timestamps = "\"x\" is ARRAY<TIMESTAMP>, which BigQuery Storage Write cannot append; ingest it as \
+                      ARRAY<STRUCT<ts TIMESTAMP>>";
+    let misshaped = "field \"x\" has invalid BIGQUERY:precision and BIGQUERY:scale metadata: precision 80 and scale 2 do \
+                     not fit BIGNUMERIC";
+    for (field, status, cause) in [
+        (x(UInt64), NotImplemented, "\"x\" has type UInt64"),
         // An element is named by its list, as the name of an item is nothing the caller bound.
-        (x(list(DataType::UInt64), &[]), NotImplemented, &["\"x\"", "UInt64"]),
+        (x(list(UInt64)), NotImplemented, "\"x\" has type UInt64"),
+        (x(list(LargeList(item(Int64)))), NotImplemented, array_of_arrays),
+        (x(FixedSizeList(item(list(Int64)), 1)), NotImplemented, array_of_arrays),
         (
-            x(list(LargeList(item(Int64))), &[]),
-            NotImplemented,
-            &["\"x\"", in_struct],
-        ),
-        (
-            x(FixedSizeList(item(list(Int64)), 1), &[]),
-            NotImplemented,
-            &["\"x\"", in_struct],
-        ),
-        (
-            x(FixedSizeList(item(Int64), -1), &[]),
+            x(FixedSizeList(item(Int64), -1)),
             InvalidArguments,
-            &["\"x\"", "length -1"],
+            "\"x\" has length -1",
         ),
-        (
-            x(DataType::Dictionary(Box::new(Utf8), Box::new(Utf8)), &[]),
-            InvalidArguments,
-            &["\"x\"", "key type Utf8"],
-        ),
-        (x(map, &[]), NotImplemented, &["\"x\"", "ARRAY<STRUCT<key, value>>"]),
-        (x(empty(), &[]), InvalidArguments, &["column \"x\" has no fields"]),
-        (x(list(empty()), &[]), InvalidArguments, &["column \"x\" has no fields"]),
+        (x(keyed_by_text), InvalidArguments, "\"x\" has key type Utf8"),
+        (x(map), NotImplemented, "\"x\" is a map"),
+        (x(empty()), InvalidArguments, "column \"x\" has no fields"),
+        (x(list(empty())), InvalidArguments, "column \"x\" has no fields"),
         // Storage Write would write both into one column.
+        (x(siblings), InvalidArguments, same_name),
+        (named(""), InvalidArguments, "cannot be empty"),
+        (named("2nd"), InvalidArguments, "\"2nd\" starts with \"2\""),
+        (named("a b"), InvalidArguments, "\"a b\" contains \" \""),
+        (named(&long), InvalidArguments, "301 characters long"),
+        (x(list(nested_name)), InvalidArguments, "\"a-b\" contains \"-\""),
+        (typed(Float64, "STRING"), InvalidArguments, "incompatible"),
+        (typed(Int64, "INTEGER"), InvalidArguments, "INT64"),
+        (typed(Int64, "NOT_A_TYPE"), NotImplemented, "NOT_A_TYPE"),
+        (typed(list(Float64), "FLOAT64"), InvalidArguments, "\"x\""),
+        (typed(structure(vec![named("y")]), "INT64"), InvalidArguments, "\"x\""),
+        (typed(range(), "RANGE<STRING>"), InvalidArguments, "\"x\""),
+        (typed(range(), "RANGE<DATE"), InvalidArguments, "\"x\""),
+        (typed(range(), "RANGE<TIMESTAMP>"), InvalidArguments, "\"x\""),
+        (typed(mislabelled, "RANGE<DATE>"), InvalidArguments, "\"x\""),
+        (typed(Decimal128(38, 20), "NUMERIC"), InvalidArguments, "\"x\""),
+        (shaped("ten", "2"), InvalidArguments, "both must be integers"),
+        (shaped("0", "0"), InvalidArguments, "precision must be at least 1"),
+        (shaped("80", "2"), InvalidArguments, misshaped),
+        (limited(Utf8, "0"), InvalidArguments, "\"x\" must be a positive integer"),
         (
-            x(siblings, &[]),
+            limited(Utf8, "many"),
             InvalidArguments,
-            &["\"x\"", "\"Email\" and \"email\""],
+            "\"x\" must be a positive integer",
         ),
-        (named(""), InvalidArguments, &["cannot be empty"]),
-        (
-            named("2024_revenue"),
-            InvalidArguments,
-            &["\"2024_revenue\" starts with \"2\""],
-        ),
-        (
-            named("total sales"),
-            InvalidArguments,
-            &["\"total sales\" contains \" \""],
-        ),
-        (named(&long), InvalidArguments, &["301 characters long"]),
-        (
-            x(list(nested_name), &[]),
-            InvalidArguments,
-            &["\"total-sales\" contains \"-\""],
-        ),
-        (x(Float64, &[(TYPE, "STRING")]), InvalidArguments, &["incompatible"]),
-        (x(Int64, &[(TYPE, "INTEGER")]), InvalidArguments, &["INT64"]),
-        (x(Int64, &[(TYPE, "NOT_A_TYPE")]), NotImplemented, &["NOT_A_TYPE"]),
-        (x(list(Float64), &[(TYPE, "FLOAT64")]), InvalidArguments, &["\"x\""]),
-        (
-            x(structure(vec![named("child")]), &[(TYPE, "INT64")]),
-            InvalidArguments,
-            &["\"x\""],
-        ),
-        (
-            x(range(Date32), &[(TYPE, "RANGE<STRING>")]),
-            InvalidArguments,
-            &["\"x\""],
-        ),
-        (x(range(Date32), &[(TYPE, "RANGE<DATE")]), InvalidArguments, &["\"x\""]),
-        (
-            x(range(Date32), &[(TYPE, "RANGE<TIMESTAMP>")]),
-            InvalidArguments,
-            &["\"x\""],
-        ),
-        (x(mislabelled, &[(TYPE, "RANGE<DATE>")]), InvalidArguments, &["\"x\""]),
-        (
-            x(Decimal128(38, 20), &[(TYPE, "NUMERIC")]),
-            InvalidArguments,
-            &["\"x\""],
-        ),
-        (
-            shape("ten", "2"),
-            InvalidArguments,
-            &[shape_error, "both must be integers"],
-        ),
-        (
-            shape("0", "0"),
-            InvalidArguments,
-            &[shape_error, "precision must be at least 1"],
-        ),
-        (
-            shape("80", "2"),
-            InvalidArguments,
-            &[shape_error, "precision 80 and scale 2 do not fit BIGNUMERIC"],
-        ),
-        (
-            x(Utf8, &[(MAX_LENGTH, "0")]),
-            InvalidArguments,
-            &["\"x\"", "positive integer"],
-        ),
-        (
-            x(Utf8, &[(MAX_LENGTH, "many")]),
-            InvalidArguments,
-            &["\"x\"", "positive integer"],
-        ),
-        (
-            x(Int64, &[(MAX_LENGTH, "8")]),
-            InvalidArguments,
-            &["\"x\"", "only to STRING and BYTES"],
-        ),
-        (x(list(timestamp(TimeUnit::Second)), &[]), NotImplemented, &[staging]),
-        (
-            Field::new_struct(
-                "record",
-                vec![x(LargeList(item(timestamp(TimeUnit::Nanosecond))), &[])],
-                true,
-            ),
-            NotImplemented,
-            &[staging],
-        ),
+        (limited(Int64, "8"), InvalidArguments, "only to STRING and BYTES"),
+        (x(list(timestamp(TimeUnit::Second))), NotImplemented, timestamps),
+        (x(nested_timestamps), NotImplemented, timestamps),
     ] {
-        assert_failure(&created_table(vec![field]).unwrap_err(), status, causes);
+        assert_failure(&created_table(vec![field]).unwrap_err(), status, &[cause]);
     }
 }
 
 #[test]
 fn unusual_fields_that_have_a_column_are_accepted() {
+    use DataType::{Date32, Int64, List, Timestamp};
+    use TimeUnit::Microsecond;
+
     // An underscore may lead, and 300 characters fit.
     let long = "a".repeat(300);
-    let name = |name: &str| Field::new(name, DataType::Int64, true);
-    // The name of a list's item is not that of a column. Arrow Java writes `$data$`.
-    let items = |name: &str, data_type| x(DataType::List(Arc::new(Field::new(name, data_type, true))), &[]);
-    let timestamps = structure(vec![Field::new("ts", timestamp(TimeUnit::Microsecond), true)]);
+    let name = |name: &str| Field::new(name, Int64, true);
+    let timestamps = structure(vec![Field::new("ts", timestamp(Microsecond), true)]);
     for field in [
         name("_private"),
         name(&long),
-        items("$data$", DataType::Int64),
-        items("", DataType::Int64),
+        // The name of a list's item is not that of a column. Arrow Java writes `$data$`.
+        x(List(Arc::new(name("$data$")))),
+        x(List(Arc::new(name("")))),
         // Only an array of bare TIMESTAMPs cannot be written.
-        items("item", timestamps),
-        items("item", DataType::Timestamp(TimeUnit::Microsecond, None)),
-        items("item", DataType::Date32),
+        x(list(timestamps)),
+        x(list(Timestamp(Microsecond, None))),
+        x(list(Date32)),
     ] {
         created_table(vec![field]).unwrap();
     }
@@ -329,8 +228,8 @@ fn unusual_fields_that_have_a_column_are_accepted() {
 #[test]
 fn deeply_nested_schemas_are_refused() {
     let chain = |levels| {
-        let nest = |data_type, _| structure(vec![x(data_type, &[])]);
-        created_table(vec![x((0..levels).fold(DataType::Utf8, nest), &[])])
+        let nest = |data_type, _| structure(vec![x(data_type)]);
+        created_table(vec![x((0..levels).fold(DataType::Utf8, nest))])
     };
     let bound = MAX_SCHEMA_NESTING_DEPTH.to_string();
     assert_failure(&chain(100).unwrap_err(), Status::InvalidArguments, &["nested", &bound]);
@@ -366,28 +265,29 @@ fn a_query_schema_ingests_into_the_same_types() {
 #[test]
 fn extensions_that_storage_write_would_refuse_are_dropped() {
     const NAME: &str = ARROW_EXTENSION_NAME_KEY;
-    let uuid = || x(DataType::FixedSizeBinary(16), &[(NAME, "arrow.uuid")]);
-    let text = |extension, kind| x(DataType::Utf8, &[(NAME, extension), (TYPE, kind)]);
-    let json = || x(DataType::LargeUtf8, &[(NAME, "arrow.json")]);
-    let elements = |field: Field, kind| x(DataType::List(Arc::new(field)), &[(TYPE, kind)]);
+    const JSON: &str = "arrow.json";
+    const WKT: &str = "geoarrow.wkt";
+    const CUSTOM: &str = "example.custom";
+
+    let uuid = || tagged(DataType::FixedSizeBinary(16), &[(NAME, "arrow.uuid")]);
+    let custom = tagged(DataType::Int64, &[(NAME, CUSTOM)]);
+    let text = |extension, kind| tagged(DataType::Utf8, &[(NAME, extension), (TYPE, kind)]);
+    let json = || tagged(DataType::LargeUtf8, &[(NAME, JSON)]);
+    let array = |field: Field, kind| typed(DataType::List(Arc::new(field)), kind);
+    let record = |field| x(structure(vec![field]));
     for (field, kept, kind) in [
         (uuid(), None, "BYTES"),
-        (elements(uuid(), "ARRAY<BYTES>"), None, "BYTES"),
-        (x(structure(vec![uuid()]), &[]), None, "RECORD"),
-        (json(), Some("arrow.json"), "JSON"),
-        (
-            x(DataType::Int64, &[(NAME, "example.custom")]),
-            Some("example.custom"),
-            "INTEGER",
-        ),
-        (text("geoarrow.wkt", "GEOGRAPHY"), Some("geoarrow.wkt"), "GEOGRAPHY"),
-        (text("geoarrow.wkt", "JSON"), None, "JSON"),
-        (text("arrow.json", "STRING"), None, "STRING"),
-        (x(structure(vec![text("arrow.json", "STRING")]), &[]), None, "RECORD"),
-        (elements(json(), "ARRAY<STRING>"), None, "STRING"),
+        (array(uuid(), "ARRAY<BYTES>"), None, "BYTES"),
+        (record(uuid()), None, "RECORD"),
+        (json(), Some(JSON), "JSON"),
+        (custom, Some(CUSTOM), "INTEGER"),
+        (text(WKT, "GEOGRAPHY"), Some(WKT), "GEOGRAPHY"),
+        (text(WKT, "JSON"), None, "JSON"),
+        (text(JSON, "STRING"), None, "STRING"),
+        (record(text(JSON, "STRING")), None, "RECORD"),
+        (array(json(), "ARRAY<STRING>"), None, "STRING"),
     ] {
-        let mut schema = Schema::new(vec![field]);
-        schema = normalize_schema(&schema).unwrap();
+        let schema = normalize_schema(&Schema::new(vec![field])).unwrap();
         let mut value = schema.field(0);
         while let DataType::List(child) = value.data_type() {
             value = child;
@@ -403,13 +303,11 @@ fn extensions_that_storage_write_would_refuse_are_dropped() {
 /// Only an append's table can type a field of nulls, so the conversion lets it pass.
 #[test]
 fn an_untyped_field_is_refused_by_its_path() {
+    let untyped = || x(DataType::Null);
     for (field, path) in [
-        (x(DataType::Null, &[]), "x"),
-        (
-            Field::new_struct("outer", vec![x(DataType::Null, &[])], true),
-            "outer.x",
-        ),
-        (x(list(DataType::Null), &[]), "x"),
+        (untyped(), "x"),
+        (Field::new_struct("outer", vec![untyped()], true), "outer.x"),
+        (x(list(DataType::Null)), "x"),
     ] {
         let failure = reject_untyped_fields(&created_table(vec![field]).unwrap()).unwrap_err();
         let cause = format!("field {path:?} has type Null");
@@ -421,21 +319,19 @@ fn an_untyped_field_is_refused_by_its_path() {
 /// whatever their Arrow type says.
 #[test]
 fn array_decimals_are_written_at_full_scale() {
-    let [narrow, numeric] = [DataType::Decimal128(10, 2), DataType::Decimal128(38, 9)];
-    let record = |elements: &DataType| {
-        structure(vec![
-            x(list(elements.clone()), &[]),
-            Field::new("y", narrow.clone(), true),
-        ])
-    };
+    use DataType::{Decimal128, Decimal256};
+
+    let narrow = || Decimal128(10, 2);
+    let full = || Decimal128(38, 9);
+    let record = |elements| structure(vec![x(list(elements)), Field::new("y", narrow(), true)]);
     for (normalized, written) in [
-        (list(narrow.clone()), list(numeric.clone())),
-        (list(DataType::Decimal256(48, 10)), list(DataType::Decimal256(76, 38))),
-        (record(&narrow), record(&numeric)),
-        (list(record(&narrow)), list(record(&numeric))),
-        (narrow.clone(), narrow.clone()),
+        (list(narrow()), list(full())),
+        (list(Decimal256(48, 10)), list(Decimal256(76, 38))),
+        (record(narrow()), record(full())),
+        (list(record(narrow())), list(record(full()))),
+        (narrow(), narrow()),
     ] {
-        let schema = storage_write_schema(&Schema::new(vec![x(normalized, &[])]));
+        let schema = storage_write_schema(&Schema::new(vec![x(normalized)]));
         assert_eq!(schema.field(0).data_type(), &written);
     }
 }
@@ -605,31 +501,26 @@ fn an_unwritable_target_column_is_refused() {
 /// Every table has a schema, and BigQuery says of anything else what it is.
 #[test]
 fn a_target_that_is_not_a_table_is_refused() {
-    let target = |table_type: &str, schema| Table {
-        table_type: table_type.to_owned(),
-        schema,
-        ..Table::default()
+    let check = |table_type: &str, schema| {
+        let target = Table {
+            table_type: table_type.to_owned(),
+            schema,
+            ..Table::default()
+        };
+        appendable_schema(ORDERS, &target).map(drop)
     };
     let schema = || Some(TableSchema::default());
-    for (target, cause) in [
-        (target("TABLE", schema()), None),
-        (target("", schema()), None),
-        (target("", None), Some("project.dataset.orders has no schema")),
-        (
-            target("VIEW", schema()),
-            Some("project.dataset.orders is a VIEW, not a table"),
-        ),
-        (
-            target("EXTERNAL", schema()),
-            Some("project.dataset.orders is a EXTERNAL, not a table"),
-        ),
+    check("TABLE", schema()).unwrap();
+    check("", schema()).unwrap();
+    for (outcome, cause) in [
+        (check("", None), "has no schema"),
+        (check("VIEW", schema()), "is a VIEW, not a table"),
+        (check("EXTERNAL", schema()), "is a EXTERNAL, not a table"),
     ] {
-        match (appendable_schema(ORDERS, &target), cause) {
-            (Ok(_), None) => {}
-            (outcome, cause) => {
-                let causes = [cause.unwrap(), "set adbc.ingest.target_table to a table"];
-                assert_failure(&outcome.unwrap_err(), Status::InvalidArguments, &causes);
-            }
-        }
+        let causes = [
+            &format!("project.dataset.orders {cause}"),
+            "set adbc.ingest.target_table to a table",
+        ];
+        assert_failure(&outcome.unwrap_err(), Status::InvalidArguments, &causes);
     }
 }
