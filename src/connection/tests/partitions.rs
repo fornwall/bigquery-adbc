@@ -15,7 +15,7 @@ fn concurrent_partition_readers_both_complete() {
     assert!(first.next().is_none());
     assert_eq!(partition_value(&mut second), 2);
     assert!(second.next().is_none());
-    requests.served(6);
+    requests.served(4);
 }
 
 /// adbc.h: Cancel "can be called during AdbcConnectionGetObjects (or similar), or while
@@ -91,12 +91,10 @@ type Reader = Box<dyn RecordBatchReader + Send>;
 /// A connection reading two partitions at once, each a one-row job.
 fn two_partition_readers() -> (crate::BigQueryConnection, CapturedServer, Reader, Reader) {
     let (endpoint, requests) = capture_requests(vec![
-        (200, partition_job("partition-one")),
-        (200, partition_rows(1)),
-        (200, partition_job("partition-one")),
-        (200, partition_job("partition-two")),
-        (200, partition_rows(2)),
-        (200, partition_job("partition-two")),
+        ok(partition_rows(1)),
+        ok(partition_job("partition-one")),
+        ok(partition_rows(2)),
+        ok(partition_job("partition-two")),
     ]);
     let connection = anonymous_connection_at(&endpoint);
     let first = connection
