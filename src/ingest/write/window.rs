@@ -11,7 +11,7 @@ use arrow_array::cast::AsArray as _;
 use arrow_array::{Array, ArrayRef, OffsetSizeTrait, RecordBatch, downcast_dictionary_array};
 use arrow_schema::{DataType, Fields, Schema};
 
-use crate::ingest::normalize::list::list_entries;
+use crate::types::list_entries;
 
 /// The bytes that a range of a column's rows takes once normalized.
 type Size<'a> = Box<dyn Fn(Range<usize>) -> usize + 'a>;

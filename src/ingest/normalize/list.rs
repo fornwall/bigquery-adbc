@@ -7,46 +7,13 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use arrow_array::cast::AsArray as _;
-use arrow_array::{Array, ArrayRef, ListArray, OffsetSizeTrait};
+use arrow_array::{Array, ArrayRef, ListArray};
 use arrow_buffer::{ArrowNativeType, NullBuffer, OffsetBuffer};
 use arrow_data::transform::MutableArrayData;
-use arrow_schema::{DataType, Field, FieldRef};
+use arrow_schema::{Field, FieldRef};
 
 use super::{Normalized, normalize_column, refuse};
-
-/// Where a list has its values: the range of them that belongs to each row.
-type Entries<'a> = Box<dyn Fn(usize) -> Range<usize> + 'a>;
-
-/// The values of a list `column` of any layout, and which of them each row has. A NULL list can
-/// have values too.
-pub(in crate::ingest) fn list_entries(column: &dyn Array) -> Option<(&ArrayRef, Entries<'_>)> {
-    fn list<O: OffsetSizeTrait>(column: &dyn Array) -> (&ArrayRef, Entries<'_>) {
-        let list = column.as_list::<O>();
-        #[expect(clippy::indexing_slicing, reason = "a list has an offset more than rows")]
-        let entry = move |row: usize| list.value_offsets()[row].as_usize()..list.value_offsets()[row + 1].as_usize();
-        (list.values(), Box::new(entry))
-    }
-    fn view<O: OffsetSizeTrait>(column: &dyn Array) -> (&ArrayRef, Entries<'_>) {
-        let list = column.as_list_view::<O>();
-        let entry = move |row| {
-            let start = list.value_offset(row).as_usize();
-            start..start + list.value_size(row).as_usize()
-        };
-        (list.values(), Box::new(entry))
-    }
-    Some(match column.data_type() {
-        DataType::List(_) => list::<i32>(column),
-        DataType::LargeList(_) => list::<i64>(column),
-        DataType::ListView(_) => view::<i32>(column),
-        DataType::LargeListView(_) => view::<i64>(column),
-        DataType::FixedSizeList(_, size) => {
-            let size = size.as_usize();
-            let values = column.as_fixed_size_list().values();
-            (values, Box::new(move |row| row * size..(row + 1) * size))
-        }
-        _ => return None,
-    })
-}
+use crate::types::list_entries;
 
 pub(super) fn normalize_list(column: &ArrayRef, item: &FieldRef, hidden: Option<&NullBuffer>) -> Normalized {
     let nulls = NullBuffer::union(column.nulls(), hidden);

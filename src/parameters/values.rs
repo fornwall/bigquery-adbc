@@ -5,7 +5,7 @@ use arrow_array::types::{
     Date32Type, Decimal32Type, Decimal64Type, Decimal128Type, Decimal256Type, DecimalType, Float64Type, Int64Type,
     IntervalMonthDayNanoType, Time64MicrosecondType, TimestampMicrosecondType, UInt64Type,
 };
-use arrow_array::{Array, ArrayRef, ListLikeArray};
+use arrow_array::{Array, ArrayRef};
 use arrow_schema::{DataType, TimeUnit};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
@@ -14,7 +14,7 @@ use crate::rest::model::{QueryParameterType, QueryParameterValue, RangeValue};
 use crate::types::cast::cast_array;
 use crate::types::decimal::spans_full_physical_domain;
 use crate::types::temporal::{MICROSECONDS_PER_DAY, civil_from_days, interval_holds};
-use crate::types::{canonical_scalar_data_type, timestamp_is_zoned, values_buffer};
+use crate::types::{canonical_scalar_data_type, list_entries, timestamp_is_zoned, values_buffer};
 
 /// The error follows the name of the parameter: the path to a value inside it, if it is nested, and
 /// what is wrong with that value, which the error must not contain.
@@ -42,26 +42,23 @@ pub(super) fn parameter_value(
     if array.is_null(row) || array.data_type().is_null() {
         return Ok(QueryParameterValue::default());
     }
-    let list: &dyn ListLikeArray = match array.data_type() {
-        DataType::List(_) => array.as_list::<i32>(),
-        DataType::LargeList(_) => array.as_list::<i64>(),
-        DataType::ListView(_) => array.as_list_view::<i32>(),
-        DataType::LargeListView(_) => array.as_list_view::<i64>(),
-        DataType::FixedSizeList(_, _) => array.as_fixed_size_list(),
-        DataType::Dictionary(_, value_type) => {
-            return parameter_value(parameter_type, &cast(&array.slice(row, 1), value_type)?, 0);
-        }
-        DataType::Struct(_) => return struct_value(parameter_type, array, row),
-        _ => return scalar_value(&array.slice(row, 1)).map(text),
+    let Some((values, entry)) = list_entries(array) else {
+        return match array.data_type() {
+            DataType::Dictionary(_, value_type) => {
+                parameter_value(parameter_type, &cast(&array.slice(row, 1), value_type)?, 0)
+            }
+            DataType::Struct(_) => struct_value(parameter_type, array, row),
+            _ => scalar_value(&array.slice(row, 1)).map(text),
+        };
     };
-    let elements = list.element_range(row);
+    let elements = entry(row);
     if elements.is_empty() {
         // BigQuery takes an empty `arrayValues` or `structValues` for an absent one, which means
         // NULL. A scalar value beside a composite type is what makes it empty instead.
         return Ok(text("[]"));
     }
     let element_type = parameter_type.array_type.as_deref().ok_or(UNPLANNED)?;
-    let element = |(index, position)| match parameter_value(element_type, list.values(), position) {
+    let element = |(index, position)| match parameter_value(element_type, values, position) {
         // Checked on the converted value, so a dictionary entry pointing at NULL is caught too.
         Ok(value) if value == QueryParameterValue::default() => Err(format!(
             ", element {index} is NULL; a BigQuery array cannot contain NULL"

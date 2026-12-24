@@ -18,7 +18,7 @@ use crate::types::cast::cast_array;
 use crate::types::range_metadata;
 
 mod decimal;
-pub(super) mod list;
+mod list;
 mod values;
 
 /// Why a batch cannot be written. The field and row are filled in on the way out, so that valid
