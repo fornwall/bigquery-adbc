@@ -135,8 +135,8 @@ The driver uploads the file as a load job with one header row, and values may co
 they are quoted. By default, the table is created if needed and must be empty, or the operation
 returns `ALREADY_EXISTS`.
 
-If BigQuery refuses the upload for a temporary reason, or no data was sent, the driver starts it
-again with the same job ID. If the outcome is unclear, it looks the job up.
+After a temporary failure the driver sends the file again with the same job ID, so that the rows
+cannot be loaded twice.
 
 ### Python models
 

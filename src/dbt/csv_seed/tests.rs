@@ -38,6 +38,12 @@ fn job(state: &str, statistics: &JsonValue) -> (u16, JsonValue) {
     }))
 }
 
+/// What BigQuery answers a resent upload whose first attempt created `csv-job`.
+fn job_exists() -> (u16, JsonValue) {
+    let exists = "Already Exists: Job example-project:EU.csv-job";
+    (409, error_body("duplicate", exists))
+}
+
 /// One seed load whose cancels and job reads go to `endpoint`.
 struct Load {
     runtime: SharedRuntime,
@@ -62,7 +68,7 @@ impl Load {
     /// Uploads what `open` opens to `endpoint`, and answers the rows loaded.
     fn upload(&self, endpoint: &str, open: &(dyn Fn() -> Result<reqwest::Body> + Sync)) -> Result<Option<i64>> {
         let url = format!("{endpoint}/upload");
-        let upload = Request::post_media(&url, "multipart/related; boundary=test", Body::Stream(open));
+        let upload = Request::post_media(&url, "multipart/related; boundary=test", Body::Stream(open)).replayable();
         let job = JobRequest::new(reference(), &json!({}), "the test job")?;
         let loaded = submit_csv_load(&self.operation, &self.client, &upload, &job);
         self.runtime.block_on(loaded).map(|job| job.rows())
@@ -170,18 +176,21 @@ fn an_accepted_upload_is_polled_until_its_job_is_done() {
     }
 }
 
-/// An upload that may have created its job is reconciled by fetching that job, never by sending the
-/// media again.
+/// An upload can create its job although its answer is lost. The resend then meets a 409 that names
+/// the job, whose rows are reported.
 #[test]
-fn an_ambiguous_upload_is_not_sent_again() {
+fn a_resend_finds_the_job_of_a_lost_answer() {
     let (endpoint, captured) = capture_requests(vec![
         (500, error_body("backendError", "later")),
+        job_exists(),
         job("DONE", &json!({"load": {"outputRows": 7}})),
     ]);
     assert_eq!(Load::at(&endpoint).submit(&endpoint).unwrap(), Some(7));
-    let captured = captured.served(2);
-    assert_eq!(captured[0].raw_body, b"media");
-    assert!(captured[1].line.starts_with("GET "), "{}", captured[1].line);
+    let captured = captured.served(3);
+    for upload in &captured[..2] {
+        assert_eq!(upload.raw_body, b"media");
+    }
+    assert!(captured[2].line.starts_with("GET "), "{}", captured[2].line);
 }
 
 #[test]
@@ -194,43 +203,49 @@ fn a_cancel_during_reconciliation_cancels_the_job() {
         true
     });
     load.client = RestClient::for_test(&jobs_endpoint);
-    let (upload_endpoint, uploads) = capture_requests(vec![(500, error_body("backendError", "ambiguous"))]);
+    let (upload_endpoint, uploads) =
+        capture_requests(vec![(500, error_body("backendError", "ambiguous")), job_exists()]);
 
     let failure = load.submit(&upload_endpoint).unwrap_err();
 
     assert_eq!(failure.status, Status::Cancelled);
-    uploads.served(1);
+    uploads.served(2);
     reconciliations.served(1);
     cancels.served(1);
 }
 
 /// An upload BigQuery may have accepted, whose job recovery then cannot fetch or read, names that
-/// job, with its console link, as one that may still run: after a lost answer, after an answer
-/// that does not decode, and after a fetched job that does not decode.
+/// job, with its console link, as one that may still run: after lost answers, after an answer that
+/// does not decode, and after a fetched job that does not decode.
 #[test]
 fn an_unrecovered_upload_says_its_job_may_still_run() {
     let attempts = MAX_ATTEMPTS as usize;
     let unavailable = || vec![(503, error_body("backendError", "reconcile")); attempts];
     let lost = (500, error_body("backendError", "ambiguous"));
     let malformed = ok(json!({"jobReference": 5}));
-    for (upload, fetched, reported) in [
-        (lost.clone(), unavailable(), "backendError: ambiguous"),
+    for (answers, fetched, reported) in [
+        (vec![lost.clone(); attempts], unavailable(), "backendError: ambiguous"),
         // Not a cancel by the caller.
         (
-            lost.clone(),
+            vec![lost.clone(); attempts],
             vec![(499, error_body("stopped", "reconcile"))],
             "backendError: ambiguous",
         ),
-        (malformed.clone(), unavailable(), "unexpected JSON structure"),
+        (vec![malformed.clone()], unavailable(), "unexpected JSON structure"),
         // The fetched job is read like an accepted answer, which is reconciled once more.
-        (lost, vec![malformed.clone(), malformed], "unexpected JSON structure"),
+        (
+            vec![lost, job_exists()],
+            vec![malformed.clone(), malformed],
+            "unexpected JSON structure",
+        ),
     ] {
         let (cancel_endpoint, cancels) = capture_requests(vec![ok(json!({}))]);
         let mut load = Load::at(&cancel_endpoint);
         let fetches = fetched.len();
         let (jobs_endpoint, reconciliations) = capture_requests(fetched);
         load.client = RestClient::for_test(&jobs_endpoint);
-        let (upload_endpoint, uploads) = capture_requests(vec![upload]);
+        let sent = answers.len();
+        let (upload_endpoint, uploads) = capture_requests(answers);
 
         let failure = load.submit(&upload_endpoint).unwrap_err();
         load.operation.finish();
@@ -244,7 +259,7 @@ fn an_unrecovered_upload_says_its_job_may_still_run() {
             ],
         );
         assert_detail(&failure, DETAIL_JOB_ID, b"example-project:EU.csv-job");
-        uploads.served(1);
+        uploads.served(sent);
         reconciliations.served(fetches);
         cancels.stop();
     }
@@ -274,20 +289,6 @@ fn a_refused_upload_leaves_no_job_to_cancel() {
     }
 }
 
-/// An upload that BigQuery refused as rate-limited created no job, so it is sent again, and the job a later upload creates is the one waited for.
-#[test]
-fn an_upload_that_created_no_job_is_resent() {
-    let (endpoint, server) = capture_requests(vec![
-        (429, error_body("rateLimitExceeded", "slow down")),
-        job("DONE", &json!({"load": {"outputRows": "3"}})),
-    ]);
-    let rows = Load::at(&endpoint).submit(&endpoint);
-    assert_eq!(rows.unwrap(), Some(3));
-    for upload in server.served(2) {
-        assert_eq!(upload.raw_body, b"media");
-    }
-}
-
 /// A 400 job failure may come from a job the upload created, so the resend under the same ID can
 /// meet a 409 naming that job. That is no refusal: the job is fetched, and its own failure is
 /// reported with its link. When it never shows, the error says it may still run, and ending the
@@ -309,11 +310,7 @@ fn a_resend_that_finds_its_job_reports_that_job() {
         ),
     ] {
         let fetches = fetched.len();
-        let exists = "Already Exists: Job example-project:EU.csv-job";
-        let mut responses = vec![
-            (400, error_body("jobInternalError", "internal")),
-            (409, error_body("duplicate", exists)),
-        ];
+        let mut responses = vec![(400, error_body("jobInternalError", "internal")), job_exists()];
         responses.extend(fetched);
         let (endpoint, server) = capture_requests(responses);
         let load = Load::at(&endpoint);

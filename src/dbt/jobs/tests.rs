@@ -330,33 +330,39 @@ fn an_unlocated_job_runs_where_its_destination_is() {
     assert_job_in(&captured[6], &captured[7], "europe-west1");
 }
 
-/// A seed upload that BigQuery refused as rate-limited is resent whole, from a fresh read of the
-/// file, under the same job ID.
+/// An upload that was refused, or whose fate is unknown, is resent whole from a fresh read of the
+/// file. The job ID stays, so that BigQuery cannot load the seed twice.
 #[test]
-fn a_rate_limited_seed_is_resent_from_its_start() {
-    let mut uploads = 0;
-    let mut submitted = JsonValue::Null;
-    let (endpoint, server) = capture_requests_responding(3, move |request| {
-        if request.line.starts_with("GET ") {
-            return Some(ok(json!({"jobReference": submitted, "status": done()})));
-        }
-        uploads += 1;
-        if uploads == 1 {
-            return Some((429, error_body("rateLimitExceeded", "slow down")));
-        }
-        submitted = submitted_reference(request);
-        Some(ok(json!({"jobReference": submitted, "status": {"state": "RUNNING"}})))
-    });
-    let mut connection = test_connection_at(&endpoint);
-    seed(&mut connection, "data_set.seed").unwrap();
+fn a_failed_seed_upload_is_resent_from_its_start() {
+    for first in [
+        Some((429, error_body("rateLimitExceeded", "slow down"))),
+        Some((503, error_body("backendError", "unavailable"))),
+        // The connection is closed without an answer.
+        None,
+    ] {
+        let mut first = Some(first);
+        let mut submitted = JsonValue::Null;
+        let (endpoint, server) = capture_requests_responding(3, move |request| {
+            if request.line.starts_with("GET ") {
+                return Some(ok(json!({"jobReference": submitted, "status": done()})));
+            }
+            if let Some(answer) = first.take() {
+                return answer;
+            }
+            submitted = submitted_reference(request);
+            Some(ok(json!({"jobReference": submitted, "status": {"state": "RUNNING"}})))
+        });
+        let mut connection = test_connection_at(&endpoint);
+        seed(&mut connection, "data_set.seed").unwrap();
 
-    let captured = server.served(3);
-    for upload in &captured[..2] {
-        let body = String::from_utf8_lossy(&upload.raw_body);
-        assert!(body.contains("\r\n\r\nid\n1\n\r\n--"), "{body}");
+        let captured = server.served(3);
+        for upload in &captured[..2] {
+            let body = String::from_utf8_lossy(&upload.raw_body);
+            assert!(body.contains("\r\n\r\nid\n1\n\r\n--"), "{body}");
+        }
+        assert_eq!(submitted_reference(&captured[0]), submitted_reference(&captured[1]));
+        assert_job_in(&captured[1], &captured[2], "EU");
     }
-    assert_eq!(submitted_reference(&captured[0]), submitted_reference(&captured[1]));
-    assert_job_in(&captured[1], &captured[2], "EU");
 }
 
 /// Each job's ID is reported as a query result reports its job's, for dbt to record.

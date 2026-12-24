@@ -8,11 +8,6 @@ Release notes for bigquery-adbc. The project is experimental and releases may br
 
 - Building from source requires Rust 1.101.0.
 
-### Changed
-
-- Closing a connection, or turning autocommit on, no longer waits for BigQuery to end the session of
-  its transactions. It still waits for the rollback or the commit.
-
 ### Fixed
 
 - If someone else cancels the job of a query, the error has the `failed` verdict of other failed jobs,
@@ -32,6 +27,13 @@ Release notes for bigquery-adbc. The project is experimental and releases may br
   clients do. The query or ingest used to fail as if you had cancelled it.
 - Processes restored from one snapshot, as with AWS Lambda SnapStart, give their queries different
   IDs. The IDs could be the same, and BigQuery then ran only the first of two equal statements.
+- A dbt seed no longer fails after one temporary error from BigQuery or one broken connection during
+  its upload. The driver sends the file again with the same job ID.
+
+### Changed
+
+- Closing a connection, or turning autocommit on, no longer waits for BigQuery to end the session of
+  its transactions. It still waits for the rollback or the commit.
 
 ## [0.10.0] - 2026-12-22
 

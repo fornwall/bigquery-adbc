@@ -59,7 +59,7 @@ pub(crate) fn run(run: &Run<'_>) -> Result<OptionOnlyOutcome> {
             let (file, length) = open_seed(path)?;
             Ok(multipart_related_file(&boundary, request.body(), file, length))
         };
-        let upload = Request::post_media(&url, &content_type, Body::Stream(&open));
+        let upload = Request::post_media(&url, &content_type, Body::Stream(&open)).replayable();
         let client = context.state.rest_client(&context.runtime)?;
         let loaded = context
             .runtime
@@ -89,10 +89,9 @@ fn open_seed(path: &str) -> Result<(File, u64)> {
 /// The job's name in the messages of [`submit_csv_load`].
 const WHAT: &str = "CSV load";
 
-/// Sends the media `jobs.insert` and waits for the load it submitted.
-///
-/// A replay sends the whole seed again, so `upload` is not replayable: once it may have created the
-/// job, that job is fetched instead, by the regional identity [`in_job_location`] gave it.
+/// Sends the media `jobs.insert` and waits for the load it submitted. A resent `upload` cannot load
+/// the seed twice, since BigQuery refuses a second job with the same ID. If the submission fails
+/// after an attempt that may have created the job, the job is fetched.
 async fn submit_csv_load(
     operation: &Operation,
     client: &RestClient,
