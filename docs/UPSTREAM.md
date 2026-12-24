@@ -62,8 +62,7 @@ Only a live test can show that one of these has been fixed.
 
 | Suite | Issue | What we do |
 | --- | --- | --- |
-| ADBC C++ | Time values have nanoseconds that BigQuery cannot store, and several cases share a table. | Use whole microseconds, and a table for each case. |
-| ADBC C++ | Tests assume a database of their own, and that a NULL array stays NULL. | Create a dataset for each test, narrow the metadata filters and accept empty arrays, with a [patch](../integration/adbc-validation/validation-quirks.patch). |
+| ADBC C++ | Tests assume a database of their own, recreate a table with other types, and expect that a NULL array stays NULL. | Create a dataset for each test. A [patch](../integration/adbc-validation/validation-quirks.patch) narrows the metadata filters, uses more tables and accepts empty arrays. |
 | Driver Foundry | Row counts are expected to include the rows of a bulk ingest at once. | Write the rows with a query. |
 
 ## dbt

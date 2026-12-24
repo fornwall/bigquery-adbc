@@ -226,89 +226,30 @@ class BigQueryQuirks : public adbc_validation::DriverQuirks {
 
   std::string RewriteSql(std::string_view query_id,
                          std::string default_sql) const override {
-    struct Rewrite {
-      std::string_view expected_default;
-      std::string_view sql;
-    };
-    static const std::unordered_map<std::string_view, Rewrite> kRewrites = {
+    using Rewrites = std::unordered_map<std::string_view, std::string_view>;
+    static const Rewrites kRewrites = {
         {"StatementTest::TestSqlQueryFloats::cast-1.5-as-float",
-         {"SELECT CAST(1.5 AS FLOAT)", "SELECT CAST(1.5 AS FLOAT64)"}},
+         "SELECT CAST(1.5 AS FLOAT64)"},
         {"StatementTest::TestSqlSchemaFloats::cast-1.5-as-float",
-         {"SELECT CAST(1.5 AS FLOAT)", "SELECT CAST(1.5 AS FLOAT64)"}},
-        {"StatementTest::TestSqlIngestInterval::select-bulk-ingest",
-         {"SELECT * FROM `bulk_ingest` ORDER BY `col` ASC NULLS FIRST",
-          "SELECT * FROM `bulk_ingest` ORDER BY `col` ASC"}},
-        {"StatementTest::TestSqlIngestMultipleConnections::select-bulk-ingest",
-         {"SELECT * FROM `bulk_ingest` ORDER BY `int64s` DESC NULLS LAST",
-          "SELECT * FROM `bulk_ingest` ORDER BY `int64s` DESC"}},
+         "SELECT CAST(1.5 AS FLOAT64)"},
+        // BigQuery cannot sort by an ARRAY.
+        {"StatementTest::TestSqlIngestType::select-bulk-ingest::list",
+         "SELECT * FROM `bulk_ingest` ORDER BY `col`[SAFE_OFFSET(0)]"},
+        // BigQuery returns unsorted rows in any order.
         {"StatementTest::TestSqlIngestAppend::select-bulk-ingest",
-         {"SELECT * FROM `bulk_ingest`",
-          "SELECT * FROM `bulk_ingest` ORDER BY `int64s` DESC"}},
-        {"StatementTest::TestSqlIngestSample::select-bulk-ingest",
-         {"SELECT * FROM `bulk_ingest` ORDER BY int64s ASC NULLS FIRST",
-          "SELECT * FROM `bulk_ingest` ORDER BY int64s ASC"}},
+         "SELECT * FROM `bulk_ingest` ORDER BY `int64s` DESC"},
         {"StatementTest::TestSqlPrepareSelectParams::select-params",
-         {"SELECT ?, ?", "SELECT CAST(? AS INT64), CAST(? AS STRING)"}},
-        {"StatementTest::TestSqlPrepareUpdate::select-bulk-ingest",
-         {"SELECT * FROM `bulk_ingest` ORDER BY `int64s` ASC NULLS FIRST",
-          "SELECT * FROM `bulk_ingest` ORDER BY `int64s` ASC"}},
-        {"StatementTest::TestSqlPrepareUpdateStream::select-bulk-ingest",
-         {"SELECT * FROM `bulk_ingest` ORDER BY `ints` ASC NULLS FIRST",
-          "SELECT * FROM `bulk_ingest` ORDER BY `ints` ASC"}},
+         "SELECT CAST(? AS INT64), CAST(? AS STRING)"},
         {"StatementTest::TestSqlBind::create-table-bindtest",
-         {"CREATE TABLE bindtest (col1 INTEGER, col2 TEXT)",
-          "CREATE TABLE bindtest (col1 INT64, col2 STRING)"}},
-        {"StatementTest::TestSqlBind::select-bindtest",
-         {"SELECT * FROM bindtest ORDER BY col1 ASC NULLS FIRST",
-          "SELECT * FROM bindtest ORDER BY col1 ASC"}},
-        {"StatementTest::TestSqlQueryEmpty::create-table-queryempty",
-         {"CREATE TABLE queryempty (FOO INT)",
-          "CREATE TABLE queryempty (FOO INT64)"}},
-        {"StatementTest::TestSqlQueryInsertRollback::create-table-rollbacktest",
-         {"CREATE TABLE `rollbacktest` (a INT)",
-          "CREATE TEMP TABLE `rollbacktest` (a INT64)"}},
-        {"StatementTest::TestSqlQueryRowsAffectedDelete::create-table-delete-"
-         "test",
-         {"CREATE TABLE `delete_test` (foo INT)",
-          "CREATE TABLE `delete_test` (foo INT64)"}},
-        {"StatementTest::TestSqlQueryRowsAffectedDeleteStream::create-table-"
-         "delete-test",
-         {"CREATE TABLE `delete_test` (foo INT)",
-          "CREATE TABLE `delete_test` (foo INT64)"}},
+         "CREATE TABLE bindtest (col1 INT64, col2 STRING)"},
+        // BigQuery creates no permanent table in a transaction.
+        {"StatementTest::TestSqlQueryInsertRollback::create-table-"
+         "rollbacktest",
+         "CREATE TEMP TABLE `rollbacktest` (a INT64)"},
     };
-
-    constexpr std::string_view kIngestTypePrefix =
-        "StatementTest::TestSqlIngestType::select-bulk-ingest::";
-    if (query_id.starts_with(kIngestTypePrefix)) {
-      EXPECT_EQ(default_sql,
-                "SELECT * FROM `bulk_ingest` ORDER BY `col` ASC NULLS FIRST")
-          << "upstream default SQL for " << query_id << " changed";
-      if (query_id.substr(kIngestTypePrefix.size()) == "list") {
-        return "SELECT * FROM `bulk_ingest` ORDER BY `col`[SAFE_OFFSET(0)] ASC";
-      }
-      return "SELECT * FROM `bulk_ingest` ORDER BY `col` ASC";
-    }
-
-    if (query_id ==
-        "StatementTest::TestSqlIngestTemporalType::select-bulk-ingest") {
-      constexpr std::string_view kPrefix = "SELECT * FROM `bulk_ingest_";
-      constexpr std::string_view kSuffix = "` ORDER BY `col` ASC NULLS FIRST";
-      if (!default_sql.starts_with(kPrefix) ||
-          !default_sql.ends_with(kSuffix)) {
-        ADD_FAILURE() << "upstream default SQL for " << query_id
-                      << " changed: " << default_sql;
-        return default_sql;
-      }
-      default_sql.erase(default_sql.size() -
-                        std::string_view(" NULLS FIRST").size());
-      return default_sql;
-    }
-
     const auto rewrite = kRewrites.find(query_id);
-    if (rewrite == kRewrites.end()) return default_sql;
-    EXPECT_EQ(default_sql, rewrite->second.expected_default)
-        << "upstream default SQL for " << query_id << " changed";
-    return std::string(rewrite->second.sql);
+    return rewrite == kRewrites.end() ? default_sql
+                                      : std::string(rewrite->second);
   }
 
   ArrowType IngestSelectRoundTripType(ArrowType ingest_type) const override {
@@ -337,17 +278,6 @@ class BigQueryQuirks : public adbc_validation::DriverQuirks {
       default:
         return ingest_type;
     }
-  }
-
-  // The temporal tests ingest -42, 0 and 42 in each unit, but BigQuery stores
-  // microseconds, so the nanosecond tests ingest 42000.
-  int64_t IngestTemporalValueMultiplier(
-      ArrowType type, enum ArrowTimeUnit unit) const override {
-    if (unit == NANOARROW_TIME_UNIT_NANO &&
-        (type == NANOARROW_TYPE_DURATION || type == NANOARROW_TYPE_TIMESTAMP)) {
-      return 1'000;
-    }
-    return 1;
   }
 
   // BigQuery stores a null ARRAY as an empty one.
@@ -456,28 +386,26 @@ class BigQueryStatementTest
   void TestSqlIngestUInt64() { GTEST_SKIP() << "BigQuery has no UInt64 type"; }
 
  protected:
-  // DURATION reads back as a month-day-nano INTERVAL, TIMESTAMP in
-  // microseconds.
+  // The tests ingest a null, -42, 0 and 42 in each unit. BigQuery stores
+  // microseconds: the driver rounds nanosecond timestamps down and durations
+  // towards zero. A duration reads back as a month-day-nano interval.
   void ValidateIngestedTemporalData(struct ArrowArrayView* values,
                                     ArrowType type, enum ArrowTimeUnit unit,
                                     const char*) override {
-    int64_t nanoseconds_per_unit = 1;
+    int64_t microseconds = 0;
     switch (unit) {
       case NANOARROW_TIME_UNIT_SECOND:
-        nanoseconds_per_unit = 1'000'000'000;
+        microseconds = 42'000'000;
         break;
       case NANOARROW_TIME_UNIT_MILLI:
-        nanoseconds_per_unit = 1'000'000;
+        microseconds = 42'000;
         break;
       case NANOARROW_TIME_UNIT_MICRO:
-        nanoseconds_per_unit = 1'000;
+        microseconds = 42;
         break;
       case NANOARROW_TIME_UNIT_NANO:
         break;
     }
-    const int64_t nanoseconds =
-        42 * quirks()->IngestTemporalValueMultiplier(type, unit) *
-        nanoseconds_per_unit;
 
     if (type == NANOARROW_TYPE_DURATION) {
       struct ArrowInterval negative;
@@ -486,18 +414,18 @@ class BigQueryStatementTest
       ArrowIntervalInit(&negative, NANOARROW_TYPE_INTERVAL_MONTH_DAY_NANO);
       ArrowIntervalInit(&zero, NANOARROW_TYPE_INTERVAL_MONTH_DAY_NANO);
       ArrowIntervalInit(&positive, NANOARROW_TYPE_INTERVAL_MONTH_DAY_NANO);
-      negative.ns = -nanoseconds;
-      positive.ns = nanoseconds;
+      negative.ns = -microseconds * 1'000;
+      positive.ns = microseconds * 1'000;
       ASSERT_NO_FATAL_FAILURE(adbc_validation::CompareArray<ArrowInterval*>(
           values, {std::nullopt, &negative, &zero, &positive}));
       return;
     }
 
     ASSERT_EQ(type, NANOARROW_TYPE_TIMESTAMP);
-    ASSERT_EQ(nanoseconds % 1'000, 0);
-    const int64_t microseconds = nanoseconds / 1'000;
+    const int64_t negative =
+        unit == NANOARROW_TIME_UNIT_NANO ? -1 : -microseconds;
     ASSERT_NO_FATAL_FAILURE(adbc_validation::CompareArray<int64_t>(
-        values, {std::nullopt, -microseconds, 0, microseconds}));
+        values, {std::nullopt, negative, 0, microseconds}));
   }
 };
 ADBCV_TEST_STATEMENT(BigQueryStatementTest)

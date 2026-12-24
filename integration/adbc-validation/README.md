@@ -23,6 +23,6 @@ Each test creates its own dataset and drops it afterward. Ctrl-C ends the run af
 The suite comes from the Apache ADBC release locked in [Cargo.lock](../../Cargo.lock).
 [bigquery_validation.cc](bigquery_validation.cc) adapts it to BigQuery and lists the tests that must
 skip. Any other skip fails the run, and so does a release with a different number of tests.
-The [patch](validation-quirks.patch) selects representable temporal inputs, accepts null arrays
-stored as empty, and isolates table names and metadata filters. A separate
+The [patch](validation-quirks.patch) accepts null arrays stored as empty, gives each temporal case a
+table of its own, and narrows the metadata filters to the test's dataset. A separate
 [Rust live test](../../CONTRIBUTING.md#live-tests) covers rapid table recreation under the same name.
