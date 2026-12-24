@@ -10,11 +10,8 @@ use crate::test_support::options::{option_string, set_option, set_option_error};
 /// What a test runs once it has [opened a transaction](open_transaction).
 const INSERT: &str = "INSERT dataset.table VALUES (43)";
 
-/// A connection carrying an open transaction with one statement already executed inside it,
-/// and the handle that yields the requests the mock captured.
-///
-/// The four queued responses answer [`open_transaction`]'s two requests and the two a release can
-/// issue.
+/// A connection with an [open transaction](open_transaction), and its mock, which has answers left for
+/// the two requests of a release.
 fn connection_with_open_transaction() -> (crate::BigQueryConnection, CapturedServer) {
     connection_with_open_transaction_then(vec![(200, complete()), (200, complete())])
 }
@@ -604,25 +601,6 @@ fn enabling_autocommit_reports_a_failed_commit() {
     }
 }
 
-/// A `COMMIT` that only ever met server errors may still have landed. Keeping the transaction
-/// active would let later statements autocommit unseen if it did, so the session is ended, the
-/// caller is told the outcome is unknown, and the next statement begins in a fresh session.
-#[test]
-fn a_commit_without_a_verdict_ends_the_session() {
-    let responses = [
-        vec![(200, session_created("mock-session")), (200, complete())],
-        commit_without_a_verdict(),
-        vec![(200, complete())],
-        a_fresh_session(),
-    ];
-    let (endpoint, requests) = capture_statements(responses.concat());
-    assert_a_commit_without_a_verdict_ends_the_session(
-        test_connection_at(&endpoint),
-        requests,
-        crate::rest::retry::MAX_ATTEMPTS as usize,
-    );
-}
-
 /// BigQuery does not deduplicate `BEGIN`, `COMMIT` or `ROLLBACK` by `jobs.query` request ID, so
 /// replaying one whose answer was lost runs it again, and the second run's failure hides that the
 /// first took effect (verified live). A job ID does hold: the replay answers 409, and the job says
@@ -689,16 +667,14 @@ fn a_lost_control_answer_is_recovered() {
     }
 }
 
-/// How BigQuery answers a request about `sql` in `mock-session` after its first `skip` runs, and
-/// every `GET`, through `answer`. Serves `count` requests, handing out two sessions.
+/// Answers every run of `sql` in `mock-session` and every `GET` through `answer`. Serves `count`
+/// requests, handing out two sessions.
 fn bigquery_giving_no_verdict_on(
     sql: &'static str,
-    skip: usize,
     count: usize,
     mut answer: impl FnMut(&CapturedRequest) -> Option<(u16, serde_json::Value)> + Send + 'static,
 ) -> (String, CapturedServer) {
     let mut sessions = vec!["fresh-session", "mock-session"];
-    let mut runs = 0;
     capture_statements_responding(count, move |request| {
         if request.line.starts_with("GET") {
             return answer(request);
@@ -707,10 +683,7 @@ fn bigquery_giving_no_verdict_on(
             return Some((200, session_created(sessions.pop().unwrap())));
         }
         if request.sql() == sql && request.connection_properties()[0]["value"] == "mock-session" {
-            runs += 1;
-            if runs > skip {
-                return answer(request);
-            }
+            return answer(request);
         }
         Some((200, complete()))
     })
@@ -734,47 +707,14 @@ fn a_lost_answer_and_an_invisible_job()
     }
 }
 
-/// Runs a transaction whose `COMMIT`, sent `commits` times, gets no verdict, and asserts the session
-/// ended: a commit that landed would leave every later statement autocommitting in it.
-fn assert_a_commit_without_a_verdict_ends_the_session(
-    mut connection: crate::BigQueryConnection,
-    requests: CapturedServer,
-    commits: usize,
-) {
-    open_transaction(&mut connection);
-    let failure = connection.commit().unwrap_err();
-    assert_failure(
-        &failure,
-        Status::IO,
-        &[
-            "did not say whether the transaction was committed",
-            "The session was ended",
-            "next statement starts a new transaction",
-        ],
-    );
-    execute(&mut connection, INSERT).unwrap();
-    drop(connection);
-
-    let commits = "COMMIT, ".repeat(commits);
-    assert_exchange(
-        requests,
-        &format!("{commits}END mock, BEGIN, INSERT 43, ROLLBACK, END fresh"),
-    );
-}
-
-/// The 409 proves the job exists, so a job `jobs.get` cannot see yet says nothing about the commit.
+/// A `COMMIT` without a verdict may still have landed. Keeping the transaction active would then let
+/// later statements autocommit unseen, so the session is ended, the caller is told that the outcome is
+/// unknown, and the next statement begins in a fresh session.
 #[test]
-fn a_commit_whose_job_stays_invisible_has_no_verdict() {
-    let (endpoint, requests) =
-        bigquery_giving_no_verdict_on("COMMIT TRANSACTION", 0, 14, a_lost_answer_and_an_invisible_job());
-    assert_a_commit_without_a_verdict_ends_the_session(test_connection_at(&endpoint), requests, 2);
-}
-
-/// Without a location the job is searched for, and a principal without `bigquery.jobs.list` is
-/// refused the search. That refusal is about the listing, not the commit.
-#[test]
-fn a_refused_search_for_a_commit_is_no_verdict() {
-    let (endpoint, requests) = bigquery_giving_no_verdict_on("COMMIT TRANSACTION", 0, 18, |request| {
+fn a_commit_without_a_verdict_ends_the_session() {
+    let commit = "COMMIT TRANSACTION";
+    let attempts = crate::rest::retry::MAX_ATTEMPTS as usize;
+    let unavailable = |request: &CapturedRequest| {
         Some(if !request.line.starts_with("GET") {
             (503, error_body("backendError", "Service unavailable"))
         } else if request.path().contains("/jobs/") {
@@ -782,12 +722,47 @@ fn a_refused_search_for_a_commit_is_no_verdict() {
         } else {
             (403, error_body("accessDenied", "needs bigquery.jobs.list"))
         })
-    });
-    assert_a_commit_without_a_verdict_ends_the_session(
-        unlocated_connection_at(&endpoint),
-        requests,
-        crate::rest::retry::MAX_ATTEMPTS as usize,
-    );
+    };
+    for (connect, commits, (endpoint, requests)) in [
+        (
+            test_connection_at as fn(&str) -> crate::BigQueryConnection,
+            attempts,
+            bigquery_giving_no_verdict_on(commit, 7 + 2 * attempts, unavailable),
+        ),
+        // Without a location the job is searched for, and a principal without `bigquery.jobs.list`
+        // is refused the search. That refusal is about the listing, not the commit.
+        (
+            unlocated_connection_at,
+            attempts,
+            bigquery_giving_no_verdict_on(commit, 18, unavailable),
+        ),
+        // The 409 proves the job exists, so a job `jobs.get` cannot see yet says nothing about the
+        // commit.
+        (
+            test_connection_at,
+            2,
+            bigquery_giving_no_verdict_on(commit, 14, a_lost_answer_and_an_invisible_job()),
+        ),
+    ] {
+        let mut connection = connect(&endpoint);
+        open_transaction(&mut connection);
+        assert_failure(
+            &connection.commit().unwrap_err(),
+            Status::IO,
+            &[
+                "did not say whether the transaction was committed",
+                "The session was ended",
+                "next statement starts a new transaction",
+            ],
+        );
+        execute(&mut connection, INSERT).unwrap();
+        drop(connection);
+        let commits = "COMMIT, ".repeat(commits);
+        assert_exchange(
+            requests,
+            &format!("{commits}END mock, BEGIN, INSERT 43, ROLLBACK, END fresh"),
+        );
+    }
 }
 
 /// Kept, a session whose `BEGIN` landed would hold an open transaction the driver does not know
@@ -795,7 +770,7 @@ fn a_refused_search_for_a_commit_is_no_verdict() {
 #[test]
 fn a_begin_without_a_verdict_ends_the_session() {
     let (endpoint, requests) =
-        bigquery_giving_no_verdict_on("BEGIN TRANSACTION", 0, 15, a_lost_answer_and_an_invisible_job());
+        bigquery_giving_no_verdict_on("BEGIN TRANSACTION", 15, a_lost_answer_and_an_invisible_job());
     let mut connection = test_connection_at(&endpoint);
     open_transaction(&mut connection);
     connection.commit().unwrap();
@@ -899,7 +874,7 @@ fn a_refused_session_end_says_the_session_lives_on() {
 #[test]
 fn a_lost_regional_commit_is_found() {
     let mut job = String::new();
-    let (endpoint, requests) = bigquery_giving_no_verdict_on("COMMIT TRANSACTION", 0, 16, move |request| {
+    let (endpoint, requests) = bigquery_giving_no_verdict_on("COMMIT TRANSACTION", 16, move |request| {
         let path = request.path();
         let resource = |job: &str| {
             json!({
