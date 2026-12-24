@@ -29,15 +29,6 @@ pub(crate) use submission::{JobRequest, QueryAnswer, may_have_run, may_still_run
 /// value.
 pub(crate) const QUERY_COMPLETION_WAIT_MS: u32 = 45_000;
 
-/// Which read of a query's results one [`RestClient::get_query_results`] call is.
-#[derive(Clone, Copy, Debug)]
-pub(crate) enum QueryResultsRead {
-    /// Waiting for the query to complete, which also returns its first page.
-    Completion,
-    /// One sequential page of an already completed query's results.
-    Page,
-}
-
 /// The `reason` values a rejected completion read can carry only as the query job's own
 /// failure. `notFound`, `accessDenied` and `responseTooLarge` are left out: each may be about the
 /// read itself, the last when one row exceeds the read's row limit.
@@ -118,7 +109,8 @@ impl RestClient {
         }
     }
 
-    /// Long-polls completion or fetches one sequential result page.
+    /// Waits for a query to complete and returns its first page, or fetches the page that
+    /// `page_token` names.
     ///
     /// Every call requests integer-microsecond timestamps, as the row decoder expects. A
     /// metadata-only completion passes zero `max_results` so the service serializes no rows.
@@ -128,7 +120,6 @@ impl RestClient {
         reference: &JobReference,
         page_token: Option<&str>,
         max_results: u32,
-        read: QueryResultsRead,
     ) -> Result<bytes::Bytes> {
         let url = self.query_results_url(reference, page_token, max_results);
         let request = Request::get(&url).with_query_result().of_existing_job();
@@ -139,12 +130,12 @@ impl RestClient {
                 // completion read rejected with a job-only reason reports the job's failure.
                 let job_failed =
                     failure_reason(&failure.error).is_some_and(|reason| JOB_VERDICT_REASONS.contains(&reason));
-                match read {
-                    QueryResultsRead::Completion if job_failed => {
-                        failure.into_error(&format!("BigQuery query job {} failed", job_name(reference)))
-                    }
-                    QueryResultsRead::Completion => failure.into_error("failed to get the BigQuery query results"),
-                    QueryResultsRead::Page => failure.into_error("failed to get the BigQuery query result page"),
+                if page_token.is_some() {
+                    failure.into_error("failed to get the BigQuery query result page")
+                } else if job_failed {
+                    failure.into_error(&format!("BigQuery query job {} failed", job_name(reference)))
+                } else {
+                    failure.into_error("failed to get the BigQuery query results")
                 }
             })
     }

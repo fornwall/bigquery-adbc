@@ -11,7 +11,7 @@ use crate::cancellation::Operation;
 use crate::error::{failure_reason, invalid_data, stream_error, with_job_link, with_remedy};
 use crate::pipeline::{QueryResultOptions, ResultSink, conversion_permit, task_failure};
 use crate::rest::client::RestClient;
-use crate::rest::jobs::{JobReference, QueryResultsRead};
+use crate::rest::jobs::JobReference;
 use crate::rows::{RestRows, rest_rows_to_record_batch};
 use crate::runtime::SharedRuntime;
 
@@ -108,13 +108,7 @@ impl Pager {
         };
         let body = self
             .client
-            .get_query_results(
-                &sink.operation,
-                reference,
-                Some(page_token),
-                FURTHER_PAGE_ROWS,
-                QueryResultsRead::Page,
-            )
+            .get_query_results(&sink.operation, reference, Some(page_token), FURTHER_PAGE_ROWS)
             .await
             .map_err(|failure| match failure_reason(&failure) {
                 Some("responseTooLarge") => with_remedy(failure, &storage_read_remedy()),

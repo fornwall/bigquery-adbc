@@ -349,7 +349,7 @@ fn the_largest_result_page_fits_the_response_limit() {
 /// download. The long poll also spends part of that budget before it sends its first body byte.
 #[test]
 fn arriving_results_outlast_the_request_timeout() {
-    use crate::rest::jobs::{JobReference, QueryAnswer, QueryResultsRead};
+    use crate::rest::jobs::{JobReference, QueryAnswer};
 
     let runtime = crate::runtime::new_runtime().unwrap();
     runtime.block_on(async {
@@ -386,7 +386,7 @@ fn arriving_results_outlast_the_request_timeout() {
         };
         let first_took = began.elapsed();
         let job = JobReference::new("p", None, "job".to_owned());
-        let page = client.get_query_results(&UNCANCELLABLE, &job, Some("next"), 10, QueryResultsRead::Page);
+        let page = client.get_query_results(&UNCANCELLABLE, &job, Some("next"), 10);
         let page = page.await.unwrap();
         assert_eq!([&first[..], &page[..]], [body, body]);
         assert!(first_took > window * 2 && began.elapsed() - first_took > window * 2);

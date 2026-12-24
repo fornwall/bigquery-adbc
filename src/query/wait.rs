@@ -12,7 +12,7 @@ use tokio::time::Instant;
 
 use crate::diag::diag;
 use crate::error::{failure_reason, invalid_data, query_error, with_job_link, with_remedy};
-use crate::rest::jobs::{JobReference, QueryResultsRead, may_have_run};
+use crate::rest::jobs::{JobReference, may_have_run};
 use crate::rest::json::decode_message;
 use crate::rest::retry::retryable_failure;
 
@@ -45,13 +45,9 @@ impl Execution<'_> {
         async {
             loop {
                 let started = Instant::now();
-                let read = self.client.get_query_results(
-                    self.operation,
-                    &reference,
-                    None,
-                    max_results,
-                    QueryResultsRead::Completion,
-                );
+                let read = self
+                    .client
+                    .get_query_results(self.operation, &reference, None, max_results);
                 let body = match read.await {
                     Ok(body) => body,
                     // BigQuery refuses any page holding a row over 20 MiB, so wait for completion

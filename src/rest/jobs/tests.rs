@@ -3,7 +3,7 @@ use std::time::Duration;
 use adbc_core::error::Status;
 use serde_json::json;
 
-use super::{JobReference, JobRequest, QueryResultsRead, RestClient};
+use super::{JobReference, JobRequest, RestClient};
 use crate::cancellation::UNCANCELLABLE;
 use crate::test_support::cancellation::job_client;
 use crate::test_support::credentials::{of_user, token_grant};
@@ -38,15 +38,11 @@ fn a_rejected_completion_read_names_a_failed_job() {
         // A page of a finished query can be refused for its token.
         (400, "invalid", page, Status::InvalidArguments),
     ] {
-        let kind = if lead == page {
-            QueryResultsRead::Page
-        } else {
-            QueryResultsRead::Completion
-        };
+        let token = (lead == page).then_some("token");
         let (endpoint, captured) = capture_requests(vec![(status, error_body(reason, "late failure"))]);
         let (runtime, client) = job_client(&endpoint);
         let failure = runtime
-            .block_on(client.get_query_results(&UNCANCELLABLE, &reference, None, 0, kind))
+            .block_on(client.get_query_results(&UNCANCELLABLE, &reference, token, 0))
             .unwrap_err();
         assert_eq!(captured.join().unwrap().len(), 1, "{reason}");
         assert_eq!(
@@ -71,7 +67,7 @@ fn a_read_carries_its_parameters() {
     let job = JobReference::new("billing/project", Some("EU west/1"), "job/id".to_owned());
     runtime.block_on(async {
         let page = Some("page/token +");
-        let results = client.get_query_results(&UNCANCELLABLE, &job, page, 10_000, QueryResultsRead::Page);
+        let results = client.get_query_results(&UNCANCELLABLE, &job, page, 10_000);
         results.await.unwrap();
         client.latest_child_job(&UNCANCELLABLE, &job).await.unwrap();
     });
