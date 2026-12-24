@@ -11,7 +11,7 @@ use adbc_core::error::{Result, Status};
 use tokio::time::Instant;
 
 use crate::diag::diag;
-use crate::error::{failure_reason, invalid_data, query_error, with_job_link};
+use crate::error::{failure_reason, invalid_data, query_error, with_job_link, with_remedy};
 use crate::rest::jobs::{JobReference, QueryResultsRead, may_have_run};
 use crate::rest::json::decode_message;
 use crate::rest::retry::retryable_failure;
@@ -143,8 +143,8 @@ impl Execution<'_> {
     /// Fails if the `errors` of the latest response are the job's failure rather than warnings.
     ///
     /// An incomplete response carries only warnings. A complete job-backed response is verified
-    /// against `status.errorResult`; if verification is unavailable, the HTTP-200 error is reported
-    /// without permitting a rerun.
+    /// against `status.errorResult`; if verification is unavailable, the errors are reported as
+    /// ones that a job that succeeded may have.
     pub(super) async fn check_errors(self, response: &QueryResponse) -> std::result::Result<(), QueryFailure> {
         if response.errors.is_empty() || !response.job_complete {
             return Ok(());
@@ -160,7 +160,9 @@ impl Execution<'_> {
             // A DONE job without `errorResult` succeeded; its `errors` are warnings.
             JobOutcome::Succeeded(_) => Ok(()),
             JobOutcome::Running | JobOutcome::Unverified => {
-                Err(query_error(self.what, Some(reference), &response.errors).into())
+                let what = "BigQuery reported errors, but not whether the query failed";
+                let failure = query_error(what, Some(reference), &response.errors);
+                Err(with_remedy(failure, "check the job before running it again").into())
             }
         }
     }

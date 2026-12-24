@@ -17,6 +17,8 @@ Release notes for bigquery-adbc. The project is experimental and releases may br
   unknown.
 - A query whose submission is interrupted for more than ten minutes, for example because the machine
   slept, returns an error. The driver used to send it again, which could run it twice.
+- If a finished query comes with errors or warnings and the driver cannot check whether the query
+  failed, the message says so. It used to say that the query failed.
 
 ## [0.10.0] - 2026-12-22
 

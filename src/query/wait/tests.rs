@@ -210,7 +210,7 @@ fn a_complete_responses_errors_are_decided_by_its_job() {
                 assert_eq!(expected, "unverified");
                 assert_message(
                     &failure,
-                    &["BigQuery query execution failed", "backendError: unverified"],
+                    &["not whether the query failed (job project:EU.polled-job): backendError: unverified; check"],
                 );
                 assert_eq!(crate::error::job_verdict(&failure), None);
                 assert_eq!(unique_detail(&failure, crate::error::DETAIL_JOB_ERROR_REASON), None);
