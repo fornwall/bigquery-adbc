@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use adbc_core::error::Result;
 use google_cloud_auth::credentials::{
-    CacheableResource, Credentials, CredentialsProvider, EntityTag, anonymous, impersonated,
+    CacheableResource, Credentials as LibraryCredentials, CredentialsProvider, EntityTag, impersonated,
 };
 use google_cloud_gax::error::CredentialsError;
 use http::Extensions;
@@ -14,7 +14,7 @@ use serde_json::json;
 use super::document::{application_default_credentials, build, json_credentials};
 use super::exchange::token_exchange;
 use super::external_account::external_account_credentials;
-use super::{ClientConfiguration, DatabaseConfig};
+use super::{ClientConfiguration, Credentials, DatabaseConfig};
 use crate::error::{TokenSource, invalid_argument};
 use crate::options::{AuthenticationType, BigQueryDatabaseOption as O};
 
@@ -27,7 +27,7 @@ impl ClientConfiguration {
             execution_principal = Some(target.clone());
             let (source, target) = (credentials, target.clone());
             credentials = token_exchange(settings, TokenSource::Impersonation, move |settings| {
-                let builder = impersonated::Builder::from_source_credentials(source.clone());
+                let builder = impersonated::Builder::from_source_credentials(source.0.clone());
                 configure_impersonation(builder.with_target_principal(target.as_ref()), settings)
                     .build()
                     .map_err(|source| {
@@ -52,8 +52,11 @@ pub(super) fn base_credentials(settings: &DatabaseConfig) -> Result<(Credentials
         AuthenticationType::JsonCredentialFile | AuthenticationType::JsonCredentialString => json_credentials(settings),
         AuthenticationType::UserAuthentication => Ok((user_credentials(settings)?, None)),
         AuthenticationType::ExternalAccount => external_account_credentials(settings),
-        AuthenticationType::TemporaryAccessToken => Ok((static_token(settings)?.into(), None)),
-        AuthenticationType::Anonymous => Ok((anonymous::Builder::new().build(), None)),
+        AuthenticationType::TemporaryAccessToken => {
+            let token = LibraryCredentials::from(static_token(settings)?);
+            Ok((Credentials(token), None))
+        }
+        AuthenticationType::Anonymous => Ok((Credentials::anonymous(), None)),
     }
 }
 

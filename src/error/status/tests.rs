@@ -179,7 +179,7 @@ fn rpc_codes_map_to_honest_statuses() {
         (Code::DataLoss, Status::Internal),
         (99.into(), Status::Unknown),
     ] {
-        assert_eq!(rpc_code_status(code), expected, "{code}");
+        assert_eq!(rpc_code_status(code), expected, "{code:?}");
     }
 }
 

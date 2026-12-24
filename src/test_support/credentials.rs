@@ -1,16 +1,79 @@
-//! Synthetic credential material shared by credential and token-signing tests.
+//! Fake credentials, and synthetic material for real ones.
 
-use google_cloud_auth::credentials::{CacheableResource, Credentials};
+use std::fmt;
+use std::sync::Arc;
+
+use google_cloud_auth::credentials::{CacheableResource, CredentialsProvider, EntityTag};
 use google_cloud_gax::error::CredentialsError;
 use http::HeaderMap;
 use serde_json::{Value as JsonValue, json};
+use tokio::sync::Notify;
 
-/// The headers that `credentials` give a request.
-pub(crate) async fn headers(credentials: &Credentials) -> Result<HeaderMap, CredentialsError> {
-    match credentials.headers(http::Extensions::new()).await? {
-        CacheableResource::New { data, .. } => Ok(data),
-        CacheableResource::NotModified => panic!("no cached version was named"),
+use crate::config::{ClientConfiguration, Credentials, DatabaseConfig};
+use crate::error::CredentialFailure;
+use crate::options::AuthenticationType;
+
+/// Credentials that ask `mint` for a token for every request, and add no header to it.
+pub(crate) fn minted_by<F>(mint: impl Fn() -> F + Send + Sync + 'static) -> Credentials
+where
+    F: Future<Output = Result<(), CredentialFailure>> + Send + 'static,
+{
+    struct Minting<M>(M);
+
+    impl<M> fmt::Debug for Minting<M> {
+        fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+            formatter.write_str("Minting")
+        }
     }
+
+    impl<M, F> CredentialsProvider for Minting<M>
+    where
+        M: Fn() -> F + Send + Sync + 'static,
+        F: Future<Output = Result<(), CredentialFailure>> + Send + 'static,
+    {
+        async fn headers(&self, _: http::Extensions) -> Result<CacheableResource<HeaderMap>, CredentialsError> {
+            (self.0)().await?;
+            Ok(CacheableResource::New {
+                entity_tag: EntityTag::new(),
+                data: HeaderMap::new(),
+            })
+        }
+    }
+
+    Credentials::from_library(Minting(mint).into())
+}
+
+/// Credentials whose universe is asked for in vain, which `asked` tells.
+pub(crate) fn of_unanswered_universe(asked: Arc<Notify>) -> Credentials {
+    #[derive(Debug)]
+    struct Unanswered(Arc<Notify>);
+
+    impl CredentialsProvider for Unanswered {
+        async fn headers(&self, _: http::Extensions) -> Result<CacheableResource<HeaderMap>, CredentialsError> {
+            Err(CredentialsError::from_msg(false, "the universe comes first"))
+        }
+
+        async fn try_universe_domain(&self) -> Result<Option<String>, CredentialsError> {
+            self.0.notify_one();
+            std::future::pending().await
+        }
+    }
+
+    Credentials::from_library(Unanswered(asked).into())
+}
+
+/// A user's credentials, whose refresh token is redeemed at `token_endpoint`.
+pub(crate) fn of_user(token_endpoint: &str) -> Credentials {
+    let mut settings = DatabaseConfig {
+        authentication_type: AuthenticationType::UserAuthentication,
+        allow_untrusted_endpoint: true,
+        ..DatabaseConfig::default()
+    };
+    settings.user_authentication.client_id = Some("client-id".into());
+    settings.user_authentication.client_secret = Some("client-secret".into());
+    settings.user_authentication.refresh_token = Some("refresh-token".into());
+    settings.user_authentication.access_token_endpoint = Some(token_endpoint.into());
+    ClientConfiguration::build(&settings).unwrap().credentials
 }
 
 /// A service-account key document for `client_email` that can really sign a token.

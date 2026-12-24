@@ -5,9 +5,9 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use adbc_core::error::{Error, Result, Status};
-use google_cloud_auth::credentials::Credentials;
 use reqwest::header::{HeaderValue, USER_AGENT as USER_AGENT_HEADER};
 
+use crate::config::Credentials;
 use crate::error::{driver_defect, error, invalid_data, request_error};
 use crate::rest::retry::Timing;
 

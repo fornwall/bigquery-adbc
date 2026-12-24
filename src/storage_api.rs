@@ -21,7 +21,7 @@ mod transport;
 pub(crate) use messages::{
     AppendRowsResponse, BatchCommitWriteStreamsResponse, ReadRowsResponse, ReadSession, RowError, StorageError,
 };
-pub(crate) use status::Status;
+pub(crate) use status::{Code, Status};
 pub(crate) use transport::{Responses, RpcError, StorageClient};
 
 use messages::Fields;

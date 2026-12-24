@@ -68,12 +68,24 @@ pub(crate) const ADC_REMEDY: &str = "point GOOGLE_APPLICATION_CREDENTIALS at a G
                                      bigquery.auth_type to \"json_credential_file\", \"json_credential_string\" or \
                                      \"temporary_access_token\"";
 
-/// Why a token request failed, in words that hold no credential. It is in the source chain of the
-/// `CredentialsError` that a request returns, whose other errors may hold one.
-#[derive(Debug)]
-struct CredentialFailure {
+/// Why there is no access token, in words that hold no credential.
+#[derive(Clone, Debug)]
+pub(crate) struct CredentialFailure {
     status: Status,
     message: String,
+    transient: bool,
+}
+
+impl CredentialFailure {
+    /// For an error that says nothing safe to report.
+    pub(crate) fn unexplained() -> Self {
+        refused(false, "the credentials supplied no access token".to_owned())
+    }
+
+    /// Whether the credential may work in a moment.
+    pub(crate) fn is_transient(&self) -> bool {
+        self.transient
+    }
 }
 
 impl std::fmt::Display for CredentialFailure {
@@ -84,33 +96,45 @@ impl std::fmt::Display for CredentialFailure {
 
 impl std::error::Error for CredentialFailure {}
 
-fn refused(transient: bool, message: String) -> CredentialsError {
-    let status = Status::Unauthenticated;
-    CredentialsError::from_source(transient, CredentialFailure { status, message })
+/// For the auth library, in whose errors it is the cause.
+impl From<CredentialFailure> for CredentialsError {
+    fn from(failure: CredentialFailure) -> Self {
+        Self::from_source(failure.transient, failure)
+    }
+}
+
+fn refused(transient: bool, message: String) -> CredentialFailure {
+    CredentialFailure {
+        status: Status::Unauthenticated,
+        message,
+        transient,
+    }
 }
 
 /// The refusal of the credential from `source`. The `reason` must not hold it.
-pub(crate) fn credential_refused(source: TokenSource, reason: &str) -> CredentialsError {
+pub(crate) fn credential_refused(source: TokenSource, reason: &str) -> CredentialFailure {
     refused(false, format!("{} (underlying failure: {reason})", source.advice()))
 }
 
 /// A failure that says nothing about the credential, described by `what`.
-pub(crate) fn token_service_outage(what: &str) -> CredentialsError {
-    let message = format!("{what}, a temporary failure rather than a rejected credential; retry later");
-    // adbc.h gives IO to an unavailable remote service, and the REST retry loops retry it.
-    let status = Status::IO;
-    CredentialsError::from_source(true, CredentialFailure { status, message })
+pub(crate) fn token_service_outage(what: &str) -> CredentialFailure {
+    CredentialFailure {
+        // adbc.h gives IO to an unavailable remote service, and the REST retry loops retry it.
+        status: Status::IO,
+        message: format!("{what}, a temporary failure rather than a rejected credential; retry later"),
+        transient: true,
+    }
 }
 
 /// Replaces the auth library's report of a failed token request, which quotes what the services
 /// answered, with one that holds no credential. `scopes` are the requested ones, if configured.
-pub(crate) fn redacted(failure: CredentialsError, source: TokenSource, scopes: &[Arc<str>]) -> CredentialsError {
+pub(crate) fn redacted(failure: &CredentialsError, source: TokenSource, scopes: &[Arc<str>]) -> CredentialFailure {
     // Made here, for a credential beneath an impersonation, the identity provider or a timeout.
-    if chain(&failure).any(|cause| cause.is::<CredentialFailure>()) {
-        return failure;
+    if let Some(own) = chain(failure).find_map(|cause| cause.downcast_ref::<CredentialFailure>()) {
+        return own.clone();
     }
     if failure.is_transient() {
-        let answered = chain(&failure).find_map(|cause| match cause.downcast_ref::<ServiceError>() {
+        let answered = chain(failure).find_map(|cause| match cause.downcast_ref::<ServiceError>() {
             Some(error) => error.http_status_code(),
             None => Some(cause.downcast_ref::<reqwest::Error>()?.status()?.as_u16()),
         });
@@ -121,7 +145,7 @@ pub(crate) fn redacted(failure: CredentialsError, source: TokenSource, scopes: &
             return token_service_outage("the token service did not answer");
         }
     }
-    let mentions = |code: &str| chain(&failure).any(|cause| cause.to_string().contains(code));
+    let mentions = |code: &str| chain(failure).any(|cause| cause.to_string().contains(code));
     if mentions("invalid_rapt") {
         return refused(
             false,
@@ -140,7 +164,7 @@ pub(crate) fn redacted(failure: CredentialsError, source: TokenSource, scopes: &
         );
         return refused(false, message);
     }
-    match iam_refusal(&failure) {
+    match iam_refusal(failure) {
         Some(reason) => credential_refused(source, &reason),
         // A metadata server that did not answer stays transient: on Google Cloud it may yet, so
         // Storage calls and the library's token cache ask again.
@@ -172,16 +196,8 @@ fn iam_refusal(failure: &CredentialsError) -> Option<String> {
 }
 
 /// Reports a failure to obtain an access token with what to do about it.
-pub(crate) fn credentials_error(context: &str, source: &CredentialsError) -> Error {
-    // Every credential that requests tokens reports a `CredentialFailure`. The text of any other
-    // error could hold a credential.
-    match chain(source).find_map(|cause| cause.downcast_ref::<CredentialFailure>()) {
-        Some(CredentialFailure { status, message }) => error(format!("{context}: {message}"), *status),
-        None => {
-            let message = format!("{context}: the credentials supplied no access token");
-            error(message, Status::Unauthenticated)
-        }
-    }
+pub(crate) fn credentials_error(context: &str, failure: &CredentialFailure) -> Error {
+    error(format!("{context}: {}", failure.message), failure.status)
 }
 
 /// An error and everything it wraps, outermost first.

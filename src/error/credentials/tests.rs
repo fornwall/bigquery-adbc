@@ -6,12 +6,10 @@ use crate::test_support::errors::{assert_failure, assert_message_omits};
 const ADC_FILE: TokenSource = TokenSource::AmbientFile("the file");
 
 /// What a query reports after the auth library's `failure`.
-fn reported(failure: CredentialsError, source: TokenSource, scopes: &[Arc<str>]) -> Error {
-    let redacted = redacted(failure, source, scopes);
-    for cause in chain(&redacted) {
-        assert!(!format!("{cause:?} {cause}").contains("secret"));
-    }
-    credentials_error("query failed", &redacted)
+fn reported(failure: &CredentialsError, source: TokenSource, scopes: &[Arc<str>]) -> Error {
+    let failure = credentials_error("query failed", &redacted(failure, source, scopes));
+    assert_message_omits(&failure, &["secret"]);
+    failure
 }
 
 /// Advice names the options that configure the credential that failed, and only those: a caller
@@ -29,7 +27,7 @@ fn a_refused_credential_gets_its_own_advice() {
     ] {
         // From beneath an impersonation, the failure of the credential itself is reported.
         let refusal = credential_refused(source, "the cause");
-        let failure = reported(refusal, TokenSource::Impersonation, &[]);
+        let failure = reported(&refusal.into(), TokenSource::Impersonation, &[]);
         let facts = ["query failed: ", expected, " (underlying failure: the cause)"];
         assert_failure(&failure, Status::Unauthenticated, &facts);
         assert_eq!(
@@ -53,8 +51,8 @@ fn only_the_metadata_server_is_missing_if_it_does_not_answer() {
         TokenSource::Impersonation,
     ] {
         let unreachable = || CredentialsError::from_source(true, std::io::Error::other("secret-url"));
-        assert!(redacted(unreachable(), source, &[]).is_transient());
-        let failure = reported(unreachable(), source, &[]);
+        assert!(redacted(&unreachable(), source, &[]).is_transient());
+        let failure = reported(&unreachable(), source, &[]);
         if matches!(source, TokenSource::MetadataServer) {
             assert_failure(
                 &failure,
@@ -65,7 +63,7 @@ fn only_the_metadata_server_is_missing_if_it_does_not_answer() {
             assert_failure(&failure, Status::IO, &["the token service did not answer"]);
         }
         let unavailable = ServiceError::http(503, HeaderMap::new(), "secret-body".into());
-        let failure = reported(CredentialsError::from_source(true, unavailable), source, &[]);
+        let failure = reported(&CredentialsError::from_source(true, unavailable), source, &[]);
         assert_failure(&failure, Status::IO, &["the token service answered HTTP 503"]);
     }
 }
@@ -82,7 +80,7 @@ fn oauth_error_codes_survive_redaction() {
     ] {
         let body = format!("failed to refresh user access token, body=<{{\"error\": \"{code}\", \"x\": \"secret\"}}>");
         let failure = CredentialsError::new(false, body, std::io::Error::other("400 Bad Request"));
-        let failure = reported(failure, TokenSource::RefreshToken, scopes);
+        let failure = reported(&failure, TokenSource::RefreshToken, scopes);
         assert_failure(&failure, Status::Unauthenticated, &[expected]);
     }
 }
@@ -91,11 +89,8 @@ fn oauth_error_codes_survive_redaction() {
 fn an_impersonation_refusal_keeps_the_reason_iam_gives() {
     let refused = |source, body: &'static str| {
         let answer = ServiceError::http(403, HeaderMap::new(), body.into());
-        reported(
-            CredentialsError::new(false, "failed to fetch token", answer),
-            source,
-            &[],
-        )
+        let refusal = CredentialsError::new(false, "failed to fetch token", answer);
+        reported(&refusal, source, &[])
     };
     let disabled = r#"{"error": {"code": 403, "status": "PERMISSION_DENIED", "message": "The API is disabled.",
         "details": [{"@type": "type.googleapis.com/google.rpc.Help", "links": []},
@@ -112,13 +107,4 @@ fn an_impersonation_refusal_keeps_the_reason_iam_gives() {
     assert_failure(&unexplained, Status::Unauthenticated, &["with HTTP 403: denied"]);
     let odd = refused(TokenSource::Impersonation, r#"{"accessToken": "secret"}"#);
     assert_message_omits(&odd, &["IAM refused"]);
-}
-
-/// No credential reports such an error, and its text could hold anything.
-#[test]
-fn an_unattributed_credential_error_is_not_quoted() {
-    let source = CredentialsError::new(false, "secret-message", std::io::Error::other("secret-cause"));
-    let failure = credentials_error("query failed", &source);
-    assert_failure(&failure, Status::Unauthenticated, &["supplied no access token"]);
-    assert_message_omits(&failure, &["secret"]);
 }

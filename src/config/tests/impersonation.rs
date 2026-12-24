@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 
 use super::*;
 use crate::config::credentials::configure_impersonation;
-use crate::test_support::credentials::{authorized_user_json, headers, token_grant};
+use crate::test_support::credentials::{authorized_user_json, token_grant};
 use crate::test_support::errors::{assert_failure, assert_message_omits};
 use crate::test_support::http::{capture_requests, google_rejection, ok};
 
@@ -37,7 +37,7 @@ fn a_refused_source_does_not_fall_back_to_adc() {
         settings.allow_untrusted_endpoint = true;
         settings.impersonation.target_principal = Some("target@example.com".into());
         let configuration = ClientConfiguration::build(&settings).unwrap();
-        let failure = runtime.block_on(headers(&configuration.credentials)).unwrap_err();
+        let failure = runtime.block_on(configuration.credentials.headers()).unwrap_err();
         let failure = crate::error::credentials_error("authenticate", &failure);
         assert_failure(&failure, Status::Unauthenticated, &[remedy]);
         let omitted = [
@@ -83,7 +83,7 @@ fn impersonation_succeeds_once_it_is_granted() {
     let runtime = crate::runtime::new_runtime().unwrap();
     let _guard = runtime.enter();
     let configuration = ClientConfiguration::build(&settings).unwrap();
-    let headers = runtime.block_on(headers(&configuration.credentials)).unwrap();
+    let headers = runtime.block_on(configuration.credentials.headers()).unwrap();
     assert_eq!(headers[http::header::AUTHORIZATION], "Bearer target-token");
     let requests = server.served(4);
     let paths: Vec<_> = requests.iter().map(|request| request.path()).collect();
@@ -109,7 +109,8 @@ fn impersonation_options_are_sent() {
         });
         let builder = google_cloud_auth::credentials::impersonated::Builder::new(document_at(&endpoint));
         let credentials = configure_impersonation(builder, &settings).build().unwrap();
-        let headers = runtime.block_on(headers(&credentials)).unwrap();
+        let credentials = crate::config::Credentials::from_library(credentials);
+        let headers = runtime.block_on(credentials.headers()).unwrap();
         assert_eq!(headers["x-goog-user-project"], "quota-project");
 
         let request = &server.served(2)[1];

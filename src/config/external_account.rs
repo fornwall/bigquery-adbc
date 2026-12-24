@@ -9,7 +9,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use adbc_core::error::Result;
-use google_cloud_auth::credentials::Credentials;
 use google_cloud_auth::credentials::external_account::ProgrammaticBuilder as Builder;
 use google_cloud_auth::credentials::subject_token::{
     Builder as SubjectTokenBuilder, SubjectToken, SubjectTokenProvider,
@@ -22,7 +21,7 @@ use serde_json::Value;
 
 use super::credentials::{scope_list, with};
 use super::exchange::token_exchange;
-use super::{DatabaseConfig, Secret};
+use super::{Credentials, DatabaseConfig, Secret};
 use crate::error::{TokenSource, credential_refused, invalid_argument, token_service_outage};
 use crate::options::BigQueryDatabaseOption as O;
 
@@ -125,8 +124,12 @@ impl SubjectTokenProvider for IdentityProvider {
     async fn subject_token(&self) -> std::result::Result<SubjectToken, CredentialsError> {
         const RESPONSE_LIMIT: usize = 1 << 20;
 
-        let refused = |reason: &str| credential_refused(TokenSource::ExternalAccount, reason);
-        let no_answer = |_| token_service_outage("the external-account identity provider did not answer");
+        let refused = |reason: &str| CredentialsError::from(credential_refused(TokenSource::ExternalAccount, reason));
+        let no_answer = |_| {
+            CredentialsError::from(token_service_outage(
+                "the external-account identity provider did not answer",
+            ))
+        };
         let client = reqwest::Client::builder()
             // A redirect would take the credentials in the form to a host that was not checked.
             .redirect(reqwest::redirect::Policy::none())
@@ -149,7 +152,7 @@ impl SubjectTokenProvider for IdentityProvider {
             let transient = status.is_server_error()
                 || matches!(status, StatusCode::TOO_MANY_REQUESTS | StatusCode::REQUEST_TIMEOUT);
             return Err(if transient {
-                token_service_outage(&answer)
+                token_service_outage(&answer).into()
             } else {
                 refused(&answer)
             });

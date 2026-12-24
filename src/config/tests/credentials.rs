@@ -8,7 +8,7 @@ use crate::config::document::ambient_file_credentials;
 use crate::rest::client::RestClient;
 use crate::rest::request::Request;
 use crate::test_support::UNREACHABLE_ENDPOINT;
-use crate::test_support::credentials::{authorized_user_json, headers};
+use crate::test_support::credentials::authorized_user_json;
 use crate::test_support::errors::{assert_failure, assert_message, assert_message_omits};
 use crate::test_support::http::{capture_requests, ok};
 
@@ -324,7 +324,7 @@ fn a_temporary_access_token_is_sent_as_given() {
     settings.impersonation.scopes = vec![Arc::from("https://www.googleapis.com/auth/drive")];
     let credentials = ClientConfiguration::build(&settings).unwrap().credentials;
     assert!(!format!("{credentials:?}").contains("static-token-value"));
-    let headers = runtime.block_on(headers(&credentials)).unwrap();
+    let headers = runtime.block_on(credentials.headers()).unwrap();
     assert_eq!(headers[http::header::AUTHORIZATION], "Bearer static-token-value");
     assert_eq!(headers["x-goog-user-project"], "quota-project");
 
@@ -376,7 +376,7 @@ fn a_token_request_does_not_follow_a_redirect() {
     let (endpoint, captured) = capture_requests(vec![(307, format!("{target}/token").into()); 2]);
     let settings = user_authentication_via(&format!("{endpoint}/token"), true);
     let credentials = ClientConfiguration::build(&settings).unwrap().credentials;
-    runtime.block_on(headers(&credentials)).unwrap_err();
+    runtime.block_on(credentials.headers()).unwrap_err();
     captured.served(2);
     assert!(redirected.stop().is_empty());
 }
@@ -395,7 +395,7 @@ fn a_refused_ambient_credential_is_rebuilt_from_its_file() {
     let file = TemporaryFile::new("ambient-refused", document("first").to_string());
     let (credentials, _) = ambient_file_credentials(&DatabaseConfig::default(), file.0.clone(), "the file").unwrap();
     let refused = || {
-        let error = runtime.block_on(headers(&credentials)).unwrap_err();
+        let error = runtime.block_on(credentials.headers()).unwrap_err();
         assert!(!error.is_transient(), "{error}");
     };
     std::fs::write(&file.0, document("second").to_string()).unwrap();
@@ -424,7 +424,7 @@ fn a_refused_credential_is_not_read_from_a_pipe_again() {
     let writer = std::thread::spawn(move || std::fs::write(path, document.to_string()).unwrap());
     let (credentials, _) = ambient_file_credentials(&DatabaseConfig::default(), pipe.0.clone(), "the pipe").unwrap();
     writer.join().unwrap();
-    let answer = runtime.block_on(async { tokio::time::timeout(Duration::from_secs(10), headers(&credentials)).await });
+    let answer = runtime.block_on(async { tokio::time::timeout(Duration::from_secs(10), credentials.headers()).await });
     let refusal = answer.expect("the pipe was opened again").unwrap_err();
     assert!(!refusal.is_transient(), "{refusal}");
     server.served(1);

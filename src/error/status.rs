@@ -2,13 +2,12 @@
 //! statuses, and the conversions that use those tables.
 
 use adbc_core::error::{Error, Status};
-use google_cloud_gax::error::rpc::Code;
 use serde_json::{Value as Json, json};
 
 use super::credentials::{chain, credentials_error};
 use super::{DETAIL_RPC_CODE, error, invalid_data, named, record_code, record_json_status_details};
 use crate::rest::retry::retryable_failure;
-use crate::storage_api::{RpcError, Status as RpcStatus};
+use crate::storage_api::{Code, RpcError, Status as RpcStatus};
 
 /// Converts a failed Storage API call: the classified status, the service's own code and message,
 /// and every status detail.
@@ -32,7 +31,7 @@ pub(crate) fn rpc_error(context: &str, source: &RpcError) -> Error {
         RpcError::Status(source) => {
             let separator = if source.message.is_empty() { "" } else { ": " };
             let mut failure = error(
-                format!("{context}: {}{separator}{}", source.code(), source.message),
+                format!("{context}: {}{separator}{}", source.code().name(), source.message),
                 rpc_status(source),
             );
             record_code(&mut failure, DETAIL_RPC_CODE, source.code() as i32);

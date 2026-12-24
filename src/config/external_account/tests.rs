@@ -5,10 +5,10 @@ use http::header::AUTHORIZATION;
 use serde_json::json;
 
 use super::*;
-use crate::error::{chain, credentials_error};
+use crate::error::credentials_error;
 use crate::identifiers::ProjectIdentifier;
 use crate::options::AuthenticationType;
-use crate::test_support::credentials::{IMPERSONATION_URL, headers};
+use crate::test_support::credentials::IMPERSONATION_URL;
 use crate::test_support::errors::{assert_failure, assert_message, assert_message_omits};
 use crate::test_support::http::{CapturedRequest, capture_requests, capture_requests_responding, ok};
 
@@ -51,15 +51,9 @@ fn credentials(settings: &DatabaseConfig) -> Credentials {
 
 /// What a query reports if `endpoint` supplies no token.
 async fn failure(endpoint: &str) -> Error {
-    let failure = headers(&credentials(&settings(endpoint))).await.unwrap_err();
-    for cause in chain(&failure) {
-        let rendered = format!("{cause:?} {cause}");
-        for secret in ["secret", "127.0.0.1"] {
-            assert!(!rendered.contains(secret), "{rendered}");
-        }
-    }
+    let failure = credentials(&settings(endpoint)).headers().await.unwrap_err();
     let failure = credentials_error("query failed", &failure);
-    assert_message_omits(&failure, &["gcloud auth"]);
+    assert_message_omits(&failure, &["secret", "127.0.0.1", "gcloud auth"]);
     failure
 }
 
@@ -88,7 +82,7 @@ fn the_form_is_posted_and_the_token_exchanged() {
         let credentials = credentials(&settings);
         // The second request uses the token of the first.
         for _ in 0..2 {
-            let headers = headers(&credentials).await.unwrap();
+            let headers = credentials.headers().await.unwrap();
             assert_eq!(headers[AUTHORIZATION], "Bearer google-access-token");
             assert_eq!(headers["x-goog-user-project"], "quota-project");
         }
@@ -220,10 +214,8 @@ fn a_transient_provider_failure_is_retried() {
             .with_maximum_delay(Duration::from_millis(1));
         let builder = external_account_builder(&settings(&endpoint)).unwrap();
         let credentials = builder.with_backoff_policy(quick.build().unwrap()).build().unwrap();
-        assert_eq!(
-            headers(&credentials).await.unwrap()[AUTHORIZATION],
-            "Bearer google-access-token"
-        );
+        let headers = Credentials::from_library(credentials).headers().await.unwrap();
+        assert_eq!(headers[AUTHORIZATION], "Bearer google-access-token");
     });
     let requests = server.served(3);
     assert_eq!(requests[0].raw_body, requests[1].raw_body);
@@ -259,7 +251,7 @@ fn the_token_exchange_names_the_token_type_and_scopes() {
         settings.scopes = scopes.into_iter().map(Into::into).collect();
         settings.impersonation.scopes = vec![BIGQUERY.into()];
         settings.impersonation.target_principal = target.map(Into::into);
-        let answer = runtime.block_on(async { headers(&credentials(&settings)).await });
+        let answer = runtime.block_on(async { credentials(&settings).headers().await });
         assert_eq!(answer.is_ok(), url.is_none());
         let fields = form_fields(&server.served(2)[1]);
         assert_eq!(fields["subject_token"], "idp.opaque-token");

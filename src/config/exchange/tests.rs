@@ -6,8 +6,7 @@ use http::HeaderValue;
 use http::header::AUTHORIZATION;
 
 use super::*;
-use crate::error::{credentials_error, invalid_argument};
-use crate::test_support::credentials::headers;
+use crate::error::{CredentialFailure, credentials_error, invalid_argument};
 use crate::test_support::errors::{assert_failure, assert_message_omits};
 
 /// Runs `future` on a paused clock, which moves on by itself while nothing else runs.
@@ -47,8 +46,8 @@ impl CredentialsProvider for Failing {
     }
 }
 
-fn failing(failures: usize, transient: bool, token: &'static str) -> Credentials {
-    Credentials::from(Failing {
+fn failing(failures: usize, transient: bool, token: &'static str) -> LibraryCredentials {
+    LibraryCredentials::from(Failing {
         failures: AtomicUsize::new(failures),
         transient,
         token,
@@ -57,8 +56,8 @@ fn failing(failures: usize, transient: bool, token: &'static str) -> Credentials
 
 /// Wraps `first`, which is rebuilt as `rebuild` says, and counts the rebuilds.
 fn rebuilding(
-    first: Credentials,
-    mut rebuild: impl FnMut() -> Result<Credentials> + Send + 'static,
+    first: LibraryCredentials,
+    mut rebuild: impl FnMut() -> Result<LibraryCredentials> + Send + 'static,
 ) -> (Credentials, Arc<AtomicUsize>) {
     let rebuilds = Arc::new(AtomicUsize::new(0));
     let counted = rebuilds.clone();
@@ -75,8 +74,8 @@ fn rebuilding(
     (credentials.unwrap(), rebuilds)
 }
 
-async fn token(credentials: &Credentials) -> std::result::Result<HeaderValue, CredentialsError> {
-    Ok(headers(credentials).await?[AUTHORIZATION].clone())
+async fn token(credentials: &Credentials) -> std::result::Result<HeaderValue, CredentialFailure> {
+    Ok(credentials.headers().await?[AUTHORIZATION].clone())
 }
 
 #[test]
@@ -90,10 +89,7 @@ fn a_refused_credential_is_rebuilt_once_and_kept() {
             ("second".parse().unwrap(), "second".parse().unwrap())
         );
         assert_eq!(token(&credentials).await.unwrap(), "second");
-        assert_eq!(
-            credentials.try_universe_domain().await.unwrap().as_deref(),
-            Some("second")
-        );
+        assert_eq!(credentials.universe_domain().await.as_deref(), Some("second"));
     });
     assert_eq!(rebuilds.load(Ordering::Relaxed), 1);
 }
@@ -139,10 +135,7 @@ fn a_stuck_rebuild_stalls_no_request_and_starts_no_other() {
             while rebuilds.load(Ordering::Relaxed) == 0 {
                 tokio::task::yield_now().await;
             }
-            assert_eq!(
-                credentials.try_universe_domain().await.unwrap().as_deref(),
-                Some("first")
-            );
+            assert_eq!(credentials.universe_domain().await.as_deref(), Some("first"));
             // Until both wait.
             for _ in 0..10 {
                 tokio::task::yield_now().await;
@@ -182,7 +175,10 @@ fn a_stalled_token_service_costs_one_timeout() {
             if self.0.load(Ordering::Relaxed) {
                 std::future::pending::<()>().await;
             }
-            Ok(CacheableResource::NotModified)
+            Ok(CacheableResource::New {
+                entity_tag: EntityTag::new(),
+                data: HeaderMap::new(),
+            })
         }
 
         async fn try_universe_domain(&self) -> std::result::Result<Option<String>, CredentialsError> {
@@ -191,7 +187,7 @@ fn a_stalled_token_service_costs_one_timeout() {
     }
 
     let stalls = Arc::new(AtomicBool::new(true));
-    let stalled = Credentials::from(Stalled(stalls.clone()));
+    let stalled = LibraryCredentials::from(Stalled(stalls.clone()));
     let credentials = token_exchange(&DatabaseConfig::default(), TokenSource::MetadataServer, move |_| {
         Ok(stalled.clone())
     });
@@ -199,18 +195,18 @@ fn a_stalled_token_service_costs_one_timeout() {
     block_on(async {
         let start = tokio::time::Instant::now();
         for _ in 0..10 {
-            let failure = credentials.headers(Extensions::new()).await.unwrap_err();
+            let failure = credentials.headers().await.unwrap_err();
             assert_failure(&credentials_error("query failed", &failure), Status::IO, &["timed out"]);
         }
         let waited = start.elapsed();
         assert!((TIMEOUT..TIMEOUT * 2).contains(&waited), "{waited:?}");
 
         stalls.store(false, Ordering::Relaxed);
-        credentials.headers(Extensions::new()).await.unwrap();
+        credentials.headers().await.unwrap();
         stalls.store(true, Ordering::Relaxed);
-        credentials.headers(Extensions::new()).await.unwrap_err();
+        credentials.headers().await.unwrap_err();
         assert!(start.elapsed() >= waited + TIMEOUT);
 
-        assert_eq!(credentials.try_universe_domain().await.unwrap(), None);
+        assert_eq!(credentials.universe_domain().await, None);
     });
 }

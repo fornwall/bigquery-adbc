@@ -6,7 +6,7 @@ use serde_json::Value;
 use super::*;
 use crate::config::credentials::base_credentials;
 use crate::config::document::ambient_file_credentials;
-use crate::test_support::credentials::{authorized_user_json, headers, token_grant};
+use crate::test_support::credentials::{authorized_user_json, token_grant};
 use crate::test_support::errors::assert_failure;
 use crate::test_support::http::capture_requests;
 
@@ -54,7 +54,7 @@ fn user_refreshes_send_the_configured_scopes() {
             } else {
                 ClientConfiguration::build(&config).unwrap().credentials
             };
-            runtime.block_on(headers(&credentials)).unwrap();
+            runtime.block_on(credentials.headers()).unwrap();
             assert_eq!(
                 server.served(1)[0].body.get("scope").and_then(Value::as_str),
                 expected.map(|scopes| scopes.replace(',', " ")).as_deref(),
@@ -75,8 +75,8 @@ fn refused_scopes_are_named() {
     let mut config = user_authentication_via(&endpoint, true);
     config.impersonation.scopes = list(DBT_SCOPES);
     let credentials = ClientConfiguration::build(&config).unwrap().credentials;
-    let source = runtime.block_on(headers(&credentials)).unwrap_err();
-    let error = crate::error::credentials_error("query failed", &source);
+    let failure = runtime.block_on(credentials.headers()).unwrap_err();
+    let error = crate::error::credentials_error("query failed", &failure);
     assert_failure(&error, Status::Unauthenticated, &[&DBT_SCOPES.replace(',', ", ")]);
     server.served(2);
 }
@@ -130,7 +130,7 @@ fn target_scopes_do_not_restrict_the_source_token() {
         settings.impersonation.scopes = list(DRIVE_SCOPE);
         settings.scopes = list(explicit);
         let (source, _) = base_credentials(&settings).unwrap();
-        let headers = runtime.block_on(headers(&source)).unwrap();
+        let headers = runtime.block_on(source.headers()).unwrap();
         assert_jwt_scopes(headers[http::header::AUTHORIZATION].to_str().unwrap(), expected);
     }
 }

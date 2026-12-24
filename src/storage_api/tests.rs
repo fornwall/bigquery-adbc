@@ -1,13 +1,12 @@
 use std::sync::Arc;
 
-use google_cloud_gax::error::rpc::Code;
 use http::{HeaderMap, StatusCode};
 use prost::Message as _;
 
 use super::transport::{destination, http_status};
 use super::*;
 use crate::clients::test_config;
-use crate::config::ClientConfiguration;
+use crate::config::{ClientConfiguration, Credentials};
 use crate::lock;
 use crate::options::AuthenticationType;
 use crate::runtime::new_runtime;
@@ -564,8 +563,8 @@ fn only_a_private_host_is_replaced_in_the_request() {
 
 /// A client that takes 127.0.0.1 for a private host, and `endpoint` for what its requests name.
 fn private_client(endpoint: String) -> StorageClient {
-    let credentials = google_cloud_auth::credentials::anonymous::Builder::new().build();
-    StorageClient::connecting_to(Some("127.0.0.1".to_owned()), endpoint, credentials, "test").unwrap()
+    let host = Some("127.0.0.1".to_owned());
+    StorageClient::connecting_to(host, endpoint, Credentials::anonymous(), "test").unwrap()
 }
 
 /// The connection goes to the private host, while the request still names the service.

@@ -11,15 +11,16 @@ use std::sync::Arc;
 
 use adbc_core::error::{Error, Result, Status};
 use google_cloud_auth::credentials::{
-    Credentials, external_account, external_account_authorized_user, impersonated, mds, service_account, user_account,
+    Credentials as LibraryCredentials, external_account, external_account_authorized_user, impersonated, mds,
+    service_account, user_account,
 };
 use serde_json::Value;
 
-use super::DatabaseConfig;
 use super::credentials::{scope_list, with};
 use super::endpoints::{GOOGLE_APIS, OAUTH, plain_authority};
 use super::exchange::token_exchange;
 use super::external_account::impersonation_principal;
+use super::{Credentials, DatabaseConfig};
 use crate::error::{ADC_REMEDY, TokenSource, chain, error, invalid_argument, unreadable_file};
 use crate::identifiers::ProjectIdentifier;
 use crate::options::{AuthenticationType, BigQueryDatabaseOption as O, CredentialsType, StringEnum as _, enum_names};
@@ -303,7 +304,7 @@ fn principal(document: &Value) -> Option<Arc<str>> {
 }
 
 /// Builds the credentials `document` describes, or says why they cannot be.
-pub(super) fn build(settings: &DatabaseConfig, document: &Value) -> std::result::Result<Credentials, String> {
+pub(super) fn build(settings: &DatabaseConfig, document: &Value) -> std::result::Result<LibraryCredentials, String> {
     let quota = settings.quota_project.as_deref();
     let scopes = scope_list(settings.configured_scopes());
     let name = text(document, "type").unwrap_or_default();

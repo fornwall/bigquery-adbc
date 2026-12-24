@@ -6,18 +6,16 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use adbc_core::CancelHandle as _;
 use adbc_core::error::{Error, Result, Status};
 use bytes::Bytes;
-use google_cloud_auth::credentials::{CacheableResource, Credentials, CredentialsProvider, EntityTag};
-use google_cloud_gax::error::CredentialsError;
-use http::HeaderMap;
 use serde_json::{Value as JsonValue, json};
 
 use super::{JOB_SEARCH_CLOCK_SKEW, JOB_SEARCH_TIMEOUT, JobRequest, QueryAnswer, SubmittedJob};
 use crate::cancellation::{Cancellation, OperationCancelHandle, UNCANCELLABLE};
-use crate::error::{DETAIL_JOB_ID, JobVerdict, job_verdict};
+use crate::error::{CredentialFailure, DETAIL_JOB_ID, JobVerdict, job_verdict};
 use crate::rest::client::RestClient;
 use crate::rest::jobs::JobReference;
 use crate::test_support::UNREACHABLE_ENDPOINT;
 use crate::test_support::cancellation::{job_client, operation_at};
+use crate::test_support::credentials::minted_by;
 use crate::test_support::errors::assert_detail;
 use crate::test_support::http::{CapturedRequest, CapturedServer, capture_requests_responding, error_body};
 
@@ -566,44 +564,14 @@ fn an_unauthenticated_submission_created_no_job() {
     script.played();
 }
 
-/// Credentials whose token requests, counted from zero, are answered by the closure.
-struct Minting<F> {
-    requests: Arc<AtomicUsize>,
-    mint: F,
-}
-
-impl<F> std::fmt::Debug for Minting<F> {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str("Minting")
-    }
-}
-
-impl<F> CredentialsProvider for Minting<F>
-where
-    F: Fn(usize) -> std::result::Result<(), CredentialsError> + Send + Sync + 'static,
-{
-    async fn headers(
-        &self,
-        _extensions: http::Extensions,
-    ) -> std::result::Result<CacheableResource<HeaderMap>, CredentialsError> {
-        (self.mint)(self.requests.fetch_add(1, Ordering::Relaxed))?;
-        Ok(CacheableResource::New {
-            entity_tag: EntityTag::new(),
-            data: HeaderMap::new(),
-        })
-    }
-}
-
-/// A client that asks `mint` for its tokens, and the number of times it has.
+/// A client that asks `mint` for its tokens, counted from zero, and the number of times it has.
 fn minting_client(
     endpoint: &str,
-    mint: impl Fn(usize) -> std::result::Result<(), CredentialsError> + Send + Sync + 'static,
+    mint: impl Fn(usize) -> std::result::Result<(), CredentialFailure> + Send + Sync + 'static,
 ) -> (RestClient, Arc<AtomicUsize>) {
     let requests = Arc::<AtomicUsize>::default();
-    let credentials = Credentials::from(Minting {
-        requests: requests.clone(),
-        mint,
-    });
+    let counted = requests.clone();
+    let credentials = minted_by(move || std::future::ready(mint(counted.fetch_add(1, Ordering::Relaxed))));
     (RestClient::for_test_with(credentials, endpoint), requests)
 }
 

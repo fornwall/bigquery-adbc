@@ -4,11 +4,11 @@ use std::sync::Arc;
 
 use adbc_core::error::Result;
 use bytes::Bytes;
-use google_cloud_auth::credentials::{Credentials, anonymous};
 use reqwest::StatusCode;
 
 use crate::cancellation::{Cancellation, Operation};
 use crate::clients::ClientState;
+use crate::config::Credentials;
 use crate::query::ExecutionContext;
 use crate::rest::client::{RestClient, USER_AGENT};
 use crate::rest::request::Request;
@@ -17,7 +17,7 @@ use crate::runtime::{SharedRuntime, new_runtime};
 impl RestClient {
     /// An anonymous client on `endpoint` that waits for nothing.
     pub(crate) fn for_test(endpoint: &str) -> Self {
-        Self::for_test_with(anonymous::Builder::new().build(), endpoint)
+        Self::for_test_with(Credentials::anonymous(), endpoint)
     }
 
     /// [`Self::for_test`], with `credentials`.

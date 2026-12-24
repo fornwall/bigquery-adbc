@@ -9,7 +9,6 @@ use std::time::Duration;
 
 use adbc_core::error::{Error, Result, Status};
 use bytes::Bytes;
-use google_cloud_gax::error::rpc::Code;
 
 use crate::cancellation::Operation;
 use crate::diag::diag;
@@ -18,7 +17,7 @@ use crate::error::{
 };
 use crate::rest::retry::Schedule;
 use crate::storage_api::{
-    AppendRowsResponse, Appends, Retries, RowError, RpcError, StorageClient, StorageError, retrying,
+    AppendRowsResponse, Appends, Code, Retries, RowError, RpcError, StorageClient, StorageError, retrying,
 };
 
 /// How much may be unacknowledged at once. Every append keeps its batch until it is acknowledged,

@@ -1,7 +1,6 @@
 //! One authenticated request, sent once. [`RestClient::call`] sends it for as often as it takes.
 
 use adbc_core::error::Result;
-use google_cloud_auth::credentials::CacheableResource;
 use http_body::Body as _;
 use tokio::time::Instant;
 
@@ -143,14 +142,9 @@ impl RestClient {
             None => None,
         };
         let headers = operation
-            .wait(self.credentials.headers(http::Extensions::new()))
+            .wait(self.credentials.headers())
             .await?
             .map_err(|source| credentials_error("failed to authenticate", &source))?;
-        let CacheableResource::New { data: headers, .. } = headers else {
-            return Err(driver_defect(format_args!(
-                "BigQuery credentials returned no headers for a fresh request"
-            )));
-        };
         // A media upload has no whole-request deadline, so it is bounded by its progress instead.
         let progress = (timeout == TimeoutBudget::MediaUpload).then(UploadProgress::start);
         let mut builder = self

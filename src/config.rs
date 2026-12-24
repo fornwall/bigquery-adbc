@@ -8,10 +8,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use adbc_core::error::Result;
-use google_cloud_auth::credentials::Credentials;
 
 pub(crate) use crate::config::endpoints::ServiceEndpoints;
 use crate::config::external_account::ExternalAccountConfig;
+pub(crate) use crate::config::token::Credentials;
 use crate::error::invalid_argument;
 use crate::identifiers::ProjectIdentifier;
 use crate::options::{AuthenticationType, BigQueryDatabaseOption, CredentialsType, StringEnum as _, quoted_list};
@@ -79,10 +79,7 @@ pub(crate) struct DatabaseConfig {
     pub(crate) hidden_objects: crate::connection::HiddenObjects,
 }
 
-/// One cloneable credential value and the endpoints paired with it.
-///
-/// `Credentials::clone` shares the provider and token cache, so every client built from this
-/// value shares one credential state instead of loading ADC again.
+/// The credentials every client of a database shares, and the endpoints paired with them.
 #[derive(Clone, Debug)]
 pub(crate) struct ClientConfiguration {
     pub(crate) credentials: Credentials,
@@ -223,6 +220,7 @@ pub(crate) mod document;
 pub(crate) mod endpoints;
 mod exchange;
 pub(crate) mod external_account;
+mod token;
 
 #[cfg(test)]
 mod tests;

@@ -53,14 +53,8 @@ fn empty_credential_options_are_unset() {
         (Key::ImpersonationTargetPrincipal, ""),
     ]);
     let configuration = database.clients().configuration(&database.runtime).unwrap();
-    let headers = database
-        .runtime
-        .block_on(configuration.credentials.headers(http::Extensions::new()))
-        .unwrap();
-    let google_cloud_auth::credentials::CacheableResource::New { data, .. } = headers else {
-        panic!("expected new headers from a fresh request");
-    };
-    assert_eq!(data.get(http::header::AUTHORIZATION), None, "{data:?}");
+    let headers = database.runtime.block_on(configuration.credentials.headers()).unwrap();
+    assert_eq!(headers.get(http::header::AUTHORIZATION), None, "{headers:?}");
     assert_eq!(configuration.execution_principal, None);
 }
 

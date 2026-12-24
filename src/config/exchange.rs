@@ -13,11 +13,11 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use adbc_core::error::Result;
-use google_cloud_auth::credentials::{CacheableResource, Credentials, CredentialsProvider};
+use google_cloud_auth::credentials::{CacheableResource, Credentials as LibraryCredentials, CredentialsProvider};
 use google_cloud_gax::error::CredentialsError;
 use http::{Extensions, HeaderMap};
 
-use super::DatabaseConfig;
+use super::{Credentials, DatabaseConfig};
 use crate::diag::diag;
 use crate::error::{TokenSource, redacted, token_service_outage};
 use crate::lock;
@@ -35,26 +35,26 @@ const REBUILD_TIMEOUT: Duration = Duration::from_secs(30);
 pub(super) fn token_exchange(
     settings: &DatabaseConfig,
     source: TokenSource,
-    mut build: impl FnMut(&DatabaseConfig) -> Result<Credentials> + Send + 'static,
+    mut build: impl FnMut(&DatabaseConfig) -> Result<LibraryCredentials> + Send + 'static,
 ) -> Result<Credentials> {
     let credentials = build(settings)?;
     let rebuilt = settings.clone();
-    Ok(Credentials::from(TokenExchange {
+    Ok(Credentials(LibraryCredentials::from(TokenExchange {
         current: Arc::new(Mutex::new((0, credentials))),
         build: Arc::new(tokio::sync::Mutex::new(move || build(&rebuilt))),
         source,
         scopes: settings.configured_scopes().into(),
         stalled: AtomicBool::new(false),
-    }))
+    })))
 }
 
 struct TokenExchange {
     /// The credential and how many came before it, so that requests refused together build one
     /// replacement between them. Locked only to read or replace it.
-    current: Arc<Mutex<(u64, Credentials)>>,
+    current: Arc<Mutex<(u64, LibraryCredentials)>>,
     /// Locked until a build is done, even if the request that wanted it has given up, so that one
     /// that hangs never has a second one hanging beside it.
-    build: Arc<tokio::sync::Mutex<dyn FnMut() -> Result<Credentials> + Send>>,
+    build: Arc<tokio::sync::Mutex<dyn FnMut() -> Result<LibraryCredentials> + Send>>,
     source: TokenSource,
     scopes: Box<[Arc<str>]>,
     /// Whether the last request timed out. Until one succeeds, the next ones only look for a token
@@ -71,7 +71,7 @@ impl fmt::Debug for TokenExchange {
 impl TokenExchange {
     /// What to ask after credential number `refused` failed permanently, or `None` if it cannot be
     /// built again. The next request then tries that once more.
-    async fn replace(&self, refused: u64) -> Option<Credentials> {
+    async fn replace(&self, refused: u64) -> Option<LibraryCredentials> {
         let mut build = self.build.clone().lock_owned().await;
         let (number, credentials) = lock(&self.current).clone();
         if number != refused {
@@ -92,7 +92,7 @@ impl TokenExchange {
 
     async fn request(
         &self,
-        credentials: &Credentials,
+        credentials: &LibraryCredentials,
         extensions: Extensions,
     ) -> std::result::Result<CacheableResource<HeaderMap>, CredentialsError> {
         let limit = if self.stalled.load(Ordering::Relaxed) {
@@ -102,7 +102,7 @@ impl TokenExchange {
         };
         let answer = tokio::time::timeout(limit, credentials.headers(extensions)).await;
         self.stalled.store(answer.is_err(), Ordering::Relaxed);
-        answer.unwrap_or_else(|_| Err(token_service_outage("the token request timed out")))
+        answer.unwrap_or_else(|_| Err(token_service_outage("the token request timed out").into()))
     }
 }
 
@@ -118,7 +118,7 @@ impl CredentialsProvider for TokenExchange {
         {
             answer = self.request(&replacement, extensions).await;
         }
-        answer.map_err(|failure| redacted(failure, self.source, &self.scopes))
+        answer.map_err(|failure| redacted(&failure, self.source, &self.scopes).into())
     }
 
     /// Only a metadata-server credential asks the network here. A failed or stalled lookup reports no

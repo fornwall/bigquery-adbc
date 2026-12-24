@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::test_support::cancellation::cancellation_at;
+use crate::test_support::credentials::minted_by;
 use crate::test_support::http::{CapturedRequest, capture_requests, job_reference, mock_listener, ok, retire};
 
 fn assert_no_request(listener: TcpListener) {
@@ -22,27 +23,6 @@ fn submit_query(execution: Execution<'_>) -> Error {
     let submission = execution.submit_query(&plan, "request");
     let failure = execution.context.runtime.block_on(submission).unwrap_err();
     failure.into_error("test")
-}
-
-#[derive(Debug)]
-struct CancelDuringCredentials(Arc<Cancellation>);
-
-impl CredentialsProvider for CancelDuringCredentials {
-    async fn headers(
-        &self,
-        _extensions: http::Extensions,
-    ) -> std::result::Result<CacheableResource<HeaderMap>, google_cloud_gax::error::CredentialsError> {
-        OperationCancelHandle(self.0.clone())
-            .try_cancel()
-            .expect("the test operation is active");
-        // Make cancellation win the orchestration select before credentials become ready.
-        // An incorrectly detached request would resume here and issue its first POST.
-        tokio::task::yield_now().await;
-        Ok(CacheableResource::New {
-            entity_tag: EntityTag::new(),
-            data: HeaderMap::new(),
-        })
-    }
 }
 
 /// The race against cancellation is biased, so a cancelled operation never polls the request.
@@ -91,7 +71,17 @@ fn cancellation_during_credentials_sends_no_request() {
     let context = ExecutionContext::for_test(&endpoint);
     let cancellation = cancellation_at(&context.runtime, &endpoint);
     let operation = cancellation.begin();
-    let client = RestClient::for_test_with(Credentials::from(CancelDuringCredentials(cancellation)), &endpoint);
+    let credentials = minted_by(move || {
+        let canceller = OperationCancelHandle(cancellation.clone());
+        async move {
+            canceller.try_cancel().expect("the test operation is active");
+            // Make cancellation win the orchestration select before credentials become ready.
+            // An incorrectly detached request would resume here and issue its first POST.
+            tokio::task::yield_now().await;
+            Ok(())
+        }
+    });
+    let client = RestClient::for_test_with(credentials, &endpoint);
 
     let progress = ExecutionProgress::default();
     let failure = submit_query(Execution {

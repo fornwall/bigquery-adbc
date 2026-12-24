@@ -235,8 +235,8 @@ fn credentials_tell_their_universe() {
         let mut settings = json_credentials(&document);
         settings.allow_untrusted_endpoint = true;
         let configuration = ClientConfiguration::build(&settings).unwrap();
-        let universe = configuration.credentials.try_universe_domain().now_or_never();
-        let universe = universe.expect("a universe needing no request").unwrap();
+        let universe = configuration.credentials.universe_domain().now_or_never();
+        let universe = universe.expect("a universe needing no request");
         assert_eq!(universe.as_deref().unwrap_or(DEFAULT), expected, "{document}");
     }
 }

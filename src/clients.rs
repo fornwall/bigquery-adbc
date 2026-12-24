@@ -97,12 +97,11 @@ impl ClientState {
     /// prevent unrelated results or new sessions from progressing. Credentials remain shared.
     ///
     /// The default endpoint must not see the token of another universe: a Google Cloud of its own,
-    /// whose APIs are not under `googleapis.com`. Only the metadata server's credentials ask the
-    /// network for theirs, and the auth library remembers the answer.
+    /// whose APIs are not under `googleapis.com`.
     pub(crate) async fn read_client(&self, runtime: &SharedRuntime) -> Result<StorageClient> {
         let configuration = self.configuration(runtime)?;
         if configuration.endpoints.storage.is_none()
-            && let Ok(Some(universe)) = configuration.credentials.try_universe_domain().await
+            && let Some(universe) = configuration.credentials.universe_domain().await
             && universe != "googleapis.com"
         {
             return Err(invalid_argument(
@@ -280,8 +279,6 @@ mod tests {
     use adbc_core::CancelHandle as _;
     use adbc_core::error::{Result, Status};
     use adbc_core::options::IngestMode;
-    use google_cloud_auth::credentials::{CacheableResource, Credentials, CredentialsProvider};
-    use google_cloud_gax::error::CredentialsError;
 
     use super::{ClientState, DATASET_LOCATION_CACHE_ENTRIES, test_config};
     use crate::cancellation::{Operation, OperationCancelHandle, UNCANCELLABLE};
@@ -297,23 +294,6 @@ mod tests {
     /// credentials.
     #[test]
     fn a_cancel_ends_the_question_for_the_universe() {
-        #[derive(Debug)]
-        struct Stalled(Arc<tokio::sync::Notify>);
-
-        impl CredentialsProvider for Stalled {
-            async fn headers(
-                &self,
-                _: http::Extensions,
-            ) -> std::result::Result<CacheableResource<http::HeaderMap>, CredentialsError> {
-                Err(CredentialsError::from_msg(false, "the universe comes first"))
-            }
-
-            async fn try_universe_domain(&self) -> std::result::Result<Option<String>, CredentialsError> {
-                self.0.notify_one();
-                std::future::pending().await
-            }
-        }
-
         fn read(runtime: &SharedRuntime, state: &Arc<ClientState>, operation: &Operation) -> Result<()> {
             use crate::storage_read::{ResultTable, Unopened};
 
@@ -359,7 +339,7 @@ mod tests {
             let asked = Arc::new(tokio::sync::Notify::new());
             let state = ClientState::for_test();
             let configuration = ClientConfiguration {
-                credentials: Credentials::from(Stalled(asked.clone())),
+                credentials: crate::test_support::credentials::of_unanswered_universe(asked.clone()),
                 execution_principal: None,
                 endpoints: ServiceEndpoints::default(),
             };

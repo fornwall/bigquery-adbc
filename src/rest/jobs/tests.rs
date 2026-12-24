@@ -6,7 +6,7 @@ use serde_json::json;
 use super::{JobReference, JobRequest, QueryResultsRead, RestClient};
 use crate::cancellation::UNCANCELLABLE;
 use crate::test_support::cancellation::job_client;
-use crate::test_support::credentials::{authorized_user_json, token_grant};
+use crate::test_support::credentials::{of_user, token_grant};
 use crate::test_support::errors::assert_failure;
 use crate::test_support::http::{capture_requests, error_body, ok};
 
@@ -137,11 +137,7 @@ fn a_cancel_uses_refreshed_credentials() {
     let (token_endpoint, tokens) = capture_requests(["submission-token", "refreshed-token"].map(token_grant).into());
     let (endpoint, requests) = capture_requests(vec![ok(submitted), ok(json!({}))]);
     crate::test_support::block_on_paused_clock(async {
-        let credentials = google_cloud_auth::credentials::user_account::Builder::new(authorized_user_json())
-            .with_token_uri(format!("{token_endpoint}/token"))
-            .build()
-            .unwrap();
-        let client = RestClient::for_test_with(credentials, &endpoint);
+        let client = RestClient::for_test_with(of_user(&format!("{token_endpoint}/token")), &endpoint);
         // Retain the cancellation client before submission; both clones must share refreshes.
         let cancellation_client = client.clone();
         let reference = JobReference::new("billing/project", Some("EU"), "refresh-job".to_owned());

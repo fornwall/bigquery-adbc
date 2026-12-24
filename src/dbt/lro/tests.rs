@@ -3,9 +3,6 @@ use std::time::Duration;
 
 use adbc_core::CancelHandle as _;
 use adbc_core::error::Status;
-use google_cloud_auth::credentials::{CacheableResource, Credentials, CredentialsProvider, EntityTag};
-use google_cloud_gax::error::CredentialsError;
-use http::{Extensions, HeaderMap};
 use serde_json::{Value as JsonValue, json};
 use tokio::sync::Notify;
 use tokio::time::Instant;
@@ -19,6 +16,7 @@ use crate::rest::retry::{MAX_ATTEMPTS, Schedule};
 use crate::runtime::SharedRuntime;
 use crate::test_support::UNREACHABLE_ENDPOINT;
 use crate::test_support::cancellation::operation;
+use crate::test_support::credentials::minted_by;
 use crate::test_support::errors::{assert_failure, assert_message_omits};
 use crate::test_support::http::{capture_requests, error_body, ok};
 
@@ -208,20 +206,6 @@ fn a_remote_cancel_says_what_became_of_the_work() {
     }
 }
 
-/// Credentials that hold every request in its token mint until the test releases them.
-#[derive(Debug)]
-struct HeldToken(Arc<Notify>);
-
-impl CredentialsProvider for HeldToken {
-    async fn headers(&self, _extensions: Extensions) -> Result<CacheableResource<HeaderMap>, CredentialsError> {
-        self.0.notified().await;
-        Ok(CacheableResource::New {
-            entity_tag: EntityTag::default(),
-            data: HeaderMap::new(),
-        })
-    }
-}
-
 /// Nothing exists while a request mints its token, so a cancel stops even a submission there. The
 /// token arrives late enough that a request outliving the cancel would go on to send.
 #[test]
@@ -229,7 +213,15 @@ fn a_cancel_during_the_token_mint_sends_nothing() {
     for (replayable, run_to_answer) in [(true, false), (true, true), (false, true)] {
         let (runtime, _cancellation, operation, _) = fixture();
         let token = Arc::new(Notify::new());
-        let client = RestClient::for_test_with(Credentials::from(HeldToken(token.clone())), UNREACHABLE_ENDPOINT);
+        let released = token.clone();
+        let credentials = minted_by(move || {
+            let released = released.clone();
+            async move {
+                released.notified().await;
+                Ok(())
+            }
+        });
+        let client = RestClient::for_test_with(credentials, UNREACHABLE_ENDPOINT);
         let (endpoint, server) = capture_requests(vec![ok(json!({"name": "operations/1"}))]);
         let poller = test_poller(&operation, &client, &endpoint);
         let url = format!("{endpoint}/v1/submit");

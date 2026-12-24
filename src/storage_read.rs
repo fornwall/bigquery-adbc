@@ -11,7 +11,6 @@ use adbc_core::error::{Error, Status};
 use arrow_array::RecordBatchReader;
 use arrow_schema::{ArrowError, SchemaRef};
 use bytes::Bytes;
-use google_cloud_gax::error::rpc::Code;
 
 use crate::arrow_ipc_bigquery::reader::{decode_record_batch_message, decode_schema};
 use crate::cancellation::Operation;
@@ -22,7 +21,7 @@ use crate::rest::jobs::JobReference;
 use crate::rest::metadata::TableId;
 use crate::rest::model::TableReference;
 use crate::runtime::{SharedRuntime, run_bounded_result_work};
-use crate::storage_api::{ReadRowsResponse, ReadSession, Responses, Retries, RpcError, StorageClient, retrying};
+use crate::storage_api::{Code, ReadRowsResponse, ReadSession, Responses, Retries, RpcError, StorageClient, retrying};
 use reshape::{check_schema, reshape};
 
 mod reshape;

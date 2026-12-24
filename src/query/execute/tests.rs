@@ -6,12 +6,10 @@ use std::time::Duration;
 
 use adbc_core::CancelHandle as _;
 use adbc_core::error::Status;
-use google_cloud_auth::credentials::{CacheableResource, Credentials, CredentialsProvider, EntityTag};
-use http::HeaderMap;
 use serde_json::json;
 
 use super::*;
-use crate::cancellation::{Cancellation, OperationCancelHandle, UNCANCELLABLE};
+use crate::cancellation::{OperationCancelHandle, UNCANCELLABLE};
 use crate::error::DETAIL_JOB_ERROR_REASON;
 use crate::options::QueryPriority;
 use crate::query::StatementQueryOptions;

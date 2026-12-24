@@ -4,7 +4,6 @@ use serde_json::json;
 
 use super::*;
 use crate::config::document::application_default_credentials;
-use crate::test_support::credentials::headers;
 use crate::test_support::http::{capture_requests, ok};
 
 /// Set in a child process, to what its case expects.
@@ -24,12 +23,12 @@ fn discover() -> String {
         Ok((credentials, None)) => credentials,
         Err(error) => return error.message,
     };
-    let headers = runtime.block_on(headers(&credentials)).unwrap();
+    let headers = runtime.block_on(credentials.headers()).unwrap();
     format!(
         "{:?} for {:?} in {}",
         headers[http::header::AUTHORIZATION].to_str().unwrap(),
         headers["x-goog-user-project"].to_str().unwrap(),
-        runtime.block_on(credentials.try_universe_domain()).unwrap().unwrap()
+        runtime.block_on(credentials.universe_domain()).unwrap()
     )
 }
 

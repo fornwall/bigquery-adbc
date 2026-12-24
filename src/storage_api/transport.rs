@@ -11,9 +11,6 @@ use std::time::Duration;
 
 use adbc_core::error::Result as AdbcResult;
 use bytes::{Buf as _, Bytes, BytesMut};
-use google_cloud_auth::credentials::{CacheableResource, Credentials};
-use google_cloud_gax::error::CredentialsError;
-use google_cloud_gax::error::rpc::Code;
 use http_body::{Body as _, Frame};
 use prost::Message;
 use reqwest::dns::{Addrs, Name, Resolve, Resolving};
@@ -22,9 +19,9 @@ use reqwest::{StatusCode, Url};
 use tokio::sync::mpsc;
 
 use super::messages::Fields;
-use super::status::Status;
-use crate::config::ServiceEndpoints;
-use crate::error::driver_defect;
+use super::status::{Code, Status};
+use crate::config::{Credentials, ServiceEndpoints};
+use crate::error::{CredentialFailure, driver_defect};
 use crate::rest::client::http_builder;
 
 /// How many unread bytes one call may have in flight, and all the calls on a connection together.
@@ -40,7 +37,7 @@ pub(super) const MESSAGE_LIMIT: usize = 256 << 20;
 #[derive(Debug)]
 pub(crate) enum RpcError {
     /// No access token could be obtained, so nothing was sent.
-    Credentials(CredentialsError),
+    Credentials(CredentialFailure),
     /// The connection or the call broke before the service reached a verdict.
     Transport(reqwest::Error),
     /// The call ended without a status.
@@ -149,11 +146,7 @@ impl StorageClient {
         body: reqwest::Body,
         silence: Duration,
     ) -> Result<Responses, RpcError> {
-        let credentials = self.credentials.headers(http::Extensions::new()).await;
-        let CacheableResource::New { data: credentials, .. } = credentials.map_err(RpcError::Credentials)? else {
-            // Only a request that names a cached version is answered without headers.
-            return Err(RpcError::Malformed);
-        };
+        let credentials = self.credentials.headers().await.map_err(RpcError::Credentials)?;
         let routing = format!("{field}={}", crate::rest::escape_url_component(value));
         let request = self
             .http
