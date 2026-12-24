@@ -131,11 +131,14 @@ if [ "$(git -C "$source_dir" rev-parse --verify --quiet HEAD)" != "$DBT_COMMIT" 
   git -C "$source_dir" apply "${patches[@]}"
 fi
 cp "$root/tools/dbt-build/Cargo.lock" "$source_dir/Cargo.lock"
+# dbt pins Rust 1.96. macOS 27 refuses to load the proc macros that it links, which fails as "can't
+# find crate" (rust-lang/rust#157750, fixed in Rust 1.98), so dbt is built with the driver's Rust.
+cp "$root/rust-toolchain.toml" "$source_dir/rust-toolchain.toml"
 
 dbt_date=$(git -C "$source_dir" show --no-patch --format=%cs HEAD)
 identifier="(modified with bigquery-adbc $driver_version) ${DBT_COMMIT:0:10} $dbt_date"
 
-# The patched checkout pins the toolchain, which rustup selects from the directory it runs in.
+# rustup selects the toolchain from the directory it runs in.
 (
   cd "$source_dir"
   rustup toolchain install
