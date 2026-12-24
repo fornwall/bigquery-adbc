@@ -372,59 +372,6 @@ fn converts_rich_logical_parameter_rows() {
     assert_eq!(ptype(&schema_parameters[0]).r#type, "RANGE");
 }
 
-#[test]
-fn converts_nested_parameter_rows() {
-    let integers = ListArray::from_iter_primitive::<Int64Type, _, _>(vec![Some(vec![Some(1), Some(2), Some(3)]), None]);
-    let fixed = FixedSizeListArray::from_iter_primitive::<Int64Type, _, _>(vec![Some(vec![Some(7), Some(8)]), None], 2);
-    let labels = Arc::new(StringArray::from(vec!["first", "ignored"])) as ArrayRef;
-    let flags = Arc::new(ListArray::from_iter_primitive::<Int64Type, _, _>(vec![
-        Some(vec![Some(4), Some(5)]),
-        Some(vec![Some(6)]),
-    ])) as ArrayRef;
-    let record = StructArray::new(
-        vec![
-            Arc::new(Field::new("label", DataType::Utf8, false)),
-            Arc::new(Field::new("values", flags.data_type().clone(), false)),
-        ]
-        .into(),
-        vec![labels, flags],
-        Some(NullBuffer::from(vec![true, false])),
-    );
-    let columns: Vec<(&str, ArrayRef)> = vec![
-        ("integers", Arc::new(integers)),
-        ("fixed", Arc::new(fixed)),
-        ("record", Arc::new(record)),
-    ];
-    let batch = RecordBatch::try_from_iter(columns).unwrap();
-
-    let parameters = parameters_for_row(&batch, 0, ParameterMode::Named).unwrap();
-    let array_type = json!({"type": "ARRAY", "arrayType": {"type": "INT64"}});
-    assert_eq!(json!(ptype(&parameters[0])), array_type);
-    assert_eq!(json!(ptype(&parameters[1])), array_type);
-    assert_eq!(
-        json!(ptype(&parameters[2])),
-        json!({
-            "type": "STRUCT", "structTypes": [
-                {"name": "label", "type": {"type": "STRING"}},
-                {"name": "values", "type": array_type}
-            ]
-        })
-    );
-    assert_eq!(
-        json!(parameters.iter().map(value).collect::<Vec<_>>()),
-        json!([
-            {"arrayValues": [{"value": "1"}, {"value": "2"}, {"value": "3"}]},
-            {"arrayValues": [{"value": "7"}, {"value": "8"}]},
-            {"structValues": {
-                "label": {"value": "first"},
-                "values": {"arrayValues": [{"value": "4"}, {"value": "5"}]}
-            }}
-        ])
-    );
-    let nulls = parameters_for_row(&batch, 1, ParameterMode::Named).unwrap();
-    assert_eq!(json!(nulls.iter().map(value).collect::<Vec<_>>()), json!([{}, {}, {}]));
-}
-
 /// A BigQuery array holds no NULL element, and BigQuery would take one in a parameter for an empty
 /// value. Arrow can hold it in the elements, in the values of a dictionary, or in a `NullArray`.
 #[test]
@@ -550,8 +497,10 @@ fn each_layout_binds_the_rows_that_a_slice_shows() {
     let (in_order, swapped) = (|| numbers([1, 2, 3, 4, 5, 6]), || numbers([3, 4, 1, 2, 5, 6]));
     let list = ListArray::new(item(), OffsetBuffer::from_lengths([2; 3]), in_order(), nulls());
     let labels: DictionaryArray<Int8Type> = vec![Some("a"), Some("b"), None].into_iter().collect();
-    let member = vec![Field::new("xs", list.data_type().clone(), true)].into();
-    let record = StructArray::new(member, vec![col(list.clone())], nulls());
+    let members = [("label", labels.data_type()), ("xs", list.data_type())];
+    let members = members.map(|(name, data_type)| Field::new(name, data_type.clone(), true));
+    let columns = vec![col(labels.clone()), col(list.clone())];
+    let record = StructArray::new(members.to_vec().into(), columns, nulls());
     let large_list = LargeListArray::new(item(), OffsetBuffer::from_lengths([2; 3]), in_order(), nulls());
     let view = ListViewArray::new(item(), vec![2, 0, 4].into(), vec![2; 3].into(), swapped(), nulls());
     let large_view = LargeListViewArray::new(item(), vec![2, 0, 4].into(), vec![2; 3].into(), swapped(), nulls());
@@ -566,23 +515,35 @@ fn each_layout_binds_the_rows_that_a_slice_shows() {
     ])
     .unwrap();
 
-    let bound = |label: &str, first: &str, second: &str| {
-        let list = json!({"arrayValues": [{"value": first}, {"value": second}]});
-        [json!({"value": label}), json!({"structValues": {"xs": list}}), list]
+    let of = |label, record, list: serde_json::Value| {
+        let mut parameters = vec![label, record];
+        parameters.resize(batch.num_columns(), list);
+        json!(parameters)
     };
-    let nothing = || json!({});
+    let list = json!({"type": "ARRAY", "arrayType": {"type": "INT64"}});
+    let string = json!({"type": "STRING"});
+    let record = json!([{"name": "label", "type": string}, {"name": "xs", "type": list}]);
+    let types = of(string, json!({"type": "STRUCT", "structTypes": record}), list);
+
+    let bound = |label: &str, first: &str, second: &str| {
+        let label = json!({"value": label});
+        let list = json!({"arrayValues": [{"value": first}, {"value": second}]});
+        let record = json!({"structValues": {"label": label, "xs": list}});
+        of(label, record, list)
+    };
     let expected = [
         bound("a", "1", "2"),
         bound("b", "3", "4"),
-        [nothing(), nothing(), nothing()],
+        of(json!({}), json!({}), json!({})),
     ];
     for start in 0..batch.num_rows() {
         let sliced = batch.slice(start, batch.num_rows() - start);
-        for (row, [label, record, list]) in expected[start..].iter().enumerate() {
+        for (row, expected) in expected[start..].iter().enumerate() {
             let parameters = parameters_for_row(&sliced, row, ParameterMode::Named).unwrap();
+            assert_eq!(json!(parameters.iter().map(ptype).collect::<Vec<_>>()), types);
             assert_eq!(
-                json!(parameters.iter().map(value).collect::<Vec<_>>()),
-                json!([label, record, list, list, list, list, list]),
+                &json!(parameters.iter().map(value).collect::<Vec<_>>()),
+                expected,
                 "row {row} of the batch sliced at {start}"
             );
         }
