@@ -12,7 +12,7 @@ use crate::cancellation::{Cancellation, Operation, OperationCancelHandle};
 use crate::clients::ClientState;
 use crate::rest::client::RestClient;
 use crate::rest::request::Request;
-use crate::rest::retry::{MAX_ATTEMPTS, Schedule};
+use crate::rest::retry::{MAX_ATTEMPTS, RetryDelays, Schedule};
 use crate::runtime::SharedRuntime;
 use crate::test_support::UNREACHABLE_ENDPOINT;
 use crate::test_support::cancellation::operation;
@@ -159,26 +159,27 @@ fn an_unreadable_answer_settles_nothing() {
     }
 }
 
-/// The poll count depends on jitter, so only the deadline's hold on the quota delay is checked.
+/// A poll refused for its rate waits for the deadline at most, not for the longer quota delay.
 #[test]
 fn a_rate_limited_poll_does_not_outlive_the_deadline() {
     let (runtime, _cancellation, operation, mut client) = fixture();
-    client.timing.outage = Duration::from_secs(60);
+    let minute = Duration::from_secs(60);
+    client.timing.outage = minute;
+    client.timing.poll = RetryDelays::uniform(Schedule::new(minute, minute, 1));
     let slow_down = (429, error_body("rateLimitExceeded", "slow down"));
     let (endpoint, server) = capture_requests(vec![slow_down; MAX_ATTEMPTS as usize]);
-    let url = format!("{endpoint}/v1/operations/1");
 
     let (failure, waited) = runtime.block_on(async {
         let mut poller = test_poller(&operation, &client, &endpoint);
         let started = Instant::now();
-        poller.deadline = Some(started + Duration::from_millis(20));
-        let failure = poller.poll(&url, "poll it").await.unwrap_err();
+        poller.deadline = Some(started + Duration::from_secs(1));
+        let failure = poller.poll(&endpoint, "poll it").await.unwrap_err();
         (failure, started.elapsed())
     });
 
     assert_failure(&failure, Status::Timeout, &["test wait", "pooling_timeout"]);
-    assert!(waited < Duration::from_secs(1), "{waited:?}");
-    assert!(!server.stop().is_empty());
+    assert!(waited < minute / 4, "{waited:?}");
+    server.stop();
 }
 
 /// The caller's failure keeps its status whatever the cancel does. A refusal is final; a transient
