@@ -25,6 +25,8 @@ Release notes for bigquery-adbc. The project is experimental and releases may br
   It used to say that this was unknown.
 - A Storage Read or Storage Write call that BigQuery ends with `CANCELLED` is repeated, as Google's
   clients do. The query or ingest used to fail as if you had cancelled it.
+- Processes restored from one snapshot, as with AWS Lambda SnapStart, give their queries different
+  IDs. The IDs could be the same, and BigQuery then ran only the first of two equal statements.
 
 ## [0.10.0] - 2026-12-22
 

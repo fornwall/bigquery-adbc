@@ -1,8 +1,9 @@
 //! The identity of a BigQuery job, in requests and in the service's answers.
 
 use std::collections::hash_map::RandomState;
-use std::hash::{BuildHasher, Hasher};
+use std::hash::BuildHasher;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::SystemTime;
 
 use adbc_core::error::Result;
 
@@ -99,16 +100,15 @@ pub(super) fn matches_project(requested: &str, returned: &str) -> bool {
 
 static ID_COUNTER: AtomicU64 = AtomicU64::new(0);
 
-/// A process-unique request or job ID: `prefix` plus 32 hex digits. `RandomState` is seeded per
-/// thread from the OS; the process ID is hashed too, so a child forked after initialization, which
-/// inherits the seed and the counter, does not repeat its parent's IDs. The counter half keeps IDs
-/// distinct within a process.
+/// A unique request or job ID: `prefix` plus 32 hex digits. The counter half keeps IDs distinct
+/// within a process. The other half is a hash that `RandomState` seeds per thread from the OS. A
+/// copy of the process inherits the seed and the counter, so the hash takes the process ID, which
+/// differs in a forked child, and the time, which differs between processes restored from one
+/// snapshot: BigQuery takes a statement whose ID repeats for a retry, and does not run it.
 pub(crate) fn next_identity(prefix: &str) -> String {
     let sequence = ID_COUNTER.fetch_add(1, Ordering::Relaxed);
-    let mut hash = RandomState::new().build_hasher();
-    hash.write_u32(std::process::id());
-    hash.write_u64(sequence);
-    format!("{prefix}{:016x}{sequence:016x}", hash.finish())
+    let hash = RandomState::new().hash_one((std::process::id(), SystemTime::now(), sequence));
+    format!("{prefix}{hash:016x}{sequence:016x}")
 }
 
 /// The job in `project_id` a 409 says already exists, with its location.
