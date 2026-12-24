@@ -101,13 +101,15 @@ fn size_of<'a>(column: &'a dyn Array, target: &'a DataType, limit: usize) -> Siz
         }
         (DataType::Struct(_), DataType::Struct(fields)) => size_of_all(column.as_struct().columns(), fields, limit),
         (DataType::Dictionary(_, _), DataType::Utf8 | DataType::Binary | DataType::List(_) | DataType::Struct(_)) => {
-            let value = size_of(column.as_any_dictionary().values().as_ref(), target, limit);
             let null = null_bytes(target, 1);
             downcast_dictionary_array!(
-                column => Box::new(move |rows| {
-                    let sizes = rows.map(|row| column.key(row).map_or(null, |key| value(key..key + 1)));
-                    add_up(0, sizes, limit)
-                }),
+                column => {
+                    let value = size_of(column.values(), target, limit);
+                    Box::new(move |rows| {
+                        let sizes = rows.map(|row| column.key(row).map_or(null, |key| value(key..key + 1)));
+                        add_up(0, sizes, limit)
+                    })
+                },
                 _ => unreachable!("the column has a dictionary data type"),
             )
         }
