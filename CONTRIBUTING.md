@@ -131,7 +131,7 @@ time with `scripts/run-one-live-test.sh`:
 | --- | --- |
 | `user_oauth` | User credentials as ADC |
 | `service_account_key` | `BIGQUERY_ADBC_SERVICE_ACCOUNT_KEY_FILE` set to the absolute path of a key. The account must be able to run queries. |
-| `storage_read_denied` | `BIGQUERY_ADBC_STORAGE_READ_DENIED_SERVICE_ACCOUNT` set to an account that you may impersonate and that may run queries but lacks `bigquery.readsessions.create` |
+| `storage_read_denied` | An account that you may impersonate and that may run queries but lacks `bigquery.readsessions.create`. It is `bigquery-adbc-no-readsession` in the test project, unless `BIGQUERY_ADBC_STORAGE_READ_DENIED_SERVICE_ACCOUNT` names another. |
 | `numeric_project` | `BIGQUERY_ADBC_PROJECT_NUMBER` set to the number of the test project |
 | `rapid_table_recreation` | Nothing more. It can fail because BigQuery [remembers the old table](https://issuetracker.google.com/issues/553199047). |
 | `sequential_databases_measurement` | `--nocapture`, to see the [measurement](docs/PERFORMANCE.md) |
