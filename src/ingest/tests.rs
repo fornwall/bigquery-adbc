@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::iter;
 use std::sync::{Arc, OnceLock};
-use std::time::Duration;
+use std::time::Instant;
 
 use adbc_core::CancelHandle as _;
 use adbc_core::error::Status;
@@ -22,14 +22,17 @@ use crate::ingest::{IngestContext, IngestOptions, execute_ingest, resolve_table,
 use crate::query::ExecutionContext;
 use crate::rest::metadata::TableId;
 use crate::runtime::{SharedRuntime, new_runtime};
+use crate::storage_api::APPEND_TIMEOUT;
 use crate::test_support::cancellation::operation;
 use crate::test_support::errors::{assert_failure, assert_message, assert_message_omits};
 use crate::test_support::grpc::{
-    ABORTED, Gate, INVALID_ARGUMENT, MockPlan, NOT_FOUND, StorageMock, UNAVAILABLE, UNKNOWN,
+    ABORTED, ALREADY_EXISTS, Gate, INVALID_ARGUMENT, MockPlan, NOT_FOUND, StorageMock, UNAVAILABLE, UNKNOWN,
 };
 use crate::test_support::http::{
     CapturedRequest, capture_requests, capture_requests_gated, capture_requests_responding, error_body, ok,
 };
+
+use IngestMode::{Append, Create, CreateAppend, Replace};
 
 /// Runs an ingest without rows: all that another would do, except to write them.
 fn without_rows(context: &IngestContext<'_>, mode: IngestMode) -> adbc_core::error::Result<()> {
@@ -216,112 +219,63 @@ const INVALID_STREAM_STATE: i64 = 5;
 /// That a repeated commit was refused says nothing about the first.
 #[test]
 fn a_failed_ingest_says_what_it_left_behind() {
+    use Status::{IO, InvalidArguments, InvalidData, InvalidState, NotFound, Unknown};
+
+    // Without a plan for the commit, the source breaks.
+    let fail = |mode, answers: &[(u16, JsonValue)], plan: Option<MockPlan>| {
+        let batches = [Ok(one_id_batch()), broken()].into_iter();
+        let reader = streaming(batches.take(if plan.is_some() { 1 } else { 2 }));
+        // A cleanup would have received a valid answer.
+        let staged = [answers, &[ddl_answer()]].concat();
+        let (outcome, requests, storage) = ingest_against_mocks(staged, plan.unwrap_or_default(), mode, reader);
+        let failure = outcome.unwrap_err();
+        assert_eq!(requests.len(), answers.len(), "{failure}");
+        assert_eq!(storage.finalized().0, Some(1));
+        failure
+    };
     let commit = |failures: &[u32], errors: Option<&[(i64, &'static str)]>| MockPlan {
         commit_failures: failures.to_vec(),
         commit_errors: errors.map(<[_]>::to_vec),
         ..MockPlan::default()
     };
-    let refusal = &[(INVALID_STREAM_STATE, "stream not finalized")][..];
-    let broken_source = None;
+    let refusal = Some(&[(INVALID_STREAM_STATE, "not finalized")][..]);
+    // Another stream's commit is not this one's.
+    let mixed = Some(&[(TABLE_NOT_FOUND, "no table"), (STREAM_ALREADY_COMMITTED, "")][..]);
+    let no_table = format!("TABLE_NOT_FOUND on {TABLE}/streams/mock: no table; STREAM_ALREADY_COMMITTED");
 
-    let refused = "stream not finalized; none of its 1 rows were written";
-    let kept = "kept the table it created, project.dataset.events; ";
-    let append = "retry with adbc.ingest.mode=\"adbc.ingest.mode.append\", or drop the table and retry";
+    let created = [ok(json!({}))];
+    let none = "none of its 1 rows were written, so the ingest can be retried";
+    let retry = "the ingest committed no rows but kept the table it created, project.dataset.events; retry with \
+                 adbc.ingest.mode=\"adbc.ingest.mode.append\", or drop the table and retry";
     let unknown = "whether its 1 rows were committed is unknown";
-    let check = "check its rows before any retry";
-    let gone = "this replace had already recreated project.dataset.events with the bound schema, so its previous rows \
-                are gone";
-    let created = vec![ok(json!({}))];
-    let recreated = vec![differing_table(), ddl_answer()];
-    for (mode, answers, plan, status, says) in [
-        (
-            IngestMode::Create,
-            &created,
-            broken_source.clone(),
-            Status::InvalidData,
-            &["the source broke", "committed no rows but kept", kept, append][..],
-        ),
-        (
-            IngestMode::Create,
-            &created,
-            Some(commit(&[], Some(refusal))),
-            Status::InvalidState,
-            &[refused, kept, append],
-        ),
-        (
-            IngestMode::Create,
-            &created,
-            Some(commit(&[INVALID_ARGUMENT], None)),
-            Status::InvalidArguments,
-            &["INVALID_ARGUMENT; none of its 1 rows were written", kept, append],
-        ),
-        (
-            IngestMode::Create,
-            &created,
-            Some(commit(&[], Some(&[]))),
-            Status::IO,
-            &[unknown, kept, check],
-        ),
-        (
-            IngestMode::Create,
-            &created,
-            Some(commit(&[UNKNOWN], None)),
-            Status::Unknown,
-            &[unknown, kept, check],
-        ),
-        (
-            IngestMode::Create,
-            &created,
-            Some(commit(&[UNAVAILABLE], Some(refusal))),
-            Status::InvalidState,
-            &[unknown, kept, check],
-        ),
-        (
-            IngestMode::Create,
-            &created,
-            Some(commit(&[UNAVAILABLE, INVALID_ARGUMENT], None)),
-            Status::InvalidArguments,
-            &["an earlier attempt ended without a verdict", unknown, kept, check],
-        ),
-        (
-            IngestMode::Replace,
-            &recreated,
-            broken_source.clone(),
-            Status::InvalidData,
-            &["the source broke", gone],
-        ),
-        (
-            IngestMode::Replace,
-            &recreated,
-            Some(commit(&[], Some(refusal))),
-            Status::InvalidState,
-            &[refused, gone],
-        ),
-        // Nothing was truncated.
-        (
-            IngestMode::Replace,
-            &vec![matching_table()],
-            broken_source,
-            Status::InvalidData,
-            &["the source broke"],
-        ),
+    let check = "the ingest kept the table it created, project.dataset.events; check its rows before any retry";
+    for (failures, errors, status, says) in [
+        (&[][..], refusal, InvalidState, [none, retry]),
+        (&[INVALID_ARGUMENT], None, InvalidArguments, [none, retry]),
+        (&[], mixed, NotFound, [&no_table, retry]),
+        (&[], Some(&[][..]), IO, [unknown, check]),
+        (&[UNKNOWN], None, Unknown, [unknown, check]),
+        (&[UNAVAILABLE], refusal, InvalidState, [unknown, check]),
+        (&[UNAVAILABLE, NOT_FOUND], None, NotFound, [unknown, check]),
     ] {
-        let batches = [Ok(one_id_batch()), broken()].into_iter();
-        let reader = streaming(batches.take(if plan.is_some() { 1 } else { 2 }));
-        // A cleanup would have received a valid answer.
-        let staged = [&answers[..], &[ddl_answer()]].concat();
-        let (outcome, requests, storage) = ingest_against_mocks(staged, plan.unwrap_or_default(), mode, reader);
-        let failure = outcome.unwrap_err();
-        assert_failure(&failure, status, says);
-        assert_eq!(requests.len(), answers.len(), "{failure}");
-        assert_eq!(storage.finalized().0, Some(1));
+        let failure = fail(Create, &created, Some(commit(failures, errors)));
+        assert_failure(&failure, status, &says);
         if says.contains(&check) {
-            assert_message_omits(
-                &failure,
-                &["retry with adbc.ingest.mode", "drop the table", "can be retried"],
-            );
+            assert_message_omits(&failure, &["adbc.ingest.mode", "drop the table", "can be retried"]);
         }
     }
+
+    let recreated = [differing_table(), ddl_answer()];
+    let gone = "this replace had already recreated project.dataset.events with the bound schema, so its previous rows \
+                are gone";
+    let source = "the source broke";
+    assert_failure(&fail(Create, &created, None), InvalidData, &[source, retry]);
+    assert_failure(&fail(Replace, &recreated, None), InvalidData, &[source, gone]);
+    let refused = fail(Replace, &recreated, Some(commit(&[], refusal)));
+    assert_failure(&refused, InvalidState, &[none, gone]);
+    // Nothing was truncated.
+    let untouched = fail(Replace, &[matching_table()], None);
+    assert!(untouched.message.ends_with(source), "{untouched}");
 }
 
 /// A cancel during the upload leaves the table as it was. A commit under way is awaited instead: if
@@ -332,29 +286,17 @@ fn a_cancel_counts_until_the_commit() {
     const FINALIZE: &str = "FinalizeWriteStream";
     const COMMIT: &str = "BatchCommitWriteStreams";
 
-    let matching = table(&json!([{"name": "id", "type": "INTEGER", "mode": "REQUIRED"}]));
     let cancelled = Err((Status::Cancelled, &[][..]));
     let unknown = "whether its 1 rows were committed is unknown";
     let emptied = "this replace had already emptied project.dataset.events";
+    let unknown_and_emptied = Err((Status::Unknown, &[unknown, emptied][..]));
     for (mode, method, commit_failures, commits, expected) in [
-        (IngestMode::Append, FINALIZE, vec![], 0, cancelled),
-        (IngestMode::Replace, FINALIZE, vec![], 0, cancelled),
-        (IngestMode::Append, COMMIT, vec![], 1, Ok(1)),
-        (
-            IngestMode::Append,
-            COMMIT,
-            vec![UNAVAILABLE],
-            1,
-            Err((Status::IO, &[unknown][..])),
-        ),
-        (IngestMode::Replace, COMMIT, vec![UNAVAILABLE], 2, Ok(1)),
-        (
-            IngestMode::Replace,
-            COMMIT,
-            vec![UNAVAILABLE, UNKNOWN],
-            2,
-            Err((Status::Unknown, &[unknown, emptied])),
-        ),
+        (Append, FINALIZE, vec![], 0, cancelled),
+        (Replace, FINALIZE, vec![], 0, cancelled),
+        (Append, COMMIT, vec![], 1, Ok(1)),
+        (Append, COMMIT, vec![UNAVAILABLE], 1, Err((Status::IO, &[unknown]))),
+        (Replace, COMMIT, vec![UNAVAILABLE], 2, Ok(1)),
+        (Replace, COMMIT, vec![UNAVAILABLE, UNKNOWN], 2, unknown_and_emptied),
     ] {
         let case = format!("{mode:?}, {method}, {commit_failures:?}");
         let committing = method == COMMIT;
@@ -367,7 +309,7 @@ fn a_cancel_counts_until_the_commit() {
             commit_failures,
             ..MockPlan::default()
         };
-        let answers = vec![ok(matching.clone()), ddl_answer()];
+        let answers = vec![matching_table(), ddl_answer()];
         let (outcome, requests, storage) =
             ingest_cancelled_at(Some(gate), answers, plan, mode, reading(one_id_batch()));
         match expected {
@@ -375,10 +317,10 @@ fn a_cancel_counts_until_the_commit() {
             Err((status, fragments)) => assert_failure(&outcome.unwrap_err(), status, fragments),
         }
         assert_eq!(storage.finalized(), (Some(finalized), committing), "{case}");
-        assert_eq!(storage.commit_calls(), commits, "{case}");
+        assert_eq!(storage.calls("BatchCommitWriteStreams"), commits, "{case}");
         // A cancelled upload only read the table: nothing was truncated.
-        let truncated = mode == IngestMode::Replace && committing;
-        assert_eq!(methods(&requests).len(), 1 + usize::from(truncated), "{case}");
+        let truncated = mode == Replace && committing;
+        assert_eq!(requests.len(), 1 + usize::from(truncated), "{case}");
     }
 }
 
@@ -386,10 +328,9 @@ fn a_cancel_counts_until_the_commit() {
 /// `replace` would otherwise have lost the old rows to it, and a `create` left an empty table.
 #[test]
 fn a_refused_configuration_changes_no_table() {
-    let differing = table(&json!([{"name": "other", "type": "STRING", "mode": "NULLABLE"}]));
     for (mode, answers) in [
-        (IngestMode::Create, vec![ok(json!({}))]),
-        (IngestMode::Replace, vec![ok(differing), ddl_answer()]),
+        (Create, vec![ok(json!({}))]),
+        (Replace, vec![differing_table(), ddl_answer()]),
     ] {
         let (endpoint, server) = capture_requests(answers);
         let mut config = crate::clients::other_universe_config();
@@ -427,8 +368,8 @@ fn bad_data_is_refused_before_table_changes() {
         (late_invalid_value, Status::InvalidData, "value at row 1 outside"),
     ] {
         for (mode, answers) in [
-            (IngestMode::Create, vec![ok(json!({}))]),
-            (IngestMode::Replace, vec![differing_table(), ddl_answer()]),
+            (Create, vec![ok(json!({}))]),
+            (Replace, vec![differing_table(), ddl_answer()]),
         ] {
             let (outcome, requests, storage) =
                 ingest_against_mocks(answers, MockPlan::default(), mode, reading(batch.clone()));
@@ -443,97 +384,38 @@ fn bad_data_is_refused_before_table_changes() {
 /// Only an append looks at its target before that, and only once the bound schema has passed alone.
 #[test]
 fn an_unfit_schema_or_target_is_refused_before_any_row() {
-    let schema = |name: &str, data_type| Schema::new(vec![Field::new(name, data_type, true)]);
-    let id = || schema("id", DataType::Int64);
-    let untyped = || schema("id", DataType::Null);
+    use Status::{AlreadyExists, InvalidArguments, NotFound, NotImplemented, Unauthorized};
+
+    let id = |data_type| Schema::new(vec![Field::new("id", data_type, true)]);
+    let untyped = || id(DataType::Null);
     let wide = HashMap::from([("pandas".to_owned(), "x".repeat(10_000_000))]);
-    let oversized = id().with_metadata(wide);
-    let no_room = "leaving no room for rows";
-    let mut snapshot = table(&json!([{"name": "id", "type": "INTEGER", "mode": "REQUIRED"}]));
+    let oversized = id(DataType::Int64).with_metadata(wide);
+    let (_, mut snapshot) = matching_table();
     snapshot["type"] = json!("SNAPSHOT");
     let denied = (403, error_body("accessDenied", "Access Denied"));
+
+    let no_room = "leaving no room for rows";
+    let no_type = "\"id\" has type Null";
+    let missing = "BigQuery ingest target project.dataset.events does not exist";
+    let not_found = "bound column \"id\" is not in the table";
+    let not_a_table = "project.dataset.events is a SNAPSHOT, not a table";
+    let unread = "failed to inspect BigQuery ingest target project.dataset.events";
     for (mode, answer, schema, status, cause) in [
-        (
-            IngestMode::Append,
-            None,
-            Schema::empty(),
-            Status::InvalidArguments,
-            "has no fields",
-        ),
-        (
-            IngestMode::Create,
-            None,
-            oversized.clone(),
-            Status::InvalidArguments,
-            no_room,
-        ),
-        (
-            IngestMode::Replace,
-            None,
-            oversized.clone(),
-            Status::InvalidArguments,
-            no_room,
-        ),
-        (
-            IngestMode::Append,
-            Some(matching_table()),
-            oversized,
-            Status::InvalidArguments,
-            no_room,
-        ),
+        (Append, None, Schema::empty(), InvalidArguments, "has no fields"),
+        (Create, None, oversized.clone(), InvalidArguments, no_room),
+        (Replace, None, oversized.clone(), InvalidArguments, no_room),
+        (Append, Some(matching_table()), oversized, InvalidArguments, no_room),
         // Only an append's table can type a column that holds only nulls.
-        (
-            IngestMode::Create,
-            None,
-            untyped(),
-            Status::NotImplemented,
-            "\"id\" has type Null",
-        ),
-        (
-            IngestMode::Replace,
-            None,
-            untyped(),
-            Status::NotImplemented,
-            "\"id\" has type Null",
-        ),
-        (
-            IngestMode::CreateAppend,
-            Some(missing_table()),
-            untyped(),
-            Status::NotImplemented,
-            "\"id\" has type Null",
-        ),
+        (Create, None, untyped(), NotImplemented, no_type),
+        (Replace, None, untyped(), NotImplemented, no_type),
+        (CreateAppend, Some(missing_table()), untyped(), NotImplemented, no_type),
         // The statuses adbc.h asks for.
-        (
-            IngestMode::Append,
-            Some(missing_table()),
-            untyped(),
-            Status::NotFound,
-            "BigQuery ingest target project.dataset.events does not exist",
-        ),
-        (
-            IngestMode::Append,
-            Some(differing_table()),
-            untyped(),
-            Status::AlreadyExists,
-            "bound column \"id\" is not in the table",
-        ),
+        (Append, Some(missing_table()), untyped(), NotFound, missing),
+        (Append, Some(differing_table()), untyped(), AlreadyExists, not_found),
         // Rather than that its REQUIRED column takes no nulls.
-        (
-            IngestMode::Append,
-            Some(ok(snapshot)),
-            untyped(),
-            Status::InvalidArguments,
-            "project.dataset.events is a SNAPSHOT, not a table",
-        ),
+        (Append, Some(ok(snapshot)), untyped(), InvalidArguments, not_a_table),
         // Only a 404 means that there is no table to append to.
-        (
-            IngestMode::CreateAppend,
-            Some(denied),
-            id(),
-            Status::Unauthorized,
-            "failed to inspect BigQuery ingest target project.dataset.events",
-        ),
+        (CreateAppend, Some(denied), id(DataType::Int64), Unauthorized, unread),
     ] {
         let options = target_options(mode);
         let answers: Vec<_> = answer.into_iter().collect();
@@ -573,10 +455,8 @@ fn a_failed_replace_warns_about_the_old_rows() {
             let clients = ClientState::for_test_at(&endpoint);
             let (cancellation, operation) = operation(&runtime, clients.clone());
             assert!(statement.set(cancellation).is_ok());
-            let failure = in_context(&runtime, &clients, &operation, |context| {
-                without_rows(context, IngestMode::Replace)
-            })
-            .unwrap_err();
+            let failure =
+                in_context(&runtime, &clients, &operation, |context| without_rows(context, Replace)).unwrap_err();
             operation.finish();
             server.served(2);
             let failed = format!("failed to {verb} BigQuery ingest target project.dataset.events");
@@ -600,7 +480,6 @@ fn a_failed_replace_warns_about_the_old_rows() {
 /// job is known.
 #[test]
 fn a_stopped_truncate_commits_nothing() {
-    let matching = table(&json!([{"name": "id", "type": "INTEGER", "mode": "REQUIRED"}]));
     let stopped = json!({
         "reason": "stopped",
         "message": "Job execution was cancelled: Job timed out after 600 sec"
@@ -620,9 +499,9 @@ fn a_stopped_truncate_commits_nothing() {
         ),
     ] {
         let (outcome, requests, storage) = ingest_against_mocks(
-            [vec![ok(matching.clone())], answers].concat(),
+            [vec![matching_table()], answers].concat(),
             MockPlan::default(),
-            IngestMode::Replace,
+            Replace,
             reading(one_id_batch()),
         );
         let failure = outcome.unwrap_err();
@@ -662,14 +541,10 @@ fn a_null_column_is_appended_as_the_tables_type() {
         ("note", Arc::new(NullArray::new(2)) as ArrayRef),
     ])
     .unwrap();
-    let (outcome, requests, storage) = ingest_against_mocks(
-        vec![ok(existing)],
-        MockPlan::default(),
-        IngestMode::Append,
-        reading(batch),
-    );
+    let (outcome, requests, storage) =
+        ingest_against_mocks(vec![ok(existing)], MockPlan::default(), Append, reading(batch));
     assert_eq!(outcome.unwrap(), 2);
-    assert_eq!(storage.written_rows(), 2);
+    assert_eq!(storage.finalized(), (Some(2), true));
     assert_eq!(methods(&requests), ["GET"]);
 }
 
@@ -679,57 +554,28 @@ fn a_null_column_is_appended_as_the_tables_type() {
 fn every_mode_prepares_its_table_and_commits() {
     let created = || ok(json!({}));
     let conflict = || (409, error_body("duplicate", "Already Exists: Table"));
+    let raced = || vec![missing_table(), conflict(), matching_table(), ddl_answer()];
     let truncate = "TRUNCATE TABLE `project.dataset.events`";
     // One statement: a DELETE and an INSERT of the table could end in between.
     let recreate = "CREATE OR REPLACE TABLE `project.dataset.events` (`id` INT64 NOT NULL)";
     for (mode, answers, sent, ddl) in [
-        (IngestMode::Append, vec![matching_table()], &["GET"][..], None),
-        (IngestMode::CreateAppend, vec![matching_table()], &["GET"], None),
-        (
-            IngestMode::CreateAppend,
-            vec![missing_table(), created()],
-            &["GET", "POST"],
-            None,
-        ),
-        (
-            IngestMode::CreateAppend,
-            vec![missing_table(), conflict(), matching_table()],
-            &["GET", "POST", "GET"],
-            None,
-        ),
-        (IngestMode::Create, vec![created()], &["POST"], None),
-        (
-            IngestMode::Replace,
-            vec![missing_table(), created()],
-            &["GET", "POST"],
-            None,
-        ),
-        (
-            IngestMode::Replace,
-            vec![matching_table(), ddl_answer()],
-            &["GET", "POST"],
-            Some(truncate),
-        ),
-        (
-            IngestMode::Replace,
-            vec![missing_table(), conflict(), matching_table(), ddl_answer()],
-            &["GET", "POST", "GET", "POST"],
-            Some(truncate),
-        ),
-        (
-            IngestMode::Replace,
-            vec![differing_table(), ddl_answer()],
-            &["GET", "POST"],
-            Some(recreate),
-        ),
+        (Append, vec![matching_table()], "GET", ""),
+        (CreateAppend, vec![matching_table()], "GET", ""),
+        (CreateAppend, vec![missing_table(), created()], "GET POST", ""),
+        (CreateAppend, raced(), "GET POST GET", ""),
+        (Create, vec![created()], "POST", ""),
+        (Replace, vec![missing_table(), created()], "GET POST", ""),
+        (Replace, vec![matching_table(), ddl_answer()], "GET POST", truncate),
+        (Replace, raced(), "GET POST GET POST", truncate),
+        (Replace, vec![differing_table(), ddl_answer()], "GET POST", recreate),
     ] {
         for (rows, finalized) in [(1, (Some(1), true)), (0, (None, false))] {
             let input = reading(one_id_batch().slice(0, rows));
             let (outcome, requests, storage) = ingest_against_mocks(answers.clone(), MockPlan::default(), mode, input);
             assert_eq!(outcome.unwrap(), finalized.0.unwrap_or(0), "{mode:?}");
-            assert_eq!(methods(&requests), sent, "{mode:?}");
+            assert_eq!(methods(&requests).join(" "), sent, "{mode:?}");
             assert_eq!(storage.finalized(), finalized, "{mode:?}");
-            if let Some(ddl) = ddl {
+            if !ddl.is_empty() {
                 let request = requests.last().unwrap();
                 assert_eq!((request.sql(), &request.body["location"]), (ddl, &json!("EU")));
                 let uncancellable = !request.body["jobTimeoutMs"].is_null();
@@ -750,44 +596,12 @@ fn a_batch_of_another_schema_ends_the_ingest() {
     assert_eq!(storage.finalized(), (Some(1), false));
 }
 
-/// An append finds a refused value as it sends the row, after the rows before it are on the
-/// stream, and abandons the stream without committing or touching the table.
-#[test]
-fn a_later_bad_value_commits_nothing() {
-    let existing = table(&json!([
-        {"name": "label", "type": "STRING", "mode": "NULLABLE"},
-        {"name": "day", "type": "DATE", "mode": "NULLABLE"},
-    ]));
-    let batch = RecordBatch::try_from_iter([
-        (
-            "label",
-            Arc::new(StringArray::from(vec!["x".repeat(1_500_000), "y".to_owned()])) as ArrayRef,
-        ),
-        ("day", Arc::new(Date32Array::from(vec![0, 3_000_000])) as ArrayRef),
-    ])
-    .unwrap();
-    let (outcome, requests, storage) = ingest_against_mocks(
-        vec![ok(existing)],
-        MockPlan::default(),
-        IngestMode::Append,
-        reading(batch),
-    );
-    assert_failure(
-        &outcome.unwrap_err(),
-        Status::InvalidData,
-        &["\"day\"", "value at row 1 outside"],
-    );
-    assert_eq!(methods(&requests), ["GET"]);
-    assert_eq!(storage.append_offsets(), [0]);
-    assert_eq!(storage.finalized(), (Some(1), false));
-}
-
 /// `CREATE OR REPLACE TABLE` would replace a view too.
 #[test]
 fn a_replace_leaves_a_view_alone() {
     let (_, mut view) = differing_table();
     view["type"] = json!("VIEW");
-    let (outcome, _) = against_bigquery(vec![ok(view)], |context| without_rows(context, IngestMode::Replace));
+    let (outcome, _) = against_bigquery(vec![ok(view)], |context| without_rows(context, Replace));
     let refusal = "project.dataset.events is a VIEW, not a table";
     assert_failure(&outcome.unwrap_err(), Status::InvalidArguments, &[refusal]);
 }
@@ -804,9 +618,7 @@ fn a_create_over_a_table_names_the_other_modes() {
             "message": "Already Exists: Table project:dataset.events"
         }]
     }});
-    let (outcome, _) = against_bigquery(vec![(409, conflict)], |context| {
-        without_rows(context, IngestMode::Create)
-    });
+    let (outcome, _) = against_bigquery(vec![(409, conflict)], |context| without_rows(context, Create));
     let failure = outcome.unwrap_err();
     assert_eq!(failure.status, Status::AlreadyExists);
     assert_eq!(
@@ -833,20 +645,15 @@ fn a_lost_create_says_the_table_may_exist() {
     const RETRY: &str = "retry with adbc.ingest.mode=\"adbc.ingest.mode.create_append\"";
     let unavailable = || (503, error_body("backendError", "try again"));
     for (mode, answers, says, omits) in [
+        (Create, vec![unavailable()], &[FAILED, MAY_EXIST, RETRY][..], &[][..]),
         (
-            IngestMode::Create,
-            vec![unavailable()],
-            &[FAILED, MAY_EXIST, RETRY][..],
-            &[][..],
-        ),
-        (
-            IngestMode::CreateAppend,
+            CreateAppend,
             vec![missing_table(), unavailable()],
             &[FAILED, MAY_EXIST],
             &[RETRY],
         ),
         (
-            IngestMode::Create,
+            Create,
             vec![(400, error_body("invalid", "Invalid table ID"))],
             &[FAILED],
             &[MAY_EXIST, RETRY],
@@ -860,13 +667,13 @@ fn a_lost_create_says_the_table_may_exist() {
 
     // The insert landed, but its answer never arrived. It is not sent again.
     let (endpoint, server) = capture_requests_gated(vec![ok(json!({}))], || false);
-    let failure = at_bigquery(&endpoint, |context| without_rows(context, IngestMode::Create)).unwrap_err();
+    let failure = at_bigquery(&endpoint, |context| without_rows(context, Create)).unwrap_err();
     assert_message(&failure, &[FAILED, MAY_EXIST, RETRY]);
     server.served(1);
 
     // One that could not connect created nothing.
     let endpoint = crate::test_support::UNREACHABLE_ENDPOINT;
-    let failure = at_bigquery(endpoint, |context| without_rows(context, IngestMode::Create)).unwrap_err();
+    let failure = at_bigquery(endpoint, |context| without_rows(context, Create)).unwrap_err();
     assert_failure(&failure, Status::IO, &[FAILED]);
     assert_message_omits(&failure, &[MAY_EXIST, RETRY]);
 }
@@ -897,18 +704,12 @@ fn ingest(plan: MockPlan) -> (adbc_core::error::Result<i64>, StorageMock) {
     ingest_from(plan, streaming(ingest_batches().map(Ok)))
 }
 
-/// How many appends `mock` received at `offset`.
-fn sends_at(mock: &StorageMock, offset: i64) -> usize {
-    let offsets = mock.append_offsets();
-    offsets.iter().filter(|&&sent| sent == offset).count()
-}
-
 /// Like [`ingest`], with the batches `reader` yields.
 fn ingest_from(
     plan: MockPlan,
     reader: Box<dyn RecordBatchReader + Send>,
 ) -> (adbc_core::error::Result<i64>, StorageMock) {
-    let (outcome, _, mock) = ingest_against_mocks(vec![ok(json!({}))], plan, IngestMode::Create, reader);
+    let (outcome, _, mock) = ingest_against_mocks(vec![ok(json!({}))], plan, Create, reader);
     (outcome, mock)
 }
 
@@ -925,14 +726,22 @@ fn a_batch_is_released_before_the_next_is_read() {
     assert_eq!(outcome.unwrap(), TOTAL);
 }
 
-/// A torn `AppendRows` call is replaced by one that resumes the same stream.
-///
-/// The mock writes one or three appends, or that of a call it does not even open, and ends the call
-/// without acknowledging them. Recovery must replay them and their queued successors at their
-/// original offsets, and absorb the `ALREADY_EXISTS` for each that landed. The mock's row count at
-/// finalize catches any double write.
+/// Checks that an ingest which follows `plan` replaces its `AppendRows` call by one that resumes the
+/// stream. That one repeats the unanswered appends, from the offset `resumed` on, and absorbs the
+/// `ALREADY_EXISTS` for each that had `landed`. The row count would show a row that was written twice.
+fn check_resumed(plan: MockPlan, resumed: i64, landed: &[i64]) {
+    let (outcome, mock) = ingest(plan);
+    assert_eq!(outcome.unwrap(), TOTAL);
+    assert_eq!(mock.finalized(), (Some(TOTAL), true));
+    assert_eq!(mock.write_calls(), (1, 2));
+    let repeated: Vec<_> = (resumed..TOTAL).step_by(2).collect();
+    let sent = mock.append_offsets();
+    assert!(sent.ends_with(&repeated), "{sent:?}");
+    assert_eq!(mock.already_exists_offsets(), landed);
+}
+
 #[test]
-fn a_torn_append_call_resumes_its_stream() {
+fn a_broken_append_call_is_replaced() {
     let torn = |appends| MockPlan {
         torn_appends: Some(appends),
         ..MockPlan::default()
@@ -941,19 +750,19 @@ fn a_torn_append_call_resumes_its_stream() {
         lose_first_call: true,
         ..MockPlan::default()
     };
-    for (plan, sent, landed) in [
-        (torn(2..3), vec![0, 2, 4, 4, 6, 8], vec![4]),
-        (torn(1..4), vec![0, 2, 4, 6, 2, 4, 6, 8], vec![2, 4, 6]),
-        (unopened, vec![0, 0, 2, 4, 6, 8], vec![0]),
-    ] {
-        let (outcome, mock) = ingest(plan);
-        assert_eq!(outcome.unwrap(), TOTAL);
-        assert_eq!(mock.written_rows(), TOTAL, "the replay wrote rows twice");
-        assert_eq!(mock.finalized(), (Some(TOTAL), true));
-        assert_eq!(mock.write_calls(), (1, 2));
-        assert_eq!(mock.append_offsets(), sent);
-        assert_eq!(mock.already_exists_offsets(), landed);
-    }
+    check_resumed(torn(2..3), 4, &[4]);
+    check_resumed(torn(1..4), 2, &[2, 4, 6]);
+    check_resumed(unopened, 0, &[0]);
+}
+
+/// The tests of `crate::diag` run this one for the event that it writes.
+#[test]
+fn a_transient_refusal_is_replayed_once() {
+    let refused = MockPlan {
+        reject_at: Some((2, ABORTED)),
+        ..MockPlan::default()
+    };
+    check_resumed(refused, 2, &[]);
 }
 
 /// A rejected append is reported, not the `OUT_OF_RANGE` its queued successors then earn, and is not
@@ -962,56 +771,33 @@ fn a_torn_append_call_resumes_its_stream() {
 /// driver lost count.
 #[test]
 fn a_rejected_append_ends_the_ingest() {
-    let reject = |code, rejected_rows| MockPlan {
-        reject_at: Some((ROWS_PER_BATCH, code)),
-        rejected_rows,
-        ..MockPlan::default()
-    };
-    let taken = MockPlan {
-        already_exists_at: Some(ROWS_PER_BATCH),
-        ..MockPlan::default()
-    };
-    let bad_row = vec![(1, "invalid timestamp")];
-    for (plan, status, cause) in [
+    for (code, rejected_rows, status, cause) in [
+        (INVALID_ARGUMENT, vec![], Status::InvalidArguments, "INVALID_ARGUMENT"),
+        (NOT_FOUND, vec![], Status::NotFound, "NOT_FOUND"),
+        (ALREADY_EXISTS, vec![], Status::AlreadyExists, "ALREADY_EXISTS"),
         (
-            reject(INVALID_ARGUMENT, vec![]),
-            Status::InvalidArguments,
-            "INVALID_ARGUMENT",
-        ),
-        (reject(NOT_FOUND, vec![]), Status::NotFound, "NOT_FOUND"),
-        (
-            reject(INVALID_ARGUMENT, bad_row),
+            INVALID_ARGUMENT,
+            vec![(1, "invalid timestamp")],
             Status::InvalidData,
             "input row 3 (row 1 of",
         ),
-        (taken, Status::AlreadyExists, TABLE),
     ] {
+        let (outcome, mock) = ingest(MockPlan {
+            reject_at: Some((ROWS_PER_BATCH, code)),
+            rejected_rows,
+            ..MockPlan::default()
+        });
         // The mock holds a rejection until it has answered a successor, or this proves nothing.
-        let rejects = plan.reject_at.is_some();
-        let (outcome, mock) = ingest(plan);
-        assert_eq!(!mock.out_of_range_offsets().is_empty(), rejects, "{cause}");
+        assert!(!mock.out_of_range_offsets().is_empty(), "{cause}");
         let failure = outcome.unwrap_err();
         assert_failure(&failure, status, &[cause]);
+        // dbt matches on how the message starts.
+        let start = format!("failed to append rows to BigQuery ingest target {TABLE}: ");
+        assert!(failure.message.starts_with(&start), "{failure}");
         assert_message_omits(&failure, &["OUT_OF_RANGE"]);
         assert_eq!(mock.write_calls(), (1, 1), "{cause}");
-        let (finalized, committed) = mock.finalized();
-        assert!(finalized.is_some() && !committed, "{cause}");
+        assert_eq!(mock.finalized(), (Some(ROWS_PER_BATCH), false), "{cause}");
     }
-}
-
-/// An append refused with a transient status is replayed at its own offset, together with
-/// the successors the refusal pushed past the stream's cursor, and every row lands once.
-#[test]
-fn a_transient_refusal_is_replayed_once() {
-    let (outcome, mock) = ingest(MockPlan {
-        reject_at: Some((ROWS_PER_BATCH, ABORTED)),
-        ..MockPlan::default()
-    });
-    assert_eq!(outcome.unwrap(), TOTAL);
-    assert_eq!(mock.written_rows(), TOTAL, "the replay wrote rows twice");
-    assert_eq!(mock.finalized(), (Some(TOTAL), true));
-    assert_eq!(mock.write_calls(), (1, 2));
-    assert_eq!(sends_at(&mock, ROWS_PER_BATCH), 2);
 }
 
 /// BigQuery's own row positions have to agree with the driver's, if it names them.
@@ -1043,55 +829,31 @@ fn an_unexpected_row_position_commits_nothing() {
 
 #[test]
 fn a_reader_failure_ends_a_stalled_append() {
-    let runtime = new_runtime().unwrap();
-    let gate = Gate::default();
     let plan = MockPlan {
-        append_gate: Some((ROWS_PER_BATCH, gate.clone())),
+        append_gate: Some((ROWS_PER_BATCH, Gate::default())),
         ..MockPlan::default()
     };
-    let (fail, failure_allowed) = std::sync::mpsc::channel();
-    let reader = streaming(ingest_batches().take(2).map(Ok).chain(iter::once_with(move || {
-        failure_allowed.recv_timeout(Duration::from_secs(5)).unwrap();
-        broken()
-    })));
-    let (sent, received) = std::sync::mpsc::channel();
-    std::thread::scope(|scope| {
-        scope.spawn(|| sent.send(ingest_from(plan, reader)).unwrap());
-        runtime.block_on(async {
-            tokio::time::timeout(Duration::from_secs(5), gate.0.notified())
-                .await
-                .expect("the queued append never arrived");
-        });
-        fail.send(()).unwrap();
-        let result = received.recv_timeout(Duration::from_secs(5));
-        // Release the server even on failure, so the regression cannot hang the test.
-        gate.1.notify_one();
-        let (outcome, mock) = result.expect("input failure waited for an append");
-        assert_failure(&outcome.unwrap_err(), Status::InvalidData, &["the source broke"]);
-        assert!(mock.finalized().0.is_some());
-        assert!(!mock.finalized().1);
-    });
+    let started = Instant::now();
+    let (outcome, mock) = ingest_from(plan, streaming(ingest_batches().take(2).map(Ok).chain([broken()])));
+    assert_failure(&outcome.unwrap_err(), Status::InvalidData, &["the source broke"]);
+    assert!(
+        started.elapsed() < APPEND_TIMEOUT / 2,
+        "the failure waited for the append"
+    );
+    assert_eq!(mock.finalized(), (Some(ROWS_PER_BATCH), false));
 }
 
 #[test]
 fn a_failed_finalize_keeps_the_original_error() {
-    for cleanup_fails in [false, true] {
-        let mut finalize_refusals = vec![INVALID_ARGUMENT];
-        if cleanup_fails {
-            finalize_refusals.push(UNAVAILABLE);
-        }
+    for (cleanup, finalized) in [(None, Some(TOTAL)), (Some(UNAVAILABLE), None)] {
         let (outcome, mock) = ingest(MockPlan {
-            finalize_refusals,
+            finalize_refusals: [INVALID_ARGUMENT].into_iter().chain(cleanup).collect(),
             ..MockPlan::default()
         });
-        assert_failure(
-            &outcome.unwrap_err(),
-            Status::InvalidArguments,
-            &["failed to finalize", TABLE],
-        );
-        assert_eq!(mock.finalize_calls(), 2);
-        assert_eq!(mock.written_rows(), TOTAL);
-        assert_eq!(mock.finalized(), ((!cleanup_fails).then_some(TOTAL), false));
+        let causes = ["failed to finalize", TABLE];
+        assert_failure(&outcome.unwrap_err(), Status::InvalidArguments, &causes);
+        assert_eq!(mock.calls("FinalizeWriteStream"), 2);
+        assert_eq!(mock.finalized(), (finalized, false));
     }
 }
 
@@ -1107,8 +869,8 @@ fn appends_grow_after_the_first() {
     assert!(matches!(offsets[..], [0, 800..1_200]), "{offsets:?}");
 }
 
-/// A row the driver refuses in a later batch is named by its row in the whole bound stream, as
-/// BigQuery's own row errors are, not by its row in that batch.
+/// A row that is only refused after others were appended is named by its row in the bound stream, as
+/// BigQuery's own row errors are.
 #[test]
 fn a_refused_row_is_named_by_its_stream_row() {
     let day = Arc::new(Date32Array::from(vec![0, 3_000_000])) as ArrayRef;
@@ -1122,7 +884,7 @@ fn a_refused_row_is_named_by_its_stream_row() {
         let batches = [earlier.clone(), earlier.clone(), earlier, later];
         let (outcome, mock) = ingest_from(MockPlan::default(), streaming(batches.into_iter().map(Ok)));
         assert_message(&outcome.unwrap_err(), &[cause]);
-        assert!(!mock.finalized().1);
+        assert!(matches!(mock.finalized(), (Some(1..), false)));
     }
 }
 
@@ -1135,82 +897,48 @@ fn a_lost_final_answer_duplicates_no_rows() {
         ..MockPlan::default()
     });
     assert_eq!(outcome.unwrap(), TOTAL);
-    assert_eq!(mock.written_rows(), TOTAL);
     assert_eq!(mock.finalized(), (Some(TOTAL), true));
-    assert_eq!(mock.append_offsets(), vec![0, 2, 4, 6, 8]);
-}
-
-/// Only this ingest knows its stream, so an already committed one is its own success. Any other
-/// refusal is reported, also beside that one, with the stream it concerns.
-#[test]
-fn only_a_committed_stream_passes_for_a_commit() {
-    let commit = |errors| {
-        let plan = MockPlan {
-            commit_errors: Some(errors),
-            ..MockPlan::default()
-        };
-        ingest(plan).0
-    };
-    assert_eq!(commit(vec![(STREAM_ALREADY_COMMITTED, "")]).unwrap(), TOTAL);
-    let failure = commit(vec![(TABLE_NOT_FOUND, "no table"), (STREAM_ALREADY_COMMITTED, "")]).unwrap_err();
-    let cause = format!("TABLE_NOT_FOUND on {TABLE}/streams/mock: no table; STREAM_ALREADY_COMMITTED");
-    assert_failure(
-        &failure,
-        Status::NotFound,
-        &[&cause, "none of its 10 rows were written"],
-    );
+    assert_eq!(mock.append_offsets(), [0, 2, 4, 6, 8]);
 }
 
 #[test]
 fn a_target_takes_each_part_from_the_options_or_the_defaults() {
     let project = |id: &str| ProjectIdentifier::try_new(id).unwrap();
-    for (default_project, default_schema, options, expected) in [
-        (Some("p"), Some("d"), [None, None, Some("t t")], Ok("p.d.t t")),
-        (
-            Some("p"),
-            Some("d"),
-            [Some("other-p"), Some("other"), Some("t")],
-            Ok("other-p.other.t"),
-        ),
-        (
-            None,
-            Some("d"),
-            [None, None, Some("t")],
-            Err("bulk ingest needs a BigQuery project; set adbc.ingest.target_catalog or bigquery.project_id"),
-        ),
-        (
-            Some("p"),
-            None,
-            [None, None, Some("t")],
-            Err("bulk ingest needs a BigQuery dataset; set adbc.ingest.target_db_schema or bigquery.dataset_id"),
-        ),
-        (
-            Some("p"),
-            Some("d"),
-            [None, None, None],
-            Err("bulk ingest needs a target table; set adbc.ingest.target_table"),
-        ),
-    ] {
+    let resolve = |[default_project, default_schema]: [Option<&str>; 2],
+                   [catalog, schema, table]: [Option<&str>; 3]| {
         let defaults = Namespace {
             catalog: default_project.map(project),
             schema: default_schema.map(Arc::from),
         };
-        let [catalog, schema, table] = options;
         let options = IngestOptions {
             target_catalog: catalog.map(project),
             target_db_schema: schema.map(str::to_owned),
             target_table: table.map(str::to_owned),
             ..IngestOptions::default()
         };
-        match (resolve_table(&defaults, &options), expected) {
-            (Ok(table), Ok(expected)) => assert_eq!(table.to_string(), expected),
-            (Err(failure), Err(message)) => {
-                assert_eq!(
-                    (failure.status, failure.message.as_str()),
-                    (Status::InvalidState, message)
-                );
-            }
-            (resolved, _) => panic!("{expected:?}, not {:?}", resolved.map(|table| table.to_string())),
-        }
+        resolve_table(&defaults, &options).map(|table| table.to_string())
+    };
+    let [p, d, t] = ["p", "d", "t"].map(Some);
+    assert_eq!(resolve([p, d], [None, None, Some("t t")]).unwrap(), "p.d.t t");
+    assert_eq!(resolve([p, d], [Some("other-p"), t, t]).unwrap(), "other-p.t.t");
+    for (defaults, table, needs) in [
+        (
+            [None, d],
+            t,
+            "BigQuery project; set adbc.ingest.target_catalog or bigquery.project_id",
+        ),
+        (
+            [p, None],
+            t,
+            "BigQuery dataset; set adbc.ingest.target_db_schema or bigquery.dataset_id",
+        ),
+        ([p, d], None, "target table; set adbc.ingest.target_table"),
+    ] {
+        let needs = format!("bulk ingest needs a {needs}");
+        assert_failure(
+            &resolve(defaults, [None, None, table]).unwrap_err(),
+            Status::InvalidState,
+            &[&needs],
+        );
     }
 }

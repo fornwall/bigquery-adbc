@@ -35,18 +35,22 @@ pub(crate) fn short_timing() -> Timing {
     }
 }
 
-/// Runs `future` on a current-thread runtime whose clock moves only by `tokio::time::advance`.
+/// A current-thread runtime whose clock jumps to the next timer whenever every task is idle.
+pub(crate) fn paused_runtime() -> tokio::runtime::Runtime {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .start_paused(true)
+        .build()
+        .unwrap()
+}
+
+/// Runs `future` on a [`paused_runtime`] whose clock moves only by `tokio::time::advance`.
 ///
 /// A pending blocking task inhibits tokio's auto-advance, which would otherwise jump the paused
 /// clock whenever the runtime idles on mock socket I/O.
 pub(crate) fn block_on_paused_clock<F: Future>(future: F) -> F::Output {
     crate::runtime::install_crypto_provider();
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .start_paused(true)
-        .build()
-        .unwrap();
-    runtime.block_on(async {
+    paused_runtime().block_on(async {
         let (hold, held) = std::sync::mpsc::channel::<()>();
         let inhibitor = tokio::task::spawn_blocking(move || held.recv());
         let output = future.await;

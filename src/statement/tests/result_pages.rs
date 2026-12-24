@@ -97,7 +97,7 @@ fn read(storage_read: bool, partition: bool, too_large: Option<usize>, requests:
         }
     }
     assert_eq!(
-        storage.session_user_agents().len(),
+        storage.calls("CreateReadSession"),
         usize::from(storage_read),
         "Storage Read was not tried as often as expected"
     );

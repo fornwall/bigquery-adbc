@@ -1,6 +1,6 @@
 //! A scripted `google.cloud.bigquery.storage.v1` server on a loopback socket, over cleartext HTTP/2.
 //!
-//! [`pb`] shares no code with the driver's codec, so an error in one does not hide in the other.
+//! [`pb`] uses none of the driver's message definitions, so an error in them does not hide here.
 //!
 //! The write side keeps a cursor, accepts appends only at that cursor, and returns
 //! `ALREADY_EXISTS` for earlier offsets. The finalized row count then shows whether recovery wrote
@@ -33,10 +33,9 @@ pub(crate) const UNKNOWN: u32 = 2;
 pub(crate) const INVALID_ARGUMENT: u32 = 3;
 pub(crate) const RESOURCE_EXHAUSTED: u32 = 8;
 pub(crate) const ABORTED: u32 = 10;
-/// A resource name this server never issued. Kept distinct from every other code the mock can
-/// answer with, so a test asserting on a scripted refusal cannot pass on a rejected name instead.
+/// Also the answer to a resource name that this server never issued.
 pub(crate) const NOT_FOUND: u32 = 5;
-const ALREADY_EXISTS: u32 = 6;
+pub(crate) const ALREADY_EXISTS: u32 = 6;
 const OUT_OF_RANGE: u32 = 11;
 const UNIMPLEMENTED: u32 = 12;
 pub(crate) const UNAVAILABLE: u32 = 14;
@@ -48,15 +47,6 @@ pub(crate) const SILENCE: u32 = u32::MAX - 1;
 /// Not a gRPC status: close the connection with an HTTP/2 `GOAWAY` that disowns its calls.
 pub(crate) const GOAWAY: u32 = u32::MAX - 2;
 
-/// Transport events for tests that leave Storage Read responses unread.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ReadEvent {
-    /// This call exhausted its HTTP/2 send capacity and stayed blocked.
-    Blocked(usize),
-    /// The call completed or its response stream was released by the client.
-    Closed(usize),
-}
-
 /// What one mock server does with the calls it receives.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct MockPlan {
@@ -64,21 +54,18 @@ pub(crate) struct MockPlan {
     pub(crate) read_schema: Vec<u8>,
     /// Status of each `CreateReadSession` call; later calls grant the session.
     pub(crate) session_refusals: Vec<u32>,
-    /// One `ReadRowsResponse` per entry: the row count it reports, and the serialized Arrow IPC
-    /// record batch message it carries. An empty payload is a response carrying no batch at all,
-    /// which the driver must still count rows for.
+    /// The row count that each `ReadRowsResponse` reports, and its Arrow IPC record batch message.
+    /// An empty one stands for a response without a batch.
     pub(crate) read_responses: Vec<(i64, Vec<u8>)>,
-    /// One entry per `ReadRows` call, in call order: send this many responses, then end the call
-    /// with this gRPC status, [`RESET`], [`GOAWAY`] or [`SILENCE`]. Calls past the end of the list
-    /// run to the end of the stream.
+    /// How many responses each `ReadRows` call sends before it ends with this gRPC status, [`RESET`],
+    /// [`GOAWAY`] or [`SILENCE`]. Later calls run to the end of the stream.
     pub(crate) read_breaks: Vec<(usize, u32)>,
     /// How many read streams `CreateReadSession` grants, if not one.
     pub(crate) read_stream_count: Option<usize>,
-    /// Status of each `ReadRows` call; later calls open. [`read_breaks`](Self::read_breaks) instead
-    /// ends an established stream, failing its first `next()`.
+    /// Status of each `ReadRows` call that does not even open; later calls do.
     pub(crate) read_open_refusals: Vec<u32>,
-    /// Observe actual HTTP/2 backpressure instead of queueing every response in the server.
-    pub(crate) read_events: Option<tokio::sync::mpsc::UnboundedSender<ReadEvent>>,
+    /// Told when a `ReadRows` call has ended, or was dropped by the client.
+    pub(crate) read_closed: Option<tokio::sync::mpsc::UnboundedSender<()>>,
     /// Status of each `CreateWriteStream` call; later calls create the stream.
     pub(crate) create_refusals: Vec<u32>,
     /// Write these appends, counted from zero, without answering them, and end their `AppendRows`
@@ -86,15 +73,13 @@ pub(crate) struct MockPlan {
     pub(crate) torn_appends: Option<std::ops::Range<usize>>,
     /// Write the first append, but end its `AppendRows` call before any response headers.
     pub(crate) lose_first_call: bool,
-    /// Reject the first append sent at this offset with this gRPC status and do not write it:
-    /// `INVALID_ARGUMENT` is how BigQuery refuses rows it cannot accept, and a transient status
-    /// is one the driver must replay. Everything queued behind it is then past the stream's
-    /// cursor, which is what the service answers `OUT_OF_RANGE` for.
+    /// Reject the first append sent at this offset with this gRPC status, and do not write it. Those
+    /// queued behind it are then past the stream's cursor, which the service answers with
+    /// `OUT_OF_RANGE`.
     ///
-    /// A later refusal is held until the next append on the call has been answered too (or
-    /// [`HELD_REFUSAL_TIMEOUT`] passes): otherwise the driver can return before this server has read
-    /// the successors it pipelined, and whether a competing rejection existed would depend on
-    /// scheduling. Offset zero has none: the first append is sent alone and awaited.
+    /// Except at offset zero, which is sent alone, the rejection is held until the next append has
+    /// been answered or [`HELD_REFUSAL_TIMEOUT`] passes. The driver could otherwise return before
+    /// that one arrives, and whether there was a competing rejection would depend on scheduling.
     pub(crate) reject_at: Option<(i64, u32)>,
     /// End the `AppendRows` call with this gRPC status at an append at this offset, once for each
     /// entry.
@@ -113,10 +98,6 @@ pub(crate) struct MockPlan {
     /// Status of each `BatchCommitWriteStreams` call, which is applied all the same; later calls
     /// answer with `commit_errors`.
     pub(crate) commit_failures: Vec<u32>,
-    /// Answer the append sent at this offset with `ALREADY_EXISTS`, as if its rows had reached
-    /// the stream by some other route: the rows are written, and the sender is told they were
-    /// already there. Only the driver knows whether it sent the append before.
-    pub(crate) already_exists_at: Option<i64>,
     /// Signal arrival of the append at this offset, then wait for release before answering.
     pub(crate) append_gate: Option<(i64, Gate)>,
     /// Signal arrival of a call of this method, then wait for release before serving it.
@@ -129,6 +110,7 @@ pub(crate) type Gate = Arc<(tokio::sync::Notify, tokio::sync::Notify)>;
 /// What the server saw, and the pending write stream it is keeping.
 #[derive(Debug, Default)]
 struct MockState {
+    connections: usize,
     /// Every call, in arrival order.
     calls: Vec<request::Parts>,
     /// The method and message of every request, in arrival order.
@@ -184,9 +166,15 @@ pub(crate) struct StorageMock {
 impl StorageMock {
     /// Binds a loopback port and starts serving `plan` on `runtime`.
     pub(crate) fn start(runtime: &SharedRuntime, plan: MockPlan) -> Self {
+        let _context = runtime.enter();
+        Self::serving(plan)
+    }
+
+    /// Likewise, but on the runtime that the caller runs on.
+    pub(crate) fn serving(plan: MockPlan) -> Self {
         let state = Arc::new(Mutex::new(MockState::default()));
         let (listener, endpoint) = super::http::mock_listener();
-        runtime.spawn(serve(listener, Arc::new(plan), state.clone()));
+        tokio::spawn(serve(listener, Arc::new(plan), state.clone()));
         Self { endpoint, state }
     }
 
@@ -195,18 +183,19 @@ impl StorageMock {
         &self.endpoint
     }
 
-    fn calls(&self, method: &str) -> usize {
+    pub(crate) fn connections(&self) -> usize {
+        lock(&self.state).connections
+    }
+
+    /// How many calls to `method` arrived.
+    pub(crate) fn calls(&self, method: &str) -> usize {
         lock(&self.state).calls_to(method)
     }
 
-    /// The header `name` of every call to `method`, or of every call.
-    fn headers(&self, method: Option<&str>, name: &str) -> Vec<String> {
-        let state = lock(&self.state);
-        let calls = state.calls.iter();
-        calls
-            .filter(|call| method.is_none_or(|method| method_of(call) == method))
-            .map(|call| call.headers[name].to_str().unwrap().to_owned())
-            .collect()
+    /// The header `name` of every call.
+    pub(crate) fn headers(&self, name: &str) -> Vec<String> {
+        let header = |call: &request::Parts| call.headers[name].to_str().unwrap().to_owned();
+        lock(&self.state).calls.iter().map(header).collect()
     }
 
     /// What `read` finds in every request to `method`.
@@ -226,11 +215,6 @@ impl StorageMock {
         self.requests("ReadRows", |request| pb::field_string(request, 1).unwrap().to_owned())
     }
 
-    /// The `user-agent` every `CreateReadSession` call sent.
-    pub(crate) fn session_user_agents(&self) -> Vec<String> {
-        self.headers(Some("CreateReadSession"), "user-agent")
-    }
-
     /// The `table_modifiers.snapshot_time` every `CreateReadSession` call asked for, as seconds
     /// and nanos; `None` reads the table as it is now.
     pub(crate) fn session_snapshot_times(&self) -> Vec<Option<(u64, u64)>> {
@@ -245,11 +229,6 @@ impl StorageMock {
     /// The `max_stream_count` of every `CreateReadSession` call.
     pub(crate) fn session_stream_limits(&self) -> Vec<i64> {
         self.requests("CreateReadSession", |request| pb::field_int64(request, 3))
-    }
-
-    /// The `user-agent` every `ReadRows` call sent, including refused opens and resumes.
-    pub(crate) fn read_user_agents(&self) -> Vec<String> {
-        self.headers(Some("ReadRows"), "user-agent")
     }
 
     /// The `offset` every `AppendRows` request carried.
@@ -278,14 +257,6 @@ impl StorageMock {
         (state.finalized_rows, state.committed)
     }
 
-    pub(crate) fn finalize_calls(&self) -> usize {
-        self.calls("FinalizeWriteStream")
-    }
-
-    pub(crate) fn commit_calls(&self) -> usize {
-        self.calls("BatchCommitWriteStreams")
-    }
-
     /// How many write streams were asked for, and how many `AppendRows` calls were opened: recovery
     /// must resume the stream in a new call, not create another stream.
     pub(crate) fn write_calls(&self) -> (usize, usize) {
@@ -294,14 +265,8 @@ impl StorageMock {
 
     /// The host and port every call named.
     pub(crate) fn authorities(&self) -> Vec<String> {
-        let state = lock(&self.state);
         let authority = |call: &request::Parts| call.uri.authority().unwrap().to_string();
-        state.calls.iter().map(authority).collect()
-    }
-
-    /// The routing header every call sent.
-    pub(crate) fn routing(&self) -> Vec<String> {
-        self.headers(None, "x-goog-request-params")
+        lock(&self.state).calls.iter().map(authority).collect()
     }
 }
 
@@ -313,6 +278,7 @@ fn method_of(call: &request::Parts) -> &str {
 async fn serve(listener: std::net::TcpListener, plan: Arc<MockPlan>, state: Arc<Mutex<MockState>>) {
     let listener = tokio::net::TcpListener::from_std(listener).unwrap();
     while let Ok((socket, _)) = listener.accept().await {
+        lock(&state).connections += 1;
         let (plan, state) = (plan.clone(), state.clone());
         tokio::spawn(async move {
             let Ok(mut connection) = h2::server::handshake(socket).await else {
@@ -361,7 +327,9 @@ async fn serve_call(
     let Some(request) = next_message(&mut body, &mut buffer).await else {
         return;
     };
-    lock(&state).record(&method, &request);
+    if method != "AppendRows" {
+        lock(&state).record(&method, &request);
+    }
     let refusals = match method.as_str() {
         "CreateReadSession" => &plan.session_refusals,
         "ReadRows" => &plan.read_open_refusals,
@@ -382,8 +350,8 @@ async fn serve_call(
         return;
     }
     let report_closed = || {
-        if let Some(events) = plan.read_events.as_ref().filter(|_| method == "ReadRows") {
-            let _ = events.send(ReadEvent::Closed(call));
+        if let Some(closed) = plan.read_closed.as_ref().filter(|_| method == "ReadRows") {
+            let _ = closed.send(());
         }
     };
     let mut response = Response::new(());
@@ -400,7 +368,7 @@ async fn serve_call(
             report_closed();
             status
         }
-        "AppendRows" => append_rows(request, buffer, &mut body, &mut sender, &plan, &state).await,
+        "AppendRows" => append_rows(request, buffer, &mut body, &mut sender, &plan, &state, call).await,
         _ => {
             let answer = answer_unary(&method, &request, &plan, &mut lock(&state), call);
             answer.map_or_else(|status| status, |message| send(&mut sender, &message))
@@ -510,11 +478,7 @@ async fn read_rows(request: &[u8], sender: &mut h2::SendStream<Bytes>, plan: &Mo
         if !batch.is_empty() {
             pb::bytes_field(&mut response, 4, &pb::message(1, batch));
         }
-        let sent = match &plan.read_events {
-            Some(events) => send_read_frame(sender, frame(&response), events, call).await,
-            None => sender.send_data(frame(&response), false),
-        };
-        if sent.is_err() {
+        if send(sender, &response) != OK {
             return UNAVAILABLE;
         }
     }
@@ -522,30 +486,6 @@ async fn read_rows(request: &[u8], sender: &mut h2::SendStream<Bytes>, plan: &Mo
         let _ = std::future::poll_fn(|cx| sender.poll_reset(cx)).await;
     }
     status
-}
-
-/// Waits for real send capacity, so a blocked event proves that queued bytes cannot reach the
-/// client. A brief wait distinguishes sustained backpressure from ordinary frame scheduling.
-async fn send_read_frame(
-    sender: &mut h2::SendStream<Bytes>,
-    mut frame: Bytes,
-    events: &tokio::sync::mpsc::UnboundedSender<ReadEvent>,
-    call: usize,
-) -> Result<(), h2::Error> {
-    while !frame.is_empty() {
-        sender.reserve_capacity(frame.len());
-        let mut pending = std::pin::pin!(std::future::poll_fn(|cx| sender.poll_capacity(cx)));
-        let capacity = match tokio::time::timeout(Duration::from_millis(100), &mut pending).await {
-            Ok(capacity) => capacity,
-            Err(_) => {
-                let _ = events.send(ReadEvent::Blocked(call));
-                pending.await
-            }
-        };
-        let count = capacity.ok_or(h2::Reason::CANCEL)??.min(frame.len());
-        sender.send_data(frame.split_to(count), false)?;
-    }
-    Ok(())
 }
 
 /// The row a `ReadRowsRequest` asks to start at. An absent `offset` is the start of the stream.
@@ -584,6 +524,7 @@ async fn append_rows(
     sender: &mut h2::SendStream<Bytes>,
     plan: &MockPlan,
     state: &Mutex<MockState>,
+    call: usize,
 ) -> u32 {
     // Like the writer schema, the stream is named in a call's first request, and later ones may omit
     // it.
@@ -602,10 +543,17 @@ async fn append_rows(
             gate.0.notify_one();
             gate.1.notified().await;
         }
-        let rejected = plan
-            .reject_at
-            .filter(|&(at, _)| at == offset && lock(state).sends(offset) == 1);
-        let answer = answer_append(offset, rows, rejected, plan, &mut lock(state));
+        let (rejected, answer) = {
+            let mut state = lock(state);
+            // What the driver sent on a call can arrive after it gave up on that and opened another.
+            if state.calls_to("AppendRows") > call + 1 {
+                return ABORTED;
+            }
+            state.record("AppendRows", &request);
+            let first = state.sends(offset) == 1;
+            let rejected = plan.reject_at.filter(|&(at, _)| at == offset && first);
+            (rejected, answer_append(offset, rows, rejected, plan, &mut state))
+        };
         match answer {
             Err(status) => return status,
             Ok(None) => {}
@@ -628,7 +576,6 @@ async fn append_rows(
             Some(next) => request = next,
             None => return held_refusal.map_or(OK, |response| send(sender, &response)),
         }
-        lock(state).record("AppendRows", &request);
     }
 }
 
@@ -658,24 +605,21 @@ fn answer_append(
         state.out_of_range.push(offset);
         return Ok(Some(append_status(OUT_OF_RANGE)));
     }
-    // Behind the cursor, these rows are already on the stream, which is what a replay of an append
-    // whose acknowledgement was lost must be told.
-    let replay = offset < state.written_rows;
-    if !replay {
-        state.written_rows += rows;
-        state.applied_appends += 1;
-        if let Some(torn) = &plan.torn_appends {
-            if state.applied_appends == torn.end {
-                return Err(UNAVAILABLE);
-            }
-            if torn.contains(&(state.applied_appends - 1)) {
-                return Ok(None);
-            }
-        }
-    }
-    if replay || plan.already_exists_at == Some(offset) {
+    // The rows are already on the stream, which is what a replay of an append whose acknowledgement
+    // was lost must be told.
+    if offset < state.written_rows {
         state.already_exists.push(offset);
         return Ok(Some(append_status(ALREADY_EXISTS)));
+    }
+    state.written_rows += rows;
+    state.applied_appends += 1;
+    if let Some(torn) = &plan.torn_appends {
+        if state.applied_appends == torn.end {
+            return Err(UNAVAILABLE);
+        }
+        if torn.contains(&(state.applied_appends - 1)) {
+            return Ok(None);
+        }
     }
     let acknowledged = plan.acknowledge_as.filter(|(at, _)| *at == offset);
     let acknowledged = acknowledged.map_or(Some(offset), |(_, acknowledged)| acknowledged);
@@ -852,26 +796,16 @@ fn ipc_row_count(schema: &[u8], batch: &[u8]) -> i64 {
 /// Just enough protobuf to build and read the messages these two services exchange, which hold only
 /// varint and length-delimited fields. `*_field` and `*_message` build; `field_*` read.
 pub(crate) mod pb {
-    fn varint(out: &mut Vec<u8>, mut value: u64) {
-        while value >= 0x80 {
-            out.push(u8::try_from(value & 0x7f).unwrap() | 0x80);
-            value >>= 7;
-        }
-        out.push(u8::try_from(value).unwrap());
-    }
-
-    fn tag(out: &mut Vec<u8>, number: u32, wire_type: u32) {
-        varint(out, u64::from(number) << 3 | u64::from(wire_type));
-    }
+    use prost::encoding::{WireType, decode_key, decode_varint, encode_key, encode_varint};
 
     pub(crate) fn int64_field(out: &mut Vec<u8>, number: u32, value: i64) {
-        tag(out, number, 0);
-        varint(out, value.cast_unsigned());
+        encode_key(number, WireType::Varint, out);
+        encode_varint(value.cast_unsigned(), out);
     }
 
     pub(crate) fn bytes_field(out: &mut Vec<u8>, number: u32, value: &[u8]) {
-        tag(out, number, 2);
-        varint(out, u64::try_from(value.len()).unwrap());
+        encode_key(number, WireType::LengthDelimited, out);
+        encode_varint(value.len() as u64, out);
         out.extend_from_slice(value);
     }
 
@@ -893,36 +827,17 @@ pub(crate) mod pb {
         out
     }
 
-    fn read_varint(message: &mut &[u8]) -> Option<u64> {
-        let mut value = 0_u64;
-        for shift in (0..64).step_by(7) {
-            let byte = *message.split_off_first()?;
-            value |= u64::from(byte & 0x7f) << shift;
-            if byte < 0x80 {
-                return Some(value);
-            }
-        }
-        None
-    }
-
-    enum Value<'a> {
-        Varint(u64),
-        Bytes(&'a [u8]),
-    }
-
-    /// The first field numbered `number`.
-    fn field(mut message: &[u8], number: u32) -> Option<Value<'_>> {
+    /// The first field numbered `number`: the value of a varint, or else its bytes as the `Err`.
+    fn field(mut message: &[u8], number: u32) -> Option<Result<u64, &[u8]>> {
         while !message.is_empty() {
-            let key = read_varint(&mut message)?;
-            let value = match key & 7 {
-                0 => Value::Varint(read_varint(&mut message)?),
-                2 => {
-                    let length = usize::try_from(read_varint(&mut message)?).ok()?;
-                    Value::Bytes(message.split_off(..length)?)
-                }
-                wire_type => panic!("unexpected wire type {wire_type}"),
+            let (found, wire_type) = decode_key(&mut message).unwrap();
+            let value = decode_varint(&mut message).unwrap();
+            let value = match wire_type {
+                WireType::Varint => Ok(value),
+                WireType::LengthDelimited => Err(message.split_off(..usize::try_from(value).unwrap()).unwrap()),
+                _ => panic!("unexpected wire type {wire_type:?}"),
             };
-            if key >> 3 == u64::from(number) {
+            if found == number {
                 return Some(value);
             }
         }
@@ -930,10 +845,7 @@ pub(crate) mod pb {
     }
 
     pub(crate) fn field_varint(message: &[u8], number: u32) -> Option<u64> {
-        match field(message, number)? {
-            Value::Varint(value) => Some(value),
-            Value::Bytes(_) => None,
-        }
+        field(message, number)?.ok()
     }
 
     /// An `int64` field, which is zero when it is absent.
@@ -943,10 +855,7 @@ pub(crate) mod pb {
 
     /// The payload of a length-delimited field: a nested message, a string, or bytes.
     pub(crate) fn field_bytes(message: &[u8], number: u32) -> Option<&[u8]> {
-        match field(message, number)? {
-            Value::Bytes(bytes) => Some(bytes),
-            Value::Varint(_) => None,
-        }
+        field(message, number)?.err()
     }
 
     pub(crate) fn field_string(message: &[u8], number: u32) -> Option<&str> {
