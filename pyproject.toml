@@ -110,11 +110,10 @@ project-includes = [
 disable-project-excludes-heuristics = true
 search-path = [
     "python/src",
-    "integration/foundry-validation",
     "integration/dbt",
 ]
 # The integration suites are uv projects of their own, whose dependencies are not installed here.
-ignore-missing-imports = ["adbc_drivers_validation.*", "google.*"]
+ignore-missing-imports = ["google.*"]
 
 [tool.pyrefly.errors]
 direct-abstract-base-instantiation = "error"
