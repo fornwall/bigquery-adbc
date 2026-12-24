@@ -159,10 +159,10 @@ fn a_refused_call_reports_its_code_and_message() {
     assert_eq!(failure.vendor_code, 7);
     assert_eq!(failure.details, Some(vec![(DETAIL_RPC_CODE.to_owned(), b"7".to_vec())]));
 
-    assert_eq!(
-        refused(Code::Unavailable, "").message,
-        format!("{CONTEXT}: UNAVAILABLE")
-    );
+    // The caller cancelled nothing.
+    let failure = refused(Code::Cancelled, "");
+    assert_eq!(failure.message, format!("{CONTEXT}: CANCELLED"));
+    assert_eq!(failure.status, Status::IO);
 }
 
 /// The codes whose status is a choice; the others have a namesake.

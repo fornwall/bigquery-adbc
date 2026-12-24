@@ -52,6 +52,8 @@ fn rpc_status(source: &RpcStatus) -> Status {
         {
             Status::InvalidState
         }
+        // The service gave up on the call. The caller did not cancel it.
+        Code::Cancelled => Status::IO,
         code => rpc_code_status(code),
     };
     if retryable_failure(status) {

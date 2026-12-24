@@ -23,6 +23,8 @@ Release notes for bigquery-adbc. The project is experimental and releases may br
   ingest, a dry run or `ExecuteSchema` left bound. An `INSERT` could write its rows many times.
 - When BigQuery refuses the call that commits a bulk ingest, the error says that no rows were written.
   It used to say that this was unknown.
+- A Storage Read or Storage Write call that BigQuery ends with `CANCELLED` is repeated, as Google's
+  clients do. The query or ingest used to fail as if you had cancelled it.
 
 ## [0.10.0] - 2026-12-22
 

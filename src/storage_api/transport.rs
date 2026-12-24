@@ -61,8 +61,8 @@ impl RpcError {
     /// Whether the call may be sent again: it ended without a verdict, or with a status the
     /// Storage APIs document as retryable.
     ///
-    /// `INTERNAL` is among those, although it is reported as a defect once retries are spent.
-    /// `CANCELLED` is not, because only the driver's own cancel produces it.
+    /// `INTERNAL` is among those, although it is reported as a defect once retries are spent. A
+    /// `CANCELLED` is the service's own, as the driver drops the calls that it cancels.
     pub(crate) fn is_transient(&self) -> bool {
         match self {
             Self::Credentials(source) => source.is_transient(),
@@ -70,7 +70,12 @@ impl RpcError {
             Self::Malformed => false,
             Self::Status(status) => matches!(
                 status.code(),
-                Code::Aborted | Code::DeadlineExceeded | Code::Internal | Code::ResourceExhausted | Code::Unavailable
+                Code::Aborted
+                    | Code::Cancelled
+                    | Code::DeadlineExceeded
+                    | Code::Internal
+                    | Code::ResourceExhausted
+                    | Code::Unavailable
             ),
         }
     }

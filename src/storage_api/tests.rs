@@ -276,8 +276,7 @@ fn an_http_answer_maps_to_a_grpc_status() {
 }
 
 /// The one rule for repeating a Storage API call: anything that ended before the service decided
-/// it, and the statuses documented as retryable, but never a verdict on the request or the
-/// driver's own `CANCELLED`.
+/// it, and the statuses documented as retryable, but never a verdict on the request.
 #[test]
 fn a_call_without_a_verdict_is_transient() {
     assert!(RpcError::Truncated.is_transient());
@@ -285,11 +284,11 @@ fn a_call_without_a_verdict_is_transient() {
     assert!(!RpcError::Malformed.is_transient());
     for (code, transient) in [
         (Code::Aborted, true),
+        (Code::Cancelled, true),
         (Code::DeadlineExceeded, true),
         (Code::Internal, true),
         (Code::ResourceExhausted, true),
         (Code::Unavailable, true),
-        (Code::Cancelled, false),
         (Code::Unknown, false),
         (Code::InvalidArgument, false),
         (Code::NotFound, false),
