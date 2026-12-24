@@ -12,6 +12,9 @@ Release notes for bigquery-adbc. The project is experimental and releases may br
 
 - If someone else cancels the job of a query, the error has the `failed` verdict of other failed jobs,
   and an open transaction stays open. The driver used to call the state of the transaction unknown.
+- When BigQuery refuses a query because a table already exists, an open transaction stays open, and a
+  query with a destination table returns `ALREADY_EXISTS`. The driver used to call both outcomes
+  unknown.
 
 ## [0.10.0] - 2026-12-22
 

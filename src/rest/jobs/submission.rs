@@ -22,7 +22,7 @@ use reqwest::StatusCode;
 use serde::Serialize;
 
 use super::JobReference;
-use super::reference::{duplicate, duplicate_in};
+use super::reference::{duplicate, duplicate_in, may_name_job};
 use crate::cancellation::{Operation, UNCANCELLABLE};
 use crate::diag::diag;
 use crate::error::{
@@ -199,7 +199,7 @@ impl RestClient {
         {
             return Ok(QueryAnswer::Replayed(job));
         }
-        let over = rejected && !unsettled && conflict.is_none();
+        let over = rejected && !unsettled && !conflict.is_some_and(|body| may_name_job(body));
         // A query stopped at its job timeout, for example, was accepted.
         let stopped = failure_reason(&failure.error) == Some("stopped");
         let mut failure = explain_oversized(failure.into_error(match (stopped, rejected && !unsettled) {
@@ -288,7 +288,7 @@ impl Insertion {
         };
         let conflict = failure.answered(StatusCode::CONFLICT);
         let named = conflict.and_then(|body| duplicate(body, &request.reference));
-        let may_exist = failure.unsettled || conflict.is_some();
+        let may_exist = failure.unsettled || conflict.is_some_and(|body| may_name_job(body));
         let job = request.named(format!("{what} job {}", job_name(&request.reference)));
         let failure = explain_oversized(submission_error(failure, &job, may_exist));
         if !may_exist {

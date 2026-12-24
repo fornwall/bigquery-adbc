@@ -387,12 +387,15 @@ fn a_failed_job_blocks_later_queries_unless_it_was_one_statement() {
 fn a_transaction_survives_sql_that_cannot_end_it() {
     let invalid = google_rejection(400, "INVALID_ARGUMENT", "invalidQuery", "refused");
     let expired = google_rejection(401, "UNAUTHENTICATED", "authError", "refused");
+    let exists = google_rejection(409, "ALREADY_EXISTS", "duplicate", "Already Exists: Table refused");
     let script = "INSERT dataset.table VALUES (1); SELECT ERROR('committed')";
+    let create = "CREATE TEMP TABLE t (x INT64)";
     for (sql, priority, rejection, status) in [
         ("SELEC 1", "INTERACTIVE", &invalid, Status::InvalidArguments),
         (script, "INTERACTIVE", &invalid, Status::InvalidArguments),
         ("SELEC 1", "BATCH", &invalid, Status::InvalidArguments),
         (INSERT, "INTERACTIVE", &expired, Status::Unauthenticated),
+        (create, "INTERACTIVE", &exists, Status::AlreadyExists),
     ] {
         let rejection = rejection.clone();
         let mut index = 0;

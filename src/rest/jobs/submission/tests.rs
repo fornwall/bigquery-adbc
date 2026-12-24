@@ -350,7 +350,7 @@ fn a_job_whose_answer_was_lost_is_found() {
 #[test]
 fn a_conflict_about_anything_else_names_no_location() {
     for what in [
-        "Table billing/project:dataset.table",
+        "Job",
         "Job billing/project:asia-northeast1.other-job",
         "Job other-project:asia-northeast1.job-a",
         "Job billing/project:asia northeast1.job-a",
@@ -518,6 +518,8 @@ fn a_refused_submission_created_no_job() {
         (refused(403, "responseTooLarge", "too large"), 1, InvalidArguments),
         // A copy from a missing table.
         (refused(404, "notFound", "Not found: Table"), 1, Status::NotFound),
+        // A query that writes to a table with rows, under `WRITE_EMPTY`.
+        (exists("Table p:d.t"), 1, Status::AlreadyExists),
         (limited(), MAX_ATTEMPTS, Status::IO),
         (too_large(), 1, InvalidArguments),
     ] {
@@ -765,7 +767,7 @@ fn a_dry_run_leaves_no_job_behind() {
 fn the_listing_starts_before_the_submission() {
     let earliest = |time: SystemTime| (time.duration_since(UNIX_EPOCH).unwrap() - JOB_SEARCH_CLOCK_SKEW).as_millis();
     let script = Script::new(vec![
-        (1, "POST", exists("something")),
+        (1, "POST", exists("Job")),
         (MAX_ATTEMPTS, GET, invisible()),
         (1, "LIST", refused(403, "accessDenied", "denied")),
         (1, "POST /job-a/cancel", Json(200, json!({}))),
@@ -790,7 +792,7 @@ fn the_search_for_a_job_ends_at_its_deadline() {
     let (finish, finished) = mpsc::channel::<()>();
     let script = Script::observed(
         vec![
-            (1, "POST", exists("something")),
+            (1, "POST", exists("Job")),
             // A refusal needs no backoff, which the paused clock would never end.
             (1, GET, refused(403, "accessDenied", "denied")),
             (1, "LIST", listed(&[], "repeated")),
@@ -899,6 +901,7 @@ fn a_failed_query_says_whether_it_may_have_run() {
         (vec![exists("Job p:US.job-a")], AlreadyExists, REJECTED),
         // The refused attempt started no job, or the 409 would name it.
         (vec![limited(), exists("Table p:d.t")], AlreadyExists, REJECTED),
+        (vec![exists("Table p:d.t")], AlreadyExists, REJECTED),
         (vec![too_large()], InvalidArguments, REJECTED),
         (vec![limited(); MAX_ATTEMPTS], Status::IO, REJECTED),
         (
@@ -933,8 +936,8 @@ fn a_failed_query_says_whether_it_may_have_run() {
         };
         script.played();
         let message = &failure.message;
-        // A 409 never counts as a refusal, though the first attempt's is the statement's failure.
-        assert_eq!(rejected, lead != SUBMIT && status != AlreadyExists, "{message}");
+        let may_have_a_job = lead == SUBMIT || reported.contains("Exists: Job");
+        assert_eq!(rejected, !may_have_a_job, "{message}");
         let suffix = if lead == SUBMIT { MAY_HAVE_RUN } else { "" };
         assert_eq!(failure.status, status, "{message}");
         assert!(message.starts_with(lead), "{message}");

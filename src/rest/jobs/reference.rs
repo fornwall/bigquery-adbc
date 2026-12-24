@@ -132,6 +132,14 @@ pub(super) fn duplicate_in(body: &[u8], project_id: &str) -> Option<JobReference
         .then(|| JobReference::new(returned_project, Some(location), job_id.to_owned()))
 }
 
+/// Whether a 409 may be about a job. One that clearly names something else, such as the table that a
+/// statement would create, refuses the request like any other 4xx.
+pub(super) fn may_name_job(body: &[u8]) -> bool {
+    let message = reason_message(body, "duplicate").unwrap_or_default();
+    let existing = message.strip_prefix("Already Exists: ");
+    existing.is_none_or(|existing| existing.starts_with("Job"))
+}
+
 /// [`duplicate_in`], when the 409 names exactly `reference`'s job.
 pub(crate) fn duplicate(body: &[u8], reference: &JobReference) -> Option<JobReference> {
     duplicate_in(body, &reference.project_id).filter(|job| job.job_id == reference.job_id)
