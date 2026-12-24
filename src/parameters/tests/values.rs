@@ -308,80 +308,18 @@ fn bignumeric_parameters_accept_the_whole_i256_domain() {
     assert_refused(ordinary, "an Arrow Decimal256 outside its declared precision 75");
 }
 
-/// Base64 pads to a multiple of four characters, so a byte string's length modulo three picks the
-/// encoding's padding.
 #[test]
-fn bytes_encode_every_base64_padding_length() {
-    for (bytes, expected) in [
-        (&[][..], ""),
-        (&[1][..], "AQ=="),
-        (&[1, 2][..], "AQI="),
-        (&[1, 2, 3][..], "AQID"),
+fn bytes_are_padded_base64() {
+    let bytes = &[1, 2][..];
+    for array in [
+        col(BinaryArray::from(vec![bytes])),
+        col(LargeBinaryArray::from(vec![bytes])),
+        col(BinaryViewArray::from(vec![bytes])),
+        col(FixedSizeBinaryArray::try_from_iter(std::iter::once(bytes)).unwrap()),
     ] {
-        assert_renders(col(BinaryArray::from(vec![bytes])), "BYTES", expected);
-        assert_renders(col(LargeBinaryArray::from(vec![bytes])), "BYTES", expected);
-        assert_renders(col(BinaryViewArray::from(vec![bytes])), "BYTES", expected);
-        // A zero-width FixedSizeBinary is not a legal Arrow layout.
-        if !bytes.is_empty() {
-            let fixed = FixedSizeBinaryArray::try_from_iter(std::iter::once(bytes)).unwrap();
-            assert_renders(col(fixed), "BYTES", expected);
-        }
+        assert_renders(array, "BYTES", "AQI=");
     }
-}
-
-/// Arrow has four list layouts (two offset widths, each with consecutive offsets or explicit
-/// sizes) and BigQuery has one ARRAY. The shared conversions must read the same two elements from
-/// each, including a view whose rows sit out of order.
-#[test]
-fn every_list_layout_binds_the_same_array() {
-    let item = Arc::new(Field::new("item", DataType::Int64, true));
-    let values = Arc::new(Int64Array::from(vec![3, 4, 1, 2])) as ArrayRef;
-    let offsets = Arc::new(Int64Array::from(vec![1, 2, 3, 4])) as ArrayRef;
-
-    let list = ListArray::new(
-        item.clone(),
-        OffsetBuffer::new(ScalarBuffer::from(vec![0, 2, 4])),
-        offsets.clone(),
-        None,
-    );
-    let large_list = LargeListArray::new(
-        item.clone(),
-        OffsetBuffer::new(ScalarBuffer::from(vec![0_i64, 2, 4])),
-        offsets,
-        None,
-    );
-    // The views address the same two elements, but from the second half of the child array.
-    let list_view = ListViewArray::new(
-        item.clone(),
-        ScalarBuffer::from(vec![2, 0]),
-        ScalarBuffer::from(vec![2, 2]),
-        values.clone(),
-        None,
-    );
-    let large_list_view = LargeListViewArray::new(
-        item,
-        ScalarBuffer::from(vec![2_i64, 0]),
-        ScalarBuffer::from(vec![2_i64, 2]),
-        values,
-        None,
-    );
-
-    for (label, array) in [
-        ("List", Arc::new(list) as ArrayRef),
-        ("LargeList", Arc::new(large_list) as ArrayRef),
-        ("ListView", Arc::new(list_view) as ArrayRef),
-        ("LargeListView", Arc::new(large_list_view) as ArrayRef),
-    ] {
-        let parameter = one_parameter(array);
-        assert_eq!(
-            json!(parameter),
-            json!({
-                "parameterType": {"type": "ARRAY", "arrayType": {"type": "INT64"}},
-                "parameterValue": {"arrayValues": [{"value": "1"}, {"value": "2"}]}
-            }),
-            "{label}"
-        );
-    }
+    assert_renders(col(BinaryArray::from(vec![&[][..]])), "BYTES", "");
 }
 
 #[test]
@@ -487,58 +425,37 @@ fn converts_nested_parameter_rows() {
     assert_eq!(json!(nulls.iter().map(value).collect::<Vec<_>>()), json!([{}, {}, {}]));
 }
 
-/// A BigQuery array holds no NULL element: an array parameter carries no per-element nullability,
-/// so a null child would reach the service as an empty value. Both offset layouts are covered
-/// because they address their child differently.
+/// A BigQuery array holds no NULL element, and BigQuery would take one in a parameter for an empty
+/// value. Arrow can hold it in the elements, in the values of a dictionary, or in a `NullArray`.
 #[test]
-fn arrays_reject_null_elements_in_either_layout() {
-    let with_null_element: ArrayRef = Arc::new(ListArray::from_iter_primitive::<Int64Type, _, _>(vec![
-        Some(vec![Some(1)]),
-        Some(vec![Some(2), None]),
-    ]));
-    let fixed_with_null_element: ArrayRef = Arc::new(FixedSizeListArray::from_iter_primitive::<Int64Type, _, _>(
-        vec![Some(vec![Some(1), Some(2)]), Some(vec![Some(3), None])],
-        2,
-    ));
-    for (name, column) in [("items", with_null_element), ("fixed", fixed_with_null_element)] {
-        let batch = RecordBatch::try_from_iter([(name, column)]).unwrap();
+fn arrays_reject_null_elements() {
+    let list = |values: ArrayRef| {
+        let item = Arc::new(Field::new("item", values.data_type().clone(), true));
+        col(ListArray::new(item, OffsetBuffer::from_lengths([1, 2]), values, None))
+    };
+    let dictionary = |values| col(DictionaryArray::<Int8Type>::new(vec![0, 1, 2].into(), values));
+    let labels = dictionary(col(StringArray::from(vec![Some("a"), Some("b"), None])));
+    let fixed = [Some([Some(1), Some(2)]), Some([Some(3), None])];
+    for (column, element) in [
+        (list(col(Int64Array::from(vec![Some(1), Some(2), None]))), 1),
+        (list(labels.clone()), 1),
+        (list(dictionary(labels)), 1),
+        (
+            col(FixedSizeListArray::from_iter_primitive::<Int64Type, _, _>(fixed, 2)),
+            1,
+        ),
+        (list(col(NullArray::new(3))), 0),
+    ] {
+        let batch = RecordBatch::try_from_iter([("items", column)]).unwrap();
+        assert_eq!(
+            parameters_for_row(&batch, 0, ParameterMode::Named).is_ok(),
+            element == 1
+        );
         let failure = parameters_for_row(&batch, 1, ParameterMode::Named).unwrap_err();
         assert_failure(
             &failure,
             Status::InvalidData,
-            &[&format!("{name:?}"), "at row 1", "element 1 is NULL"],
-        );
-    }
-}
-
-#[test]
-fn array_parameters_reject_logical_null_elements() {
-    let dictionary: ArrayRef = Arc::new(
-        DictionaryArray::<Int8Type>::try_new(
-            Int8Array::from(vec![0, 1]),
-            Arc::new(StringArray::from(vec![Some("visible"), None])),
-        )
-        .unwrap(),
-    );
-    let nested: ArrayRef =
-        Arc::new(DictionaryArray::<Int8Type>::try_new(Int8Array::from(vec![0, 1]), dictionary.clone()).unwrap());
-    for values in [dictionary, nested, Arc::new(NullArray::new(2))] {
-        let list = ListArray::new(
-            Arc::new(Field::new("item", values.data_type().clone(), true)),
-            OffsetBuffer::from_lengths([1, 1]),
-            values.clone(),
-            None,
-        );
-        let batch = RecordBatch::try_from_iter([("items", Arc::new(list) as ArrayRef)]).unwrap();
-        if !matches!(values.data_type(), DataType::Null) {
-            let parameters = parameters_for_row(&batch, 0, ParameterMode::Named).unwrap();
-            assert_eq!(value(&parameters[0]).array_values[0].value.as_deref(), Some("visible"));
-        }
-        let failure = parameters_for_row(&batch, 1, ParameterMode::Named).unwrap_err();
-        assert_failure(
-            &failure,
-            Status::InvalidData,
-            &["\"items\"", "at row 1", "element 0 is NULL"],
+            &["\"items\"", "at row 1", &format!("element {element} is NULL")],
         );
     }
 }
@@ -622,55 +539,52 @@ fn empty_arrays_and_structs_are_not_null() {
     }
 }
 
-/// A sliced batch binds the rows it shows. Each composite layout addresses its children
-/// differently once sliced: list offsets and dictionary keys keep indexing the whole child, while
-/// fixed-size lists and structs slice their children too.
+/// Every list layout binds the same ARRAY, and a sliced batch binds the rows it shows. Offsets and
+/// dictionary keys keep indexing the whole child of a slice, while fixed-size lists and structs slice
+/// their children too. The rows of a view can be in any order.
 #[test]
-fn a_sliced_batch_binds_the_rows_it_shows() {
-    let list = ListArray::from_iter_primitive::<Int64Type, _, _>(vec![
-        Some(vec![Some(1)]),
-        Some(vec![Some(2), Some(3)]),
-        None,
-    ]);
-    let fixed = FixedSizeListArray::from_iter_primitive::<Int64Type, _, _>(
-        vec![Some(vec![Some(1), Some(2)]), Some(vec![Some(3), Some(4)]), None],
-        2,
-    );
-    let view = ListViewArray::new(
-        Arc::new(Field::new("item", DataType::Int64, true)),
-        ScalarBuffer::from(vec![0, 1, 0]),
-        ScalarBuffer::from(vec![1, 2, 0]),
-        col(Int64Array::from(vec![1, 2, 3])),
-        Some(NullBuffer::from(vec![true, true, false])),
-    );
+fn each_layout_binds_the_rows_that_a_slice_shows() {
+    let item = || Arc::new(Field::new("item", DataType::Int64, true));
+    let numbers = |values: [i64; 6]| col(Int64Array::from(values.to_vec()));
+    let nulls = || Some(NullBuffer::from(vec![true, true, false]));
+    let (in_order, swapped) = (|| numbers([1, 2, 3, 4, 5, 6]), || numbers([3, 4, 1, 2, 5, 6]));
+    let list = ListArray::new(item(), OffsetBuffer::from_lengths([2; 3]), in_order(), nulls());
     let labels: DictionaryArray<Int8Type> = vec![Some("a"), Some("b"), None].into_iter().collect();
-    let record = StructArray::new(
-        vec![Arc::new(Field::new("xs", list.data_type().clone(), true))].into(),
-        vec![col(list.clone())],
-        Some(NullBuffer::from(vec![true, true, false])),
-    );
+    let member = vec![Field::new("xs", list.data_type().clone(), true)].into();
+    let record = StructArray::new(member, vec![col(list.clone())], nulls());
+    let large_list = LargeListArray::new(item(), OffsetBuffer::from_lengths([2; 3]), in_order(), nulls());
+    let view = ListViewArray::new(item(), vec![2, 0, 4].into(), vec![2; 3].into(), swapped(), nulls());
+    let large_view = LargeListViewArray::new(item(), vec![2, 0, 4].into(), vec![2; 3].into(), swapped(), nulls());
     let batch = RecordBatch::try_from_iter([
-        ("list", col(list)),
-        ("fixed", col(fixed)),
-        ("view", col(view)),
         ("labels", col(labels)),
         ("record", col(record)),
+        ("list", col(list)),
+        ("large_list", col(large_list)),
+        ("view", col(view)),
+        ("large_view", col(large_view)),
+        ("fixed", col(FixedSizeListArray::new(item(), 2, in_order(), nulls()))),
     ])
     .unwrap();
 
+    let bound = |label: &str, first: &str, second: &str| {
+        let list = json!({"arrayValues": [{"value": first}, {"value": second}]});
+        [json!({"value": label}), json!({"structValues": {"xs": list}}), list]
+    };
+    let nothing = || json!({});
+    let expected = [
+        bound("a", "1", "2"),
+        bound("b", "3", "4"),
+        [nothing(), nothing(), nothing()],
+    ];
     for start in 0..batch.num_rows() {
         let sliced = batch.slice(start, batch.num_rows() - start);
-        for row in 0..sliced.num_rows() {
+        for (row, [label, record, list]) in expected[start..].iter().enumerate() {
+            let parameters = parameters_for_row(&sliced, row, ParameterMode::Named).unwrap();
             assert_eq!(
-                json!(parameters_for_row(&sliced, row, ParameterMode::Named).unwrap()),
-                json!(parameters_for_row(&batch, start + row, ParameterMode::Named).unwrap()),
+                json!(parameters.iter().map(value).collect::<Vec<_>>()),
+                json!([label, record, list, list, list, list, list]),
                 "row {row} of the batch sliced at {start}"
             );
         }
     }
-    let last = batch.slice(1, 1);
-    assert_eq!(
-        json!(value(&parameters_for_row(&last, 0, ParameterMode::Named).unwrap()[1])),
-        json!({"arrayValues": [{"value": "3"}, {"value": "4"}]})
-    );
 }

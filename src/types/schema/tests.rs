@@ -75,74 +75,110 @@ fn escapes_struct_child_names() {
     );
 }
 
+/// Each property is published where BigQuery reported a value, as BigQuery spells it: dbt 2.0 parses
+/// `Type`, `Repeated` and `Description`. The properties of a repeated column are on the list, and what
+/// describes one value, such as the CRS of a GEOGRAPHY, on its item.
 #[test]
-fn preserves_constrained_bigquery_string_types() {
-    let bounded = |name: &str, kind: &str, max_length: i64| TableFieldSchema {
-        max_length,
-        ..field(name, kind)
+fn a_column_publishes_what_bigquery_reported() {
+    let tags = |names: &[&str]| {
+        let names = names.iter().map(ToString::to_string).collect();
+        Some(crate::rest::model::PolicyTagList { names })
     };
-    let table = table_schema([
-        bounded("text", "STRING", 32),
-        bounded("data", "BYTES", 64),
+    let schema = convert_schema(&table_schema([
         TableFieldSchema {
-            max_length: 16,
-            ..field_mode("tags", "STRING", "REPEATED")
-        },
-        record("record", "RECORD", [bounded("label", "STRING", 8)]),
-    ]);
-    let schema = convert_schema(&table).unwrap();
-    let DataType::List(item) = schema.field(2).data_type() else {
-        panic!("expected repeated STRING to be represented as an Arrow list");
-    };
-    let DataType::Struct(children) = schema.field(3).data_type() else {
-        panic!("expected RECORD to be represented as an Arrow struct");
-    };
-    // Both keys describe a repeated column on its outer field.
-    for key in [metadata::MAX_LENGTH, "MaxLength"] {
-        for (field, expected) in [
-            (schema.field(0), Some("32")),
-            (schema.field(1), Some("64")),
-            (schema.field(2), Some("16")),
-            (item.as_ref(), None),
-            (&children[0], Some("8")),
-        ] {
-            assert_eq!(meta(field, key), expected, "{key} of {}", field.name());
-        }
-    }
-}
-
-/// Policy tags are published as BigQuery spells them, `{"names":[...]}`.
-#[test]
-fn a_column_publishes_its_collation_and_policy_tags() {
-    let table = table_schema([
-        TableFieldSchema {
+            max_length: 32,
             collation: Some(serde_json::json!("und:ci")),
-            policy_tags: Some(crate::rest::model::PolicyTagList {
-                names: vec![
-                    "projects/p/locations/l/taxonomies/t/policyTags/1".to_owned(),
-                    "projects/p/locations/l/taxonomies/t/policyTags/2".to_owned(),
-                ],
-            }),
+            policy_tags: tags(&["projects/p/1", "projects/p/2"]),
             ..field("text", "STRING")
         },
+        // An empty collation and an empty tag list say nothing.
         TableFieldSchema {
             collation: Some(serde_json::json!("")),
-            policy_tags: Some(crate::rest::model::PolicyTagList { names: Vec::new() }),
-            ..field("plain", "STRING")
+            policy_tags: tags(&[]),
+            ..field("plain", "BYTES")
         },
-    ]);
-    let schema = convert_schema(&table).unwrap();
-    assert_eq!(meta(schema.field(0), "Collation"), Some("und:ci"));
-    assert_eq!(
-        meta(schema.field(0), "PolicyTags"),
-        Some(
-            r#"{"names":["projects/p/locations/l/taxonomies/t/policyTags/1","projects/p/locations/l/taxonomies/t/policyTags/2"]}"#
-        )
-    );
-    // An empty collation and an empty tag list say nothing, so neither is published.
-    assert_eq!(meta(schema.field(1), "Collation"), None);
-    assert_eq!(meta(schema.field(1), "PolicyTags"), None);
-    assert_eq!(meta(schema.field(1), metadata::MAX_LENGTH), None);
+        TableFieldSchema {
+            max_length: 16,
+            ..field_mode("names", "STRING", "REPEATED")
+        },
+        TableFieldSchema {
+            description: Some("a payload".to_owned()),
+            ..record(
+                "payload",
+                "RECORD",
+                [
+                    field_mode("id", "INTEGER", "REQUIRED"),
+                    field_mode("places", "GEOGRAPHY", "REPEATED"),
+                ],
+            )
+        },
+    ]))
+    .unwrap();
+    let item = |field: &Field| match field.data_type() {
+        DataType::List(item) => item.clone(),
+        other => panic!("a repeated column is a list, not {other}"),
+    };
+    let DataType::Struct(members) = schema.field(3).data_type() else {
+        panic!("a RECORD is a struct");
+    };
+    assert!(!members[0].is_nullable());
+
+    for (field, published) in [
+        (
+            schema.field(0),
+            &[
+                ("Type", "STRING"),
+                ("MaxLength", "32"),
+                ("Collation", "und:ci"),
+                ("PolicyTags", r#"{"names":["projects/p/1","projects/p/2"]}"#),
+                (metadata::TYPE, "STRING"),
+                (metadata::MAX_LENGTH, "32"),
+            ][..],
+        ),
+        (schema.field(1), &[("Type", "BYTES"), (metadata::TYPE, "BYTES")]),
+        (
+            schema.field(2),
+            &[
+                ("Type", "STRING"),
+                ("Repeated", "true"),
+                ("MaxLength", "16"),
+                (metadata::TYPE, "ARRAY<STRING>"),
+                (metadata::MAX_LENGTH, "16"),
+            ],
+        ),
+        (&item(schema.field(2)), &[(metadata::TYPE, "STRING")]),
+        (
+            schema.field(3),
+            &[
+                ("Type", "RECORD"),
+                ("Description", "a payload"),
+                (metadata::TYPE, "STRUCT<`id` INT64, `places` ARRAY<GEOGRAPHY>>"),
+            ],
+        ),
+        (&members[0], &[("Type", "INTEGER"), (metadata::TYPE, "INT64")]),
+        (
+            &members[1],
+            &[
+                ("Type", "GEOGRAPHY"),
+                ("Repeated", "true"),
+                (metadata::TYPE, "ARRAY<GEOGRAPHY>"),
+            ],
+        ),
+        (
+            &item(&members[1]),
+            &[
+                (metadata::TYPE, "GEOGRAPHY"),
+                ("ARROW:extension:name", "geoarrow.wkt"),
+                (
+                    "ARROW:extension:metadata",
+                    r#"{"crs":"EPSG:4326","crs_type":"authority_code","edges":"spherical"}"#,
+                ),
+            ],
+        ),
+    ] {
+        let published = Metadata::from_iter(published.iter().copied());
+        assert_eq!(field.metadata(), &published, "{}", field.name());
+    }
 }
 
 /// A table's schema converts to what reading the table returns. Query results report every
@@ -171,89 +207,6 @@ fn a_declared_decimal_shape_is_metadata() {
         let declared = meta(field, metadata::PRECISION).zip(meta(field, metadata::SCALE));
         assert_eq!(declared, shape, "{}", field.name());
     }
-}
-
-/// The field metadata dbt 2.0 parses: `Type` carries the REST spelling exactly as BigQuery
-/// reported it, `Repeated` marks arrays, `Description` carries comments.
-#[test]
-fn fields_carry_the_metadata_dbt_parses() {
-    let table = table_schema([
-        field_mode("tags", "INTEGER", "REPEATED"),
-        TableFieldSchema {
-            description: Some("nested payload".to_owned()),
-            ..record("payload", "RECORD", [field("inner", "STRING")])
-        },
-    ]);
-    let schema = convert_schema(&table).unwrap();
-
-    let tags = schema.field(0);
-    assert_eq!(meta(tags, "Type"), Some("INTEGER"));
-    assert_eq!(meta(tags, "Repeated"), Some("true"));
-    assert_eq!(meta(tags, metadata::TYPE), Some("ARRAY<INT64>"));
-
-    let payload = schema.field(1);
-    assert_eq!(meta(payload, "Type"), Some("RECORD"));
-    assert_eq!(meta(payload, "Repeated"), None);
-    assert_eq!(meta(payload, "Description"), Some("nested payload"));
-    let DataType::Struct(children) = schema.field(1).data_type() else {
-        panic!("expected a struct field");
-    };
-    assert_eq!(meta(&children[0], "Type"), Some("STRING"));
-    assert_eq!(meta(&children[0], "Description"), None);
-}
-
-#[test]
-fn converts_nested_and_repeated_schema() {
-    let table = table_schema([
-        field_mode("locations", "GEOGRAPHY", "REPEATED"),
-        TableFieldSchema {
-            fields: vec![
-                field_mode("required", "INT64", "REQUIRED"),
-                field_mode("jsons", "JSON", "REPEATED"),
-            ],
-            ..field_mode("record", "RECORD", "NULLABLE")
-        },
-    ]);
-    let schema = convert_schema(&table).unwrap();
-    assert_eq!(schema.fields().len(), 2);
-
-    let locations = schema.field(0);
-    assert_eq!(meta(locations, metadata::TYPE), Some("ARRAY<GEOGRAPHY>"));
-    assert!(!locations.metadata().contains_key("ARROW:extension:name"));
-    assert!(!locations.metadata().contains_key("ARROW:extension:metadata"));
-    let DataType::List(location_item) = locations.data_type() else {
-        panic!("expected a list field");
-    };
-    assert_eq!(location_item.data_type(), &DataType::Utf8);
-    assert_eq!(meta(location_item, metadata::TYPE), Some("GEOGRAPHY"));
-    assert_eq!(meta(location_item, "ARROW:extension:name"), Some("geoarrow.wkt"));
-
-    // The CRS must travel with the extension name onto the item.
-    let geography_metadata: serde_json::Value =
-        serde_json::from_str(meta(location_item, "ARROW:extension:metadata").unwrap()).unwrap();
-    assert_eq!(
-        geography_metadata,
-        serde_json::json!({
-            "crs": "EPSG:4326",
-            "crs_type": "authority_code",
-            "edges": "spherical",
-        })
-    );
-
-    let record = schema.field(1);
-    assert_eq!(
-        meta(record, metadata::TYPE),
-        Some("STRUCT<`required` INT64, `jsons` ARRAY<JSON>>")
-    );
-    let DataType::Struct(fields) = record.data_type() else {
-        panic!("expected a struct field");
-    };
-    assert!(!fields[0].is_nullable());
-    let DataType::List(json_item) = fields[1].data_type() else {
-        panic!("expected a nested list field");
-    };
-    assert_eq!(meta(json_item, "ARROW:extension:name"), Some("arrow.json"));
-    assert_eq!(meta(json_item, metadata::TYPE), Some("JSON"));
 }
 
 /// `get_objects` spells a column's type without converting it; the literal must be the one the

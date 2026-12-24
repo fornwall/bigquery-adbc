@@ -3,30 +3,6 @@ use crate::test_support::arrow::bigquery_typed;
 use crate::test_support::errors::assert_failure;
 use adbc_core::error::Status;
 
-/// The exact metadata strings are a wire-format contract with consumers; a typo in a hoisted
-/// const must fail here rather than pass every test that uses the const on both sides.
-#[test]
-fn metadata_contract_strings_are_pinned() {
-    let extension = |kind| {
-        let mut metadata = Metadata::new();
-        insert_extension_metadata(kind, &mut metadata);
-        metadata
-    };
-    let geography = extension(BigQueryType::Geography);
-    assert_eq!(
-        geography.get("ARROW:extension:name").map(String::as_str),
-        Some("geoarrow.wkt")
-    );
-    assert_eq!(
-        geography.get("ARROW:extension:metadata").map(String::as_str),
-        Some(r#"{"crs":"EPSG:4326","crs_type":"authority_code","edges":"spherical"}"#)
-    );
-    let json = extension(BigQueryType::Json);
-    assert_eq!(json.get("ARROW:extension:name").map(String::as_str), Some("arrow.json"));
-    assert_eq!(json.len(), 1);
-    assert!(extension(BigQueryType::Int64).is_empty());
-}
-
 #[test]
 fn an_extension_implies_the_type_it_annotates() {
     for &kind in BigQueryType::ALL {

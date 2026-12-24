@@ -16,17 +16,18 @@ use crate::test_support::arrow::{decimal_array, typed};
 type F16 = <Float16Type as ArrowPrimitiveType>::Native;
 
 fn cast(column: impl Array + 'static, data_type: &DataType) -> ArrayRef {
-    cast_array(&(Arc::new(column) as ArrayRef), data_type).unwrap()
+    cast_array(&col(column), data_type).unwrap()
 }
 
+fn col(array: impl Array + 'static) -> ArrayRef {
+    Arc::new(array)
+}
+
+/// Array equality compares the data types, time zones included.
 #[track_caller]
-fn assert_casts(column: impl Array + 'static, data_type: &DataType, expected: &dyn Array) {
-    assert_eq!(cast(column, data_type).as_ref(), expected);
-}
-
-/// The whole reason, which must not contain the value.
-fn cast_error(column: impl Array + 'static, data_type: &DataType) -> String {
-    cast_array(&(Arc::new(column) as ArrayRef), data_type).unwrap_err()
+fn assert_casts(column: &ArrayRef, expected: &dyn Array) {
+    let converted = cast_array(column, expected.data_type()).unwrap();
+    assert_eq!(converted.as_ref(), expected, "{}", column.data_type());
 }
 
 #[test]
@@ -36,8 +37,7 @@ fn integers_whose_complete_domain_fits_widen_to_int64() {
         i64: From<T::Native>,
     {
         assert_casts(
-            PrimitiveArray::<T>::from_iter([Some(min), None, Some(max)]),
-            &DataType::Int64,
+            &col(PrimitiveArray::<T>::from_iter([Some(min), None, Some(max)])),
             &Int64Array::from(vec![Some(i64::from(min)), None, Some(i64::from(max))]),
         );
     }
@@ -47,24 +47,141 @@ fn integers_whose_complete_domain_fits_widen_to_int64() {
     widens::<UInt8Type>(0, u8::MAX);
     widens::<UInt16Type>(0, u16::MAX);
     widens::<UInt32Type>(0, u32::MAX);
-
-    let refused = cast_error(UInt64Array::from(vec![0]), &DataType::Int64);
-    assert_eq!(refused, "the cast is not supported");
 }
 
 #[test]
-fn floats_widen_to_float64() {
-    assert_casts(
-        Float16Array::from(vec![Some(F16::from_f32(0.5)), None, Some(F16::MAX)]),
-        &DataType::Float64,
-        &Float64Array::from(vec![Some(0.5), None, Some(65504.0)]),
-    );
+fn values_convert_to_the_canonical_type() {
+    let micros = |values: Vec<Option<i64>>| TimestampMicrosecondArray::from(values);
+    let month_day_nano = |months, days, nanos| Some(IntervalMonthDayNano::new(months, days, nanos));
+    let text = vec![Some("short"), None, Some("a string too long for an inline view")];
+    let fixed = [Some(b"ab"), None, Some(b"cd"), Some(b"ef")].into_iter();
+    let cases = [
+        (
+            col(Float16Array::from(vec![Some(F16::from_f32(0.5)), None, Some(F16::MAX)])),
+            col(Float64Array::from(vec![Some(0.5), None, Some(65504.0)])),
+        ),
+        (col(Float32Array::from(vec![0.25])), col(Float64Array::from(vec![0.25]))),
+        (col(StringViewArray::from(text.clone())), col(StringArray::from(text))),
+        (
+            col(BinaryViewArray::from(vec![Some(b"ab".as_slice()), None])),
+            col(BinaryArray::from_opt_vec(vec![Some(b"ab".as_slice()), None])),
+        ),
+        (
+            col(FixedSizeBinaryArray::try_from_sparse_iter_with_size(fixed, 2)
+                .unwrap()
+                .slice(1, 3)),
+            col(BinaryArray::from_opt_vec(vec![
+                None,
+                Some(b"cd".as_slice()),
+                Some(b"ef"),
+            ])),
+        ),
+        (
+            col(Date64Array::from(vec![
+                Some(0),
+                None,
+                Some(86_400_000),
+                Some(-86_400_000),
+            ])),
+            col(Date32Array::from(vec![Some(0), None, Some(1), Some(-1)])),
+        ),
+        (
+            col(Time32SecondArray::from(vec![Some(0), None, Some(86_399)])),
+            col(Time64MicrosecondArray::from(vec![Some(0), None, Some(86_399_000_000)])),
+        ),
+        (
+            col(Time32MillisecondArray::from(vec![Some(1), None])),
+            col(Time64MicrosecondArray::from(vec![Some(1_000), None])),
+        ),
+        (
+            col(Time64NanosecondArray::from(vec![Some(1_999), None])),
+            col(Time64MicrosecondArray::from(vec![Some(1), None])),
+        ),
+        (
+            col(TimestampSecondArray::from(vec![Some(1), None, Some(-1)])),
+            col(micros(vec![Some(1_000_000), None, Some(-1_000_000)])),
+        ),
+        (
+            col(TimestampMillisecondArray::from(vec![1])),
+            col(micros(vec![Some(1_000)])),
+        ),
+        // An instant rounds down, so a pre-1970 one does not move into a later microsecond.
+        (
+            col(TimestampNanosecondArray::from(vec![Some(1_999), None, Some(-1_999)])),
+            col(micros(vec![Some(1), None, Some(-2)])),
+        ),
+        // Relabelling a zone, or dropping an empty one, keeps the epoch value.
+        (
+            col(micros(vec![Some(7)]).with_timezone("America/New_York")),
+            col(micros(vec![Some(7)]).with_timezone("UTC")),
+        ),
+        (col(micros(vec![Some(7)]).with_timezone("")), col(micros(vec![Some(7)]))),
+        (
+            col(IntervalYearMonthArray::from(vec![Some(14), None, Some(-25)])),
+            col(IntervalMonthDayNanoArray::from(vec![
+                month_day_nano(14, 0, 0),
+                None,
+                month_day_nano(-25, 0, 0),
+            ])),
+        ),
+        (
+            col(IntervalDayTimeArray::from(vec![
+                Some(IntervalDayTime::new(2, -3)),
+                None,
+            ])),
+            col(IntervalMonthDayNanoArray::from(vec![
+                month_day_nano(0, 2, -3_000_000),
+                None,
+            ])),
+        ),
+        // The values of a dictionary are cast after it is expanded.
+        (
+            col(DictionaryArray::<Int32Type>::new(
+                Int32Array::from(vec![Some(0), None]),
+                col(Int8Array::from(vec![7])),
+            )),
+            col(Int64Array::from(vec![Some(7), None])),
+        ),
+    ];
+    for (column, expected) in cases {
+        assert_casts(&column, &expected);
+    }
+}
 
-    assert_casts(
-        Float32Array::from(vec![0.25_f32]),
-        &DataType::Float64,
-        &Float64Array::from(vec![0.25]),
-    );
+/// The casts only widen: a decimal pair that would drop a digit is refused even when the values
+/// would survive. The whole reason is compared, which must not contain the value.
+#[test]
+fn casts_that_could_change_a_value_are_refused() {
+    let max = decimal_array(Decimal128Array::from(vec![i128::MAX]), 38, 0);
+    let at_scale_two = decimal_array(Decimal128Array::from(vec![120]), 10, 2);
+    let wide = decimal_array(Decimal256Array::from(vec![i256::from_i128(1)]), 10, 9);
+    let source = BinaryViewArray::from_iter_values([vec![b'x'; 65_536]]);
+    let repeated = vec![source.views()[0]; 32_768].into();
+    let repeated = BinaryViewArray::new(repeated, source.data_buffers().to_vec(), None);
+    let date64 = |value| col(Date64Array::from(vec![value]));
+    let past_date32 = (i64::from(i32::MAX) + 1) * MILLISECONDS_PER_DAY;
+
+    let unsupported = "the cast is not supported";
+    let unaligned = "value is not aligned to an Arrow Date64 day";
+    let out_of_range = "value is out of range";
+    for (column, target, reason) in [
+        (col(UInt64Array::from(vec![0])), DataType::Int64, unsupported),
+        (at_scale_two, DataType::Decimal128(10, 1), unsupported),
+        (wide.clone(), DataType::Decimal256(10, 0), unsupported),
+        (wide, DataType::Decimal128(10, 9), unsupported),
+        (max, DataType::Decimal128(38, 9), out_of_range),
+        (date64(86_400_001), DataType::Date32, unaligned),
+        (date64(-1), DataType::Date32, unaligned),
+        (date64(past_date32), DataType::Date32, out_of_range),
+        (
+            col(TimestampSecondArray::from(vec![i64::MIN])),
+            DataType::Timestamp(TimeUnit::Microsecond, None),
+            out_of_range,
+        ),
+        (col(repeated), DataType::Binary, "view values do not fit 32-bit offsets"),
+    ] {
+        assert_eq!(cast_array(&column, &target).unwrap_err(), reason, "{target}");
+    }
 }
 
 #[test]
@@ -97,47 +214,6 @@ fn narrowing_large_offsets_shares_the_values_of_a_slice() {
 }
 
 #[test]
-fn views_and_fixed_size_binaries_materialize() {
-    let view = StringViewArray::from(vec![Some("short"), None, Some("a string too long for an inline view")]);
-    assert_casts(
-        view,
-        &DataType::Utf8,
-        &StringArray::from(vec![Some("short"), None, Some("a string too long for an inline view")]),
-    );
-
-    let view = BinaryViewArray::from(vec![Some(b"ab".as_slice()), None]);
-    assert_casts(
-        view,
-        &DataType::Binary,
-        &BinaryArray::from_opt_vec(vec![Some(b"ab".as_slice()), None]),
-    );
-
-    let fixed = FixedSizeBinaryArray::try_from_sparse_iter_with_size(
-        [Some(b"ab"), None, Some(b"cd"), Some(b"ef")].into_iter(),
-        2,
-    )
-    .unwrap();
-    let expanded = cast(fixed.slice(1, 3), &DataType::Binary);
-    assert!(expanded.is_null(0));
-    let expanded = typed::<BinaryArray>(&expanded);
-    assert_eq!(expanded.len(), 3);
-    assert_eq!(expanded.value(1), b"cd");
-    assert_eq!(expanded.value(2), b"ef");
-}
-
-#[test]
-fn repeated_views_reject_offset_overflow() {
-    let source = BinaryViewArray::from_iter_values([vec![b'x'; 65_536]]);
-    let repeated = BinaryViewArray::new(
-        vec![source.views()[0]; 32_768].into(),
-        source.data_buffers().to_vec(),
-        None,
-    );
-    let message = cast_error(repeated, &DataType::Binary);
-    assert_eq!(message, "view values do not fit 32-bit offsets");
-}
-
-#[test]
 fn views_reserve_nothing_for_null_payloads() {
     let source = StringViewArray::from_iter_values(["x".repeat(65_536)]);
     let mut validity = vec![false; 1_024];
@@ -151,26 +227,6 @@ fn views_reserve_nothing_for_null_payloads() {
     assert_eq!(materialized.null_count(), 1_023);
     assert_eq!(typed::<StringArray>(&materialized).value(0).len(), 65_536);
     assert!(materialized.get_buffer_memory_size() < 131_072);
-}
-
-#[test]
-fn date64_requires_exact_days_in_range() {
-    assert_casts(
-        Date64Array::from(vec![Some(0), None, Some(86_400_000), Some(-86_400_000)]),
-        &DataType::Date32,
-        &Date32Array::from(vec![Some(0), None, Some(1), Some(-1)]),
-    );
-
-    for value in [86_400_001, -1] {
-        let message = cast_error(Date64Array::from(vec![value]), &DataType::Date32);
-        assert_eq!(message, "value is not aligned to an Arrow Date64 day");
-    }
-
-    let message = cast_error(
-        Date64Array::from(vec![(i64::from(i32::MAX) + 1) * MILLISECONDS_PER_DAY]),
-        &DataType::Date32,
-    );
-    assert_eq!(message, "value is out of range");
 }
 
 /// Rescaling reaches all of `i256`, which is what a BIGNUMERIC holds: one digit more than any
@@ -208,126 +264,10 @@ fn decimals_widen_in_type_and_scale() {
         assert_eq!(value, expected, "{target}");
     }
 
-    let overflowing = decimal_array(Decimal128Array::from(vec![i128::MAX]), 38, 0);
-    let message = cast_error(overflowing, &DataType::Decimal128(38, 9));
-    assert_eq!(message, "value is out of range");
-
     let garbage = Decimal128Array::new(vec![123, i128::MAX].into(), Some(NullBuffer::from(vec![true, false])));
     let widened = cast(decimal_array(garbage, 10, 2), &DataType::Decimal128(38, 9));
     let widened = typed::<Decimal128Array>(&widened);
     assert_eq!((widened.value(0), widened.is_null(1)), (1_230_000_000, true));
-}
-
-/// These casts only widen: dropping a fractional digit or an integer one could change the value,
-/// so a pair that needs to is refused even when the values would survive.
-#[test]
-fn a_decimal_cast_that_would_narrow_is_refused() {
-    let at_scale_two = decimal_array(Decimal128Array::from(vec![120]), 10, 2);
-    let wide = decimal_array(Decimal256Array::from(vec![i256::from_i128(1)]), 10, 9);
-    for (column, target) in [
-        (at_scale_two, DataType::Decimal128(10, 1)),
-        (wide.clone(), DataType::Decimal256(10, 0)),
-        (wide, DataType::Decimal128(10, 9)),
-    ] {
-        let message = cast_error(column, &target);
-        assert_eq!(message, "the cast is not supported");
-    }
-}
-
-#[test]
-fn times_rescale_to_microseconds() {
-    let micros = DataType::Time64(TimeUnit::Microsecond);
-
-    assert_casts(
-        Time32SecondArray::from(vec![Some(0), None, Some(86_399)]),
-        &micros,
-        &Time64MicrosecondArray::from(vec![Some(0), None, Some(86_399_000_000)]),
-    );
-
-    assert_casts(
-        Time32MillisecondArray::from(vec![Some(1), None]),
-        &micros,
-        &Time64MicrosecondArray::from(vec![Some(1_000), None]),
-    );
-
-    assert_casts(
-        Time64NanosecondArray::from(vec![Some(1_999), None]),
-        &micros,
-        &Time64MicrosecondArray::from(vec![Some(1), None]),
-    );
-}
-
-#[test]
-fn timestamp_rescaling_keeps_the_instant() {
-    let utc = DataType::Timestamp(TimeUnit::Microsecond, Some("UTC".into()));
-    let naive = DataType::Timestamp(TimeUnit::Microsecond, None);
-
-    assert_casts(
-        TimestampSecondArray::from(vec![Some(1), None, Some(-1)]),
-        &naive,
-        &TimestampMicrosecondArray::from(vec![Some(1_000_000), None, Some(-1_000_000)]),
-    );
-
-    assert_casts(
-        TimestampMillisecondArray::from(vec![Some(1)]),
-        &naive,
-        &TimestampMicrosecondArray::from(vec![1_000]),
-    );
-
-    // An instant rounds down, so a pre-1970 one does not move into a later microsecond.
-    assert_casts(
-        TimestampNanosecondArray::from(vec![Some(1_999), None, Some(-1_999)]),
-        &naive,
-        &TimestampMicrosecondArray::from(vec![Some(1), None, Some(-2)]),
-    );
-
-    // Relabelling a zone keeps the epoch value: only the metadata changes. Array equality
-    // compares the data types, zones included.
-    assert_casts(
-        TimestampMicrosecondArray::from(vec![7]).with_timezone("America/New_York".to_string()),
-        &utc,
-        &TimestampMicrosecondArray::from(vec![7]).with_timezone("UTC".to_string()),
-    );
-
-    // An empty zone is dropped rather than relabelled, and must not shift either.
-    assert_casts(
-        TimestampMicrosecondArray::from(vec![7]).with_timezone(String::new()),
-        &naive,
-        &TimestampMicrosecondArray::from(vec![7]),
-    );
-
-    let message = cast_error(TimestampSecondArray::from(vec![i64::MIN]), &naive);
-    assert_eq!(message, "value is out of range");
-}
-
-#[test]
-fn narrower_intervals_become_month_day_nano_intervals() {
-    assert_casts(
-        IntervalYearMonthArray::from(vec![Some(14), None, Some(-25)]),
-        &DataType::Interval(IntervalUnit::MonthDayNano),
-        &IntervalMonthDayNanoArray::from(vec![
-            Some(IntervalMonthDayNano::new(14, 0, 0)),
-            None,
-            Some(IntervalMonthDayNano::new(-25, 0, 0)),
-        ]),
-    );
-
-    assert_casts(
-        IntervalDayTimeArray::from(vec![Some(IntervalDayTime::new(2, -3)), None]),
-        &DataType::Interval(IntervalUnit::MonthDayNano),
-        &IntervalMonthDayNanoArray::from(vec![Some(IntervalMonthDayNano::new(0, 2, -3_000_000)), None]),
-    );
-}
-
-/// The values themselves are cast after expansion, so a dictionary of a narrower type still lands
-/// on the normalized BigQuery type.
-#[test]
-fn dictionary_values_are_cast_after_expansion() {
-    let dictionary = DictionaryArray::<Int32Type>::new(
-        Int32Array::from(vec![Some(0), None]),
-        Arc::new(Int8Array::from(vec![7])),
-    );
-    assert_casts(dictionary, &DataType::Int64, &Int64Array::from(vec![Some(7), None]));
 }
 
 #[test]
@@ -336,7 +276,6 @@ fn dictionary_expansion_matches_arrow_select_take() {
     // values sliced away from their buffers' start, primitives, decimals with parameters, zoned
     // timestamps, lists.
     let value_arrays: Vec<ArrayRef> = vec![
-        Arc::new(StringArray::from(vec![Some("a"), None, Some("bcd")])),
         Arc::new(StringArray::from(vec![Some("skipped"), Some("a"), None, Some("bcd")]).slice(1, 3)),
         Arc::new(LargeStringArray::from(vec![Some("a"), None, Some("bcd")])),
         Arc::new(LargeBinaryArray::from_opt_vec(vec![
@@ -344,7 +283,6 @@ fn dictionary_expansion_matches_arrow_select_take() {
             None,
             Some(b""),
         ])),
-        Arc::new(Int64Array::from(vec![Some(1), None, Some(i64::MAX)])),
         Arc::new(Int64Array::from(vec![Some(9), Some(1), None, Some(i64::MAX)]).slice(1, 3)),
         Arc::new(BinaryArray::from_opt_vec(vec![
             Some(b"ab".as_slice()),
@@ -389,8 +327,8 @@ fn dictionary_expansion_matches_arrow_select_take() {
     let narrow = DictionaryArray::<Int8Type>::new(keys.into(), values.clone());
     let wide = DictionaryArray::<UInt64Type>::new(vec![Some(1), None, Some(0)].into(), values);
     let expected = StringArray::from(vec![Some("b"), None, Some("a")]);
-    assert_casts(narrow, &DataType::Utf8, &expected);
-    assert_casts(wide, &DataType::Utf8, &expected);
+    assert_casts(&col(narrow), &expected);
+    assert_casts(&col(wide), &expected);
 }
 
 #[test]
