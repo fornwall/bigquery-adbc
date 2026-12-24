@@ -194,7 +194,7 @@ manylinux-x86_64-image = "manylinux_2_28"
 manylinux-aarch64-image = "manylinux_2_28"
 # `rustup toolchain install` reads rust-toolchain.toml.
 before-all = "curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none && rustup toolchain install"
-# .cargo/config.toml shortens the paths below this CARGO_HOME and has the other compiler flags.
+# The compiler flags are in .cargo/config.toml.
 environment = { CARGO_HOME="/opt/bigquery-adbc/cargo", CARGO_TARGET_DIR="/tmp/bigquery-adbc-target", RUSTUP_HOME="/opt/bigquery-adbc/rustup", PATH="/opt/bigquery-adbc/cargo/bin:$PATH" }
 
 [[tool.cibuildwheel.overrides]]

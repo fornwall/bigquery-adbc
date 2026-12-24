@@ -12,8 +12,7 @@ stat -c %s target/release/libadbc_driver_bigquery.so
 ```
 
 Build only the `cdylib`, as above: Cargo skips link-time optimization if it builds other crate types
-too. Compare builds from the same machine, because panic messages contain the paths of dependencies.
-To see what a library contains, build it with `CARGO_PROFILE_RELEASE_STRIP=none` and run
+too. To see what a library contains, build it with `CARGO_PROFILE_RELEASE_STRIP=none` and run
 `nm -CS --size-sort` on it.
 
 To compare speed, count the cycles of one benchmark case, alternating between the builds:

@@ -217,6 +217,8 @@ debug = "line-tables-only"
 # Measured profile choices and rejected alternatives are recorded in docs/BINARY-SIZE.md.
 opt-level = "z"
 strip = true
+# Panic messages contain the paths of source files. Leave the directories of the build machine out.
+trim-paths = "object"
 codegen-units = 1
 # The shipped library gets fat LTO as a cdylib-only target:
 # `cargo rustc --release --locked --lib --crate-type cdylib`.

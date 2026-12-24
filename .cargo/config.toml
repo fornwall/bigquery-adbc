@@ -9,10 +9,6 @@ rustflags = [
     "-Clink-arg=-Wl,--icf=all,--ignore-data-address-equality",
 ]
 
-[target.'cfg(target_os = "linux")']
-# Panic locations contain the paths of dependencies. Wheels are built with CARGO_HOME set to this.
-rustflags = ["--remap-path-prefix=/opt/bigquery-adbc/cargo/registry/src/="]
-
 [env]
 # Take the seeds of random numbers from the operating system, and from the CPU's generator where AWS-LC
 # uses one. It would otherwise time the CPU for them, which takes about 24 ms once per process.
