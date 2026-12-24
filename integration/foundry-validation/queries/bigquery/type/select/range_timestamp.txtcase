@@ -19,9 +19,7 @@
 drop = "test_range_timestamp"
 
 [tags]
-show-arrow-type-parameters = true
 sql-type-name = "RANGE<TIMESTAMP>"
-field-type-name = "RANGE<TIMESTAMP>"
 
 // part: setup_query
 

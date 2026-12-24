@@ -13,15 +13,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// part: metadata
-
-[tags]
-sql-type-name = "BYTES"
-field-type-name = "BYTES"
-
 // part: setup_query
 
 CREATE TABLE test_large_binary (
     res BYTES
 );
-

@@ -13,15 +13,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// part: metadata
-
-[tags]
-sql-type-name = "TIMESTAMP"
-field-type-name = "TIMESTAMP"
-caveats = [
-    "BigQuery TIMESTAMP maps to a UTC microsecond Arrow timestamp.",
-]
-
 // part: setup_query
 
 CREATE TABLE test_timestamptz (
@@ -29,4 +20,3 @@ CREATE TABLE test_timestamptz (
     res TIMESTAMP,
     res2 TIMESTAMP
 );
-

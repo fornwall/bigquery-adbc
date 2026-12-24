@@ -13,15 +13,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// part: metadata
-
-[tags]
-sql-type-name = "FLOAT64"
-field-type-name = "FLOAT64"
-caveats = [
-    "BigQuery widens Arrow float32 values to FLOAT64.",
-]
-
 // part: expected_schema
 
 {
@@ -50,4 +41,3 @@ caveats = [
 {"idx": 5, "value": 3.4028234663852886e+38}
 {"idx": 6, "value": -3.4028234663852886e+38}
 {"idx": 7, "value": null}
-

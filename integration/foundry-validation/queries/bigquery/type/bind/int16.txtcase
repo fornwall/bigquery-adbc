@@ -13,21 +13,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// part: metadata
-
-[tags]
-sql-type-name = "INT64"
-field-type-name = "INT64"
-caveats = [
-    "BigQuery widens Arrow int16 parameters and results to INT64.",
-]
-
-// part: setup_query
-
-CREATE TABLE test_int16 (
-    res INT64
-);
-
 // part: expected_schema
 
 {
@@ -40,4 +25,3 @@ CREATE TABLE test_int16 (
         }
     ]
 }
-

@@ -19,9 +19,7 @@
 drop = "test_range_date"
 
 [tags]
-show-arrow-type-parameters = true
 sql-type-name = "RANGE<DATE>"
-field-type-name = "RANGE<DATE>"
 
 // part: setup_query
 

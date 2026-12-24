@@ -13,15 +13,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// part: metadata
-
-[setup]
-drop = "test_int64"
-
-[tags]
-sql-type-name = "INT64"
-field-type-name = "INT64"
-
 // part: setup_query
 
 CREATE TABLE test_int64 (
@@ -35,28 +26,3 @@ INSERT INTO test_int64 (idx, res) VALUES
     (3, -9223372036854775808),
     (4, 0),
     (5, NULL);
-
-// part: query
-
-SELECT res FROM test_int64 ORDER BY idx
-
-// part: expected_schema
-
-{
-    "format": "+s",
-    "children": [
-        {
-            "name": "res",
-            "format": "l",
-            "flags": ["nullable"]
-        }
-    ]
-}
-
-// part: expected
-
-{"res": 4294967296}
-{"res": 9223372036854775807}
-{"res": -9223372036854775808}
-{"res": 0}
-{"res": null}

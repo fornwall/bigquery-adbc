@@ -13,19 +13,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// part: metadata
-
-[tags]
-sql-type-name = "DATETIME"
-field-type-name = "DATETIME"
-caveats = [
-    "BigQuery DATETIME maps to a timezone-naive microsecond Arrow timestamp.",
-]
-
 // part: setup_query
 
 CREATE TABLE test_timestamp (
     idx INT64,
     res DATETIME
 );
-

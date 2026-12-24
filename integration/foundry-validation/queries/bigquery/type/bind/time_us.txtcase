@@ -13,16 +13,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// part: metadata
-
-[tags]
-sql-type-name = "TIME"
-field-type-name = "TIME"
-
 // part: setup_query
 
 CREATE TABLE test_time (
     idx INT64,
     res TIME
 );
-

@@ -13,15 +13,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// part: metadata
-
-[setup]
-drop = "test_boolean"
-
-[tags]
-sql-type-name = "BOOL"
-field-type-name = "BOOL"
-
 // part: setup_query
 
 CREATE TABLE test_boolean (
@@ -33,26 +24,3 @@ INSERT INTO test_boolean (idx, res) VALUES
     (1, TRUE),
     (2, FALSE),
     (3, NULL);
-
-// part: query
-
-SELECT res FROM test_boolean ORDER BY idx
-
-// part: expected_schema
-
-{
-    "format": "+s",
-    "children": [
-        {
-            "name": "res",
-            "format": "b",
-            "flags": ["nullable"]
-        }
-    ]
-}
-
-// part: expected
-
-{"res": true}
-{"res": false}
-{"res": null}

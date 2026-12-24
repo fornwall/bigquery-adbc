@@ -13,15 +13,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// part: metadata
-
-[setup]
-drop = "test_binary"
-
-[tags]
-sql-type-name = "BYTES"
-field-type-name = "BYTES"
-
 // part: setup_query
 
 CREATE TABLE test_binary (
@@ -35,28 +26,3 @@ INSERT INTO test_binary (idx, res) VALUES
     (3, b'\xde\xad\xbe\xef'),
     (4, b''),
     (5, NULL);
-
-// part: query
-
-SELECT res FROM test_binary ORDER BY idx
-
-// part: expected_schema
-
-{
-    "format": "+s",
-    "children": [
-        {
-            "name": "res",
-            "format": "z",
-            "flags": ["nullable"]
-        }
-    ]
-}
-
-// part: expected
-
-{"res": "44GT44KT44Gr44Gh44Gv44CB5LiW55WM77yB"}
-{"res": "AA=="}
-{"res": "3q2+7w=="}
-{"res": ""}
-{"res": null}

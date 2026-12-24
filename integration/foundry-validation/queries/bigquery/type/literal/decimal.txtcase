@@ -13,16 +13,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// part: metadata
-
-[tags]
-show-arrow-type-parameters = true
-sql-type-name = "NUMERIC"
-field-type-name = "NUMERIC"
-caveats = [
-    "BigQuery query results normalize NUMERIC to decimal128(38, 9).",
-]
-
 // part: query
 
 SELECT NUMERIC '123.45' AS res
@@ -39,7 +29,3 @@ SELECT NUMERIC '123.45' AS res
         }
     ]
 }
-
-// part: expected
-
-{"res": "123.45"}

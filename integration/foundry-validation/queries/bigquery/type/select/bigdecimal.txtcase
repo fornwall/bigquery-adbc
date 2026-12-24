@@ -19,9 +19,7 @@
 drop = "test_bigdecimal"
 
 [tags]
-show-arrow-type-parameters = true
 sql-type-name = "BIGNUMERIC"
-field-type-name = "BIGNUMERIC"
 
 // part: setup_query
 

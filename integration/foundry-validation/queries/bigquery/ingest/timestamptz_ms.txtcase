@@ -13,15 +13,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// part: metadata
-
-[tags]
-sql-type-name = "TIMESTAMP"
-field-type-name = "TIMESTAMP"
-caveats = [
-    "BigQuery normalizes zoned millisecond Arrow timestamps to UTC microseconds.",
-]
-
 // part: expected_schema
 
 {
@@ -53,4 +44,3 @@ caveats = [
 {"idx": 3, "value": 1684158330123000, "value2": 1684158330123000}
 {"idx": 4, "value": -62135596800000000, "value2": -62135596800000000}
 {"idx": 5, "value": 253402300799999000, "value2": 253402300799999000}
-

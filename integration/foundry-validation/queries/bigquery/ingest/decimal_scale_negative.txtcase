@@ -13,15 +13,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// part: metadata
-
-[tags]
-sql-type-name = "NUMERIC"
-field-type-name = "NUMERIC"
-caveats = [
-    "Negative-scale Arrow decimals are normalized exactly; query results use decimal128(38, 9).",
-]
-
 // part: expected_schema
 
 {

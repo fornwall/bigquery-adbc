@@ -30,16 +30,12 @@ _UNSUPPORTED_TESTS = {
 
 @pytest.hookimpl(wrapper=True)
 def pytest_runtest_makereport(item: pytest.Function) -> Generator[None, pytest.TestReport, pytest.TestReport]:
-    """Fail a test that skips for any other reason than a limitation of BigQuery.
-
-    The query fixtures give those reasons themselves, starting with "BigQuery".
-    """
+    """Fail a test that skips, except for `_UNSUPPORTED_TESTS`."""
     report = yield
     if report.skipped and item.originalname not in _UNSUPPORTED_TESTS:
         _, _, reason = report.longrepr
-        if not reason.removeprefix("Skipped: ").startswith("BigQuery "):
-            report.outcome = "failed"
-            report.longrepr = f"unexpected skip: {reason}"
+        report.outcome = "failed"
+        report.longrepr = f"unexpected skip: {reason}"
     return report
 
 

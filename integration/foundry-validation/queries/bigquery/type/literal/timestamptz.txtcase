@@ -13,32 +13,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// part: metadata
-
-[tags]
-sql-type-name = "TIMESTAMP"
-field-type-name = "TIMESTAMP"
-caveats = [
-    "BigQuery TIMESTAMP maps to a UTC microsecond Arrow timestamp.",
-]
-
 // part: query
 
 SELECT TIMESTAMP '2023-05-15 13:45:30+00' AS res
-
-// part: expected_schema
-
-{
-    "format": "+s",
-    "children": [
-        {
-            "name": "res",
-            "format": "tsu:UTC",
-            "flags": ["nullable"]
-        }
-    ]
-}
-
-// part: expected
-
-{"res": 1684158330000000}

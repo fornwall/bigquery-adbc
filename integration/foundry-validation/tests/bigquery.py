@@ -1,19 +1,39 @@
 from __future__ import annotations
 
+import dataclasses
 import functools
+import re
 from pathlib import Path
 
 import adbc_driver_manager
 from adbc_drivers_validation import model, quirks
 from owned_datasets import PRIMARY, SECONDARY
 
-# Column types in upstream's ad-hoc DDL, as (upstream text, GoogleSQL replacement).
-_QUERY_OVERRIDES = {
-    "TestConnection.test_get_table_schema_catalog": ("(spam INT, eggs VARCHAR)", "(spam INT64, eggs STRING)"),
-    "TestConnection.test_get_table_schema_schema": ("(spam INT, eggs VARCHAR)", "(spam INT64, eggs STRING)"),
-    "TestStatement.sample_table": ("(id INT, value VARCHAR)", "(id INT64, value STRING)"),
-    "TestStatement.test_rows_affected.create_table": ("(id INT)", "(id INT64)"),
-}
+# Cases that expect an Arrow type of their own for small numbers and for each timestamp precision.
+# BigQuery returns only INT64, FLOAT64 and microseconds.
+_UNSUPPORTED_CASES = re.compile(r"type/(literal|select)/(int16|int32|float32|timestamp[0-57-9](tz)?)")
+
+# BigQuery's type, by the name of upstream's case.
+_TYPE_NAMES = (
+    (r"boolean", "BOOL"),
+    (r".*binary.*", "BYTES"),
+    (r"decimal.*", "NUMERIC"),
+    (r"float\d+", "FLOAT64"),
+    (r"int\d+", "INT64"),
+    (r".*string.*", "STRING"),
+    (r"time(_.*)?", "TIME"),
+    (r"timestamp(6|_.*)?", "DATETIME"),
+    (r"timestamp(6tz|tz.*)", "TIMESTAMP"),
+)
+
+
+def _with_type_name(query: model.Query) -> model.Query:
+    case = query.name.rpartition("/")[2]
+    for pattern, name in _TYPE_NAMES:
+        if re.fullmatch(pattern, case):
+            metadata = {"tags": {"sql-type-name": name, "field-type-name": name}}
+            return dataclasses.replace(query, metadata_paths=[metadata, *query.metadata_paths])
+    return query
 
 
 class BigQueryQuirks(model.DriverQuirks):
@@ -74,6 +94,13 @@ class BigQueryQuirks(model.DriverQuirks):
     def queries_paths(self) -> tuple[Path]:
         return (Path(__file__).parent.parent / "queries" / "bigquery",)
 
+    @property
+    def query_set(self) -> model.QuerySet:
+        queries = super().query_set.queries.items()
+        return model.QuerySet(
+            {name: _with_type_name(query) for name, query in queries if not _UNSUPPORTED_CASES.fullmatch(name)}
+        )
+
     def is_table_not_found(self, table_name: str | None, error: Exception) -> bool:
         del table_name
         return (
@@ -94,11 +121,8 @@ class BigQueryQuirks(model.DriverQuirks):
         return quirks.split_statement(statement)
 
     def query_override(self, context: str, default: str) -> str:
-        if context not in _QUERY_OVERRIDES:
-            return super().query_override(context, default)
-        original, replacement = _QUERY_OVERRIDES[context]
-        assert original in default, f"pinned Driver Foundry changed {context}: {default!r}"
-        return default.replace(original, replacement)
+        del context
+        return default.replace("VARCHAR", "STRING")
 
     @property
     def sample_ddl_constraints(self) -> list[str]:

@@ -13,15 +13,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// part: metadata
-
-[tags]
-sql-type-name = "TIMESTAMP"
-field-type-name = "TIMESTAMP"
-caveats = [
-    "Nanosecond timestamps round down to microseconds, including negative instants.",
-]
-
 // part: expected_schema
 
 {

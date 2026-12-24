@@ -13,22 +13,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// part: metadata
-
-[tags]
-show-arrow-type-parameters = true
-sql-type-name = "NUMERIC"
-field-type-name = "NUMERIC"
-caveats = [
-    "BigQuery query results normalize NUMERIC to decimal128(38, 9).",
-]
-
-// part: setup_query
-
-CREATE TABLE test_decimal (
-    res NUMERIC(10, 2)
-);
-
 // part: expected_schema
 
 {
@@ -41,4 +25,3 @@ CREATE TABLE test_decimal (
         }
     ]
 }
-

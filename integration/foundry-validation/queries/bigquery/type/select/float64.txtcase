@@ -13,15 +13,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// part: metadata
-
-[setup]
-drop = "test_float64"
-
-[tags]
-sql-type-name = "FLOAT64"
-field-type-name = "FLOAT64"
-
 // part: setup_query
 
 CREATE TABLE test_float64 (
@@ -36,29 +27,3 @@ INSERT INTO test_float64 (idx, res) VALUES
     (4, 1.7976931348623157e308),
     (5, 2.2250738585072014e-308),
     (6, NULL);
-
-// part: query
-
-SELECT res FROM test_float64 ORDER BY idx
-
-// part: expected_schema
-
-{
-    "format": "+s",
-    "children": [
-        {
-            "name": "res",
-            "format": "g",
-            "flags": ["nullable"]
-        }
-    ]
-}
-
-// part: expected
-
-{"res": 3.14159265358979}
-{"res": 0.0}
-{"res": -1.7976931348623157e308}
-{"res": 1.7976931348623157e308}
-{"res": 2.2250738585072014e-308}
-{"res": null}

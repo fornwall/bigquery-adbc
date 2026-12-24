@@ -13,15 +13,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// part: metadata
-
-[setup]
-drop = "test_decimal"
-
-[tags]
-sql-type-name = "NUMERIC"
-field-type-name = "NUMERIC"
-
 // part: setup_query
 
 CREATE TABLE test_decimal (
@@ -36,10 +27,6 @@ INSERT INTO test_decimal (idx, res) VALUES
     (4, NUMERIC '9999999.99'),
     (5, NULL);
 
-// part: query
-
-SELECT res FROM test_decimal ORDER BY idx
-
 // part: expected_schema
 
 {
@@ -52,11 +39,3 @@ SELECT res FROM test_decimal ORDER BY idx
         }
     ]
 }
-
-// part: expected
-
-{"res": "123.45"}
-{"res": "0.00"}
-{"res": "-999.99"}
-{"res": "9999999.99"}
-{"res": null}

@@ -13,15 +13,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// part: metadata
-
-[tags]
-sql-type-name = "TIME"
-field-type-name = "TIME"
-caveats = [
-    "BigQuery normalizes millisecond Arrow time parameters to microseconds.",
-]
-
 // part: setup_query
 
 CREATE TABLE test_time (
@@ -49,4 +40,3 @@ CREATE TABLE test_time (
 {"res": 49531123000}
 {"res": 45045500000}
 {"res": 86399999000}
-

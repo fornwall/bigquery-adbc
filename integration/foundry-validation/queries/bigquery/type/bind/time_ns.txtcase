@@ -13,15 +13,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// part: metadata
-
-[tags]
-sql-type-name = "TIME"
-field-type-name = "TIME"
-caveats = [
-    "Nanosecond time inputs lose their sub-microsecond digits.",
-]
-
 // part: setup_query
 
 CREATE TABLE test_time (

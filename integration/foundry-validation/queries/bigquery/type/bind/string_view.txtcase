@@ -13,15 +13,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// part: metadata
-
-[tags]
-sql-type-name = "STRING"
-field-type-name = "STRING"
-
 // part: setup_query
 
 CREATE TABLE test_string_view (
     res STRING
 );
-

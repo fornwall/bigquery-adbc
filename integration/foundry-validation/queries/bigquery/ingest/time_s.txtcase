@@ -13,15 +13,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// part: metadata
-
-[tags]
-sql-type-name = "TIME"
-field-type-name = "TIME"
-caveats = [
-    "BigQuery normalizes second-precision Arrow time values to microseconds.",
-]
-
 // part: expected_schema
 
 {
@@ -48,4 +39,3 @@ caveats = [
 {"idx": 3, "value": 49531000000}
 {"idx": 4, "value": 86399000000}
 {"idx": 5, "value": null}
-

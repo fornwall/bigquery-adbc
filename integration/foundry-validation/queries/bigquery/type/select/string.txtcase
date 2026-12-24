@@ -13,15 +13,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// part: metadata
-
-[setup]
-drop = "test_string"
-
-[tags]
-sql-type-name = "STRING"
-field-type-name = "STRING"
-
 // part: setup_query
 
 CREATE TABLE test_string (
@@ -35,28 +26,3 @@ INSERT INTO test_string (idx, res) VALUES
     (3, r'''Special chars: !@#$%^&*()_+{}|:"<>?~`-=[]\;',./'''),
     (4, 'Unicode: 你好, Привет, こんにちは, สวัสดี'),
     (5, NULL);
-
-// part: query
-
-SELECT res FROM test_string ORDER BY idx
-
-// part: expected_schema
-
-{
-    "format": "+s",
-    "children": [
-        {
-            "name": "res",
-            "format": "u",
-            "flags": ["nullable"]
-        }
-    ]
-}
-
-// part: expected
-
-{"res": "hello"}
-{"res": ""}
-{"res": "Special chars: !@#$%^&*()_+{}|:\"<>?~`-=[]\\;',./"}
-{"res": "Unicode: 你好, Привет, こんにちは, สวัสดี"}
-{"res": null}

@@ -13,15 +13,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// part: metadata
-
-[tags]
-sql-type-name = "TIMESTAMP"
-field-type-name = "TIMESTAMP"
-caveats = [
-    "BigQuery normalizes zoned millisecond Arrow timestamps to UTC microseconds.",
-]
-
 // part: setup_query
 
 CREATE TABLE test_timestamptz (
@@ -55,4 +46,3 @@ CREATE TABLE test_timestamptz (
 {"res": 946684800000000, "res2": 946684800000000}
 {"res": 1684158330000000, "res2": 1684158330000000}
 {"res": 253402300799999000, "res2": 253402300799999000}
-
