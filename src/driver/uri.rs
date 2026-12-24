@@ -63,7 +63,7 @@ pub(super) fn parse_uri(uri: &str) -> Result<Vec<(O, String)>> {
             return Err(unknown_parameter(index + 1, name));
         };
         let mut value = decode(name, &value.replace('+', " "))?;
-        // An empty value is the same as none, as it is for an option.
+        // An empty value is the same as none.
         if value.is_empty() {
             continue;
         }

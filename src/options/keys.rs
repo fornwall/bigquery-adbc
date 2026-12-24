@@ -17,7 +17,8 @@ use super::{Definition, OptionKind, StringEnum, position};
 string_enum! {
     /// BigQuery-specific database options: the project, credentials and endpoints.
     ///
-    /// Every value is a string. An empty one restores the default.
+    /// Every value is a string. An empty one restores the default, except of a boolean option and
+    /// `bigquery.auth_type`, which refuse it.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub enum BigQueryDatabaseOption {
         /// The project that runs and pays for jobs. Each connection starts with it as its current
