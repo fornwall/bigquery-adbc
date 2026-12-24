@@ -5,9 +5,9 @@ use adbc_core::constants::{
     ADBC_OPTION_ISOLATION_LEVEL_SNAPSHOT, ADBC_OPTION_VALUE_DISABLED, ADBC_OPTION_VALUE_ENABLED,
 };
 use adbc_core::error::Status;
-use adbc_core::options::{ObjectDepth, OptionConnection, Statistics};
+use adbc_core::options::{ObjectDepth, OptionConnection};
 use adbc_core::{Connection as _, Database as _, Driver as _, Optionable as _, Statement as _};
-use arrow_array::{Array, BooleanArray, Float64Array, Int16Array, Int64Array, RecordBatchReader, UnionArray};
+use arrow_array::{Array, Int64Array, RecordBatchReader};
 use serde_json::json;
 
 use super::table_metadata::{ScannedCatalog, ScannedSchema, ScannedTable, reported_table_type};
@@ -17,7 +17,7 @@ use crate::options::{AuthenticationType, BigQueryDatabaseOption};
 use crate::rest::json::decode_message;
 use crate::rest::metadata::{Table, TableId};
 use crate::rest::retry::RequestFailure;
-use crate::test_support::arrow::{child_structs, list, string_at, strings, typed};
+use crate::test_support::arrow::{child_structs, list, strings, typed};
 use crate::test_support::driver::test_connection_at;
 use crate::test_support::errors::{assert_failure, assert_message};
 use crate::test_support::http::{CapturedRequest, CapturedServer, capture_requests, error_body, ok};
@@ -34,14 +34,12 @@ mod table_metadata;
 mod table_schema;
 
 fn anonymous_connection_at(endpoint: &str) -> crate::BigQueryConnection {
-    anonymous_connection_at_with_defaults(endpoint, Some("test-project"), None)
+    anonymous_database(endpoint, Some("test-project"), None)
+        .new_connection()
+        .unwrap()
 }
 
-fn anonymous_connection_at_with_defaults(
-    endpoint: &str,
-    project_id: Option<&str>,
-    dataset_id: Option<&str>,
-) -> crate::BigQueryConnection {
+fn anonymous_database(endpoint: &str, project_id: Option<&str>, dataset_id: Option<&str>) -> crate::BigQueryDatabase {
     let mut options = vec![
         (
             BigQueryDatabaseOption::AuthenticationType.into(),
@@ -54,12 +52,7 @@ fn anonymous_connection_at_with_defaults(
     let mut driver = BigQueryDriver::try_new().unwrap();
     let mut database = driver.new_database_with_opts(options).unwrap();
     database.timing = crate::test_support::short_timing();
-    database.new_connection().unwrap()
-}
-
-/// The path of every request in `requests`, in order.
-fn paths(requests: &[CapturedRequest]) -> Vec<&str> {
-    requests.iter().map(CapturedRequest::path).collect()
+    database
 }
 
 fn not_found_response() -> serde_json::Value {
@@ -190,23 +183,46 @@ fn answering<T>(
     responses: Vec<(u16, serde_json::Value)>,
     call: impl FnOnce(&mut crate::BigQueryConnection) -> T,
 ) -> (T, Vec<String>) {
-    let count = responses.len();
-    let answered = asking(capture_requests(responses), Some("test-project"), call);
-    assert_eq!(answered.1.len(), count, "{:?}", answered.1);
-    answered
+    answering_with_defaults((Some("test-project"), None), responses, call)
 }
 
-/// [`answering`], for any mock and with or without a project of the connection's own.
+/// [`answering`], with the default project and dataset of the connection's database.
+#[track_caller]
+fn answering_with_defaults<T>(
+    (project_id, dataset_id): (Option<&str>, Option<&str>),
+    responses: Vec<(u16, serde_json::Value)>,
+    call: impl FnOnce(&mut crate::BigQueryConnection) -> T,
+) -> (T, Vec<String>) {
+    let count = responses.len();
+    let (endpoint, requests) = capture_requests(responses);
+    let database = anonymous_database(&endpoint, project_id, dataset_id);
+    let result = call(&mut database.new_connection().unwrap());
+    let paths = paths(requests);
+    assert_eq!(paths.len(), count, "{paths:?}");
+    (result, paths)
+}
+
+/// [`answering`], for a mock that need not serve every request it could.
 #[track_caller]
 fn asking<T>(
     (endpoint, requests): (String, CapturedServer),
-    project_id: Option<&str>,
     call: impl FnOnce(&mut crate::BigQueryConnection) -> T,
 ) -> (T, Vec<String>) {
-    let mut connection = anonymous_connection_at_with_defaults(&endpoint, project_id, None);
-    let result = call(&mut connection);
-    let requests = requests.stop();
-    let paths = paths(&requests).into_iter();
-    let paths = paths.map(|path| path.strip_prefix("/bigquery/v2/projects/").unwrap().to_owned());
-    (result, paths.collect())
+    let result = call(&mut anonymous_connection_at(&endpoint));
+    (result, paths(requests))
+}
+
+/// Stops `requests`, and returns the path of each after the `/bigquery/v2/projects/` they share.
+#[track_caller]
+fn paths(requests: CapturedServer) -> Vec<String> {
+    let requests = requests.stop().into_iter();
+    requests
+        .map(|request| {
+            request
+                .path()
+                .strip_prefix("/bigquery/v2/projects/")
+                .unwrap()
+                .to_owned()
+        })
+        .collect()
 }

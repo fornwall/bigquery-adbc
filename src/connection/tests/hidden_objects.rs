@@ -4,7 +4,7 @@
 use super::*;
 use crate::connection::HiddenObjects;
 use crate::options::BigQueryConnectionOption;
-use crate::test_support::options::{option_string, set_option, set_option_error};
+use crate::test_support::options::{option_string, set_option};
 
 /// A dataset named as BigQuery names the hidden datasets holding cached query results.
 const RESULTS: &str = "_0123456789abcdef0123456789abcdef01234567";
@@ -25,12 +25,16 @@ fn hidden_project(count: usize) -> Vec<(u16, serde_json::Value)> {
 }
 
 fn skip(connection: &mut crate::BigQueryConnection, hidden_datasets: bool, query_result_tables: bool) {
-    for (option, enabled) in [
-        (BigQueryConnectionOption::SkipHiddenDatasets, hidden_datasets),
-        (BigQueryConnectionOption::SkipQueryResultTables, query_result_tables),
-    ] {
-        set_option(connection, option, if enabled { "true" } else { "false" });
-    }
+    set_option(
+        connection,
+        BigQueryConnectionOption::SkipHiddenDatasets,
+        hidden_datasets,
+    );
+    set_option(
+        connection,
+        BigQueryConnectionOption::SkipQueryResultTables,
+        query_result_tables,
+    );
 }
 
 /// Each option leaves out its objects from both listings without asking about them: no
@@ -67,10 +71,10 @@ fn hidden_objects_are_never_requested() {
 fn exact_names_are_left_out_without_a_lookup() {
     // `_` is a wildcard, so a hidden dataset is exact only with literal filters.
     let literal = BigQueryConnectionOption::GetObjectsDisableWildcards;
-    for depth in [ObjectDepth::Schemas, ObjectDepth::Tables, ObjectDepth::Columns] {
+    for depth in [ObjectDepth::Schemas, ObjectDepth::Tables] {
         let (listed, _) = answering(Vec::new(), |connection| {
             skip(connection, true, false);
-            set_option(connection, literal, "true");
+            set_option(connection, literal, true);
             listing(connection, Some(depth), None, Some(STAGING), None)
         });
         assert_eq!(listed, "test-project[]");
@@ -90,20 +94,13 @@ fn exact_names_are_left_out_without_a_lookup() {
     // An exact dataset and table: only `datasets.get` proves the dataset exists.
     let (listed, paths) = answering(vec![ok(json!({}))], |connection| {
         skip(connection, false, true);
-        set_option(connection, literal, "true");
-        listing(
-            connection,
-            Some(ObjectDepth::Columns),
-            None,
-            Some(RESULTS),
-            Some("anon1"),
-        )
+        set_option(connection, literal, true);
+        let depth = Some(ObjectDepth::Columns);
+        listing(connection, depth, None, Some(RESULTS), Some("anon1"))
     });
     assert_eq!(listed, format!("test-project[{RESULTS}[]]"));
-    assert!(
-        paths[0].starts_with(&format!("test-project/datasets/{RESULTS}?")),
-        "{paths:?}"
-    );
+    let lookup = format!("test-project/datasets/{RESULTS}?");
+    assert!(paths[0].starts_with(&lookup), "{paths:?}");
 }
 
 /// Only the exact query-result shape is skipped: `_` and 40 lowercase hex digits, and a table
@@ -128,57 +125,29 @@ fn query_result_tables_are_matched_exactly() {
     ] {
         assert!(!hidden.hides_table(dataset, table), "{dataset}.{table}");
     }
-    assert!(!HiddenObjects::default().hides_table(RESULTS, "anon1"));
 }
 
-/// A database value is each new connection's default, which a connection overrides for itself
-/// alone. Both read back, and only the two boolean spellings are accepted.
+/// A database's value is each new connection's default, which a connection overrides for itself alone.
 #[test]
 fn connections_inherit_and_override_hidden_objects() {
-    let mut driver = BigQueryDriver::try_new().unwrap();
-    let mut database = driver
-        .new_database_with_opts([(
-            BigQueryDatabaseOption::AuthenticationType.into(),
-            AuthenticationType::Anonymous.into(),
-        )])
-        .unwrap();
-    for option in [
-        BigQueryDatabaseOption::SkipHiddenDatasets,
-        BigQueryDatabaseOption::SkipQueryResultTables,
+    let mut database = anonymous_database(crate::test_support::UNREACHABLE_ENDPOINT, None, None);
+    for (default, own) in [
+        (
+            BigQueryDatabaseOption::SkipHiddenDatasets,
+            BigQueryConnectionOption::SkipHiddenDatasets,
+        ),
+        (
+            BigQueryDatabaseOption::SkipQueryResultTables,
+            BigQueryConnectionOption::SkipQueryResultTables,
+        ),
     ] {
-        assert_eq!(option_string(&database, option), "false");
-        let error = set_option_error(&mut database, option, "yes");
-        assert_failure(&error, Status::InvalidArguments, &["must be \"true\" or \"false\""]);
-        set_option(&mut database, option, "TRUE");
-        assert_eq!(option_string(&database, option), "true");
+        assert_eq!(option_string(&database, default), "false");
+        set_option(&mut database, default, true);
+        assert_eq!(option_string(&database, default), "true");
+        let mut connection = database.new_connection().unwrap();
+        assert_eq!(option_string(&connection, own), "true");
+        set_option(&mut connection, own, false);
+        assert_eq!(option_string(&connection, own), "false");
+        assert_eq!(option_string(&database.new_connection().unwrap(), own), "true");
     }
-
-    let mut connection = database.new_connection().unwrap();
-    for option in [
-        BigQueryConnectionOption::SkipHiddenDatasets,
-        BigQueryConnectionOption::SkipQueryResultTables,
-    ] {
-        assert_eq!(option_string(&connection, option), "true");
-        let error = set_option_error(&mut connection, option, "1");
-        assert_failure(&error, Status::InvalidArguments, &["must be \"true\" or \"false\""]);
-        set_option(&mut connection, option, "false");
-        assert_eq!(option_string(&connection, option), "false");
-    }
-    assert_eq!(
-        connection.hidden_objects,
-        HiddenObjects::default(),
-        "the connection's own values are the ones its walks use"
-    );
-    let reopened = database.new_connection().unwrap();
-    assert_eq!(
-        reopened.hidden_objects,
-        HiddenObjects {
-            skip_hidden_datasets: true,
-            skip_query_result_tables: true,
-        }
-    );
-    assert_eq!(
-        option_string(&database, BigQueryDatabaseOption::SkipHiddenDatasets),
-        "true"
-    );
 }

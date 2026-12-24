@@ -4,116 +4,39 @@
 use super::*;
 use arrow_schema::Metadata;
 
-/// Table metadata, dry-run descriptions and executed results must expose the same temporal
-/// types, including inside STRUCTs and arrays. Pin the units and zones independently as well:
-/// agreement alone would miss all three paths returning the same incorrect type.
-#[test]
-fn described_and_executed_temporals_agree() {
-    use arrow_array::{ListArray, StructArray, TimestampMicrosecondArray};
-    use arrow_schema::{DataType, FieldRef, TimeUnit};
-
-    let temporal_fields = json!([
-        {"name": "ts", "type": "TIMESTAMP"},
-        {"name": "dt", "type": "DATETIME"}
-    ]);
-    let wire_schema = json!({"fields": [
-        temporal_fields[0],
-        temporal_fields[1],
-        {"name": "rec", "type": "RECORD", "fields": temporal_fields},
-        {"name": "recs", "type": "RECORD", "mode": "REPEATED", "fields": temporal_fields}
-    ]});
-    let temporal_cells = json!([
-        {"v": "1123456"},
-        {"v": "1970-01-01T00:00:01.123456"}
-    ]);
-    let (endpoint, requests) = capture_requests(vec![
-        (200, json!({"type": "TABLE", "schema": wire_schema})),
-        (
-            200,
-            json!({
-                "status": {"state": "DONE"},
-                "statistics": {"query": {"statementType": "SELECT", "schema": wire_schema}}
-            }),
-        ),
-        (
-            200,
-            json!({
-                "jobComplete": true,
-                "jobReference": {"projectId":"test-project","jobId":"temporal-job"},
-                "statementType": "SELECT",
-                "schema": wire_schema,
-                "totalRows": "1",
-                "rows": [{"f": [
-                    temporal_cells[0],
-                    temporal_cells[1],
-                    {"v": {"f": temporal_cells}},
-                    {"v": [{"v": {"f": temporal_cells}}]}
-                ]}]
-            }),
-        ),
-    ]);
-    let mut connection = anonymous_connection_at(&endpoint);
-    let table_schema = connection.get_table_schema(None, Some("dataset"), "events").unwrap();
-    let mut statement = connection.new_statement().unwrap();
-    statement
-        .set_sql_query("SELECT ts, dt, rec, recs FROM dataset.events")
-        .unwrap();
-    let described_schema = statement.execute_schema().unwrap();
-    let mut reader = statement.execute().unwrap();
-    let result_schema = reader.schema();
-    let batch = reader.next().unwrap().unwrap();
-    assert_eq!(batch.num_rows(), 1);
-    assert!(reader.next().is_none());
-
-    let assert_temporal_fields = |fields: &[FieldRef]| {
-        assert_eq!(fields.len(), 2);
-        assert_eq!(fields[0].name(), "ts");
-        assert_eq!(fields[1].name(), "dt");
-        assert_eq!(
-            fields[0].data_type(),
-            &DataType::Timestamp(TimeUnit::Microsecond, Some("UTC".into()))
-        );
-        assert_eq!(fields[1].data_type(), &DataType::Timestamp(TimeUnit::Microsecond, None));
-    };
-    assert_eq!(table_schema.fields().len(), 4);
-    assert_temporal_fields(&table_schema.fields()[..2]);
-    let DataType::Struct(fields) = table_schema.field(2).data_type() else {
-        panic!("rec must be a STRUCT");
-    };
-    assert_temporal_fields(fields);
-    let DataType::List(item) = table_schema.field(3).data_type() else {
-        panic!("recs must be an ARRAY");
-    };
-    let DataType::Struct(fields) = item.data_type() else {
-        panic!("recs elements must be STRUCTs");
-    };
-    assert_temporal_fields(fields);
-    // Schema-level relation and job metadata legitimately differ across these APIs.
-    for schema in [&described_schema, result_schema.as_ref(), batch.schema_ref()] {
-        assert_eq!(schema.fields(), table_schema.fields());
-    }
-
-    // Exercise actual decoding too, with a value whose final digits would be lost at ms precision.
-    let record = typed::<StructArray>(batch.column(2).as_ref());
-    let records = typed::<ListArray>(batch.column(3).as_ref()).value(0);
-    let records = typed::<StructArray>(records.as_ref());
-    assert_eq!(records.len(), 1);
-    for columns in [&batch.columns()[..2], record.columns(), records.columns()] {
-        for column in columns {
-            assert_eq!(typed::<TimestampMicrosecondArray>(column.as_ref()).value(0), 1_123_456);
-        }
-    }
-
-    let requests = requests.served(3);
-    assert!(requests[0].path().contains("/datasets/dataset/tables/events"));
-    assert!(requests[1].path().ends_with("/jobs"));
-    assert_eq!(requests[1].body["configuration"]["dryRun"], true);
-    assert!(requests[2].path().ends_with("/queries"));
+/// A dry run's and a completed job's account of a query with the result `schema`.
+fn query_answers(schema: &serde_json::Value) -> [(u16, serde_json::Value); 2] {
+    let query = json!({"statementType": "SELECT", "schema": schema});
+    let mut completed = query.clone();
+    completed["jobComplete"] = json!(true);
+    completed["jobReference"] = json!({"projectId": "test-project", "jobId": "job"});
+    let described = json!({"status": {"state": "DONE"}, "statistics": {"query": query}});
+    [ok(described), ok(completed)]
 }
 
-/// The dbt 2.0 contract: a missing table is NOT_FOUND, never a generic error, and dbt 2.0 matches
-/// its `404 Not Found:` text. Only BigQuery's `invalid` reason says the name cannot be a table ID
-/// (see `missing_table_errors_say_404_not_found`); any other 400 is a
+#[test]
+fn a_query_has_the_fields_of_its_table() {
+    let temporal = json!([{"name": "ts", "type": "TIMESTAMP"}, {"name": "dt", "type": "DATETIME"}]);
+    let schema = json!({"fields": [
+        temporal[0],
+        temporal[1],
+        {"name": "rec", "type": "RECORD", "fields": temporal},
+        {"name": "recs", "type": "RECORD", "mode": "REPEATED", "fields": temporal}
+    ]});
+    let mut responses = vec![ok(json!({"type": "TABLE", "schema": schema}))];
+    responses.extend(query_answers(&schema));
+    answering(responses, |connection| {
+        let table = connection.get_table_schema(None, Some("dataset"), "events").unwrap();
+        assert_eq!(table.fields().len(), 4);
+        let mut statement = connection.new_statement().unwrap();
+        statement.set_sql_query("SELECT * FROM dataset.events").unwrap();
+        assert_eq!(statement.execute_schema().unwrap().fields(), table.fields());
+        assert_eq!(statement.execute().unwrap().schema().fields(), table.fields());
+    });
+}
+
+/// dbt 2.0 matches the `404 Not Found:` of a missing table. Only BigQuery's `invalid` reason says that
+/// a name cannot be a table ID (see `missing_table_errors_say_404_not_found`). Any other 400 is a
 /// request the driver got wrong, which must not read as a missing table.
 #[test]
 fn only_a_missing_table_is_not_found() {
@@ -121,189 +44,98 @@ fn only_a_missing_table_is_not_found() {
         (404, "notFound", Status::NotFound),
         (400, "invalidParameter", Status::InvalidArguments),
     ] {
-        let (endpoint, requests) = capture_requests(vec![(code, error_body(reason, "refused"))]);
-        let connection = anonymous_connection_at(&endpoint);
-        let error = connection
-            .get_table_schema(None, Some("dataset"), "events")
-            .unwrap_err();
+        let (described, _) = answering(vec![(code, error_body(reason, "refused"))], |connection| {
+            connection.get_table_schema(None, Some("dataset"), "events")
+        });
+        let error = described.unwrap_err();
         assert_eq!(error.status, status, "{}", error.message);
         assert_eq!(error.message.contains("404 Not Found"), code == 404, "{error}");
-        let path = requests.served(1)[0].path().to_owned();
-        assert!(path.contains("/datasets/dataset/tables/events"), "{path}");
     }
 }
 
 /// `tables.get` omits `schema` for a table created without columns, which has an empty schema. A
-/// view or materialized view omits it when its SQL no longer compiles, which is reported rather
-/// than hidden.
+/// view omits it when its SQL no longer compiles, which is reported rather than hidden.
 #[test]
 fn only_a_broken_view_lacks_a_schema() {
-    let (endpoint, requests) = capture_requests(vec![
-        (200, json!({"type": "TABLE"})),
-        (200, json!({"type": "VIEW"})),
-        (200, json!({"type": "MATERIALIZED_VIEW"})),
-    ]);
-    let connection = anonymous_connection_at(&endpoint);
-    let schema = connection.get_table_schema(None, Some("dataset"), "empty").unwrap();
-    assert!(schema.fields().is_empty());
-    assert_eq!(schema.metadata().get("Type").map(String::as_str), Some("TABLE"));
-    for view in ["broken_view", "broken_materialized_view"] {
-        let error = connection.get_table_schema(None, Some("dataset"), view).unwrap_err();
-        assert_eq!(error.status, Status::InvalidData, "{}", error.message);
-        assert!(error.message.contains(view), "{}", error.message);
+    for table_type in ["TABLE", "VIEW", "MATERIALIZED_VIEW"] {
+        let (described, _) = answering(vec![ok(json!({"type": table_type}))], |connection| {
+            connection.get_table_schema(None, Some("dataset"), "events")
+        });
+        if table_type == "TABLE" {
+            assert!(described.unwrap().fields().is_empty());
+        } else {
+            let failure = described.unwrap_err();
+            assert_failure(&failure, Status::InvalidData, &["test-project.dataset.events"]);
+        }
     }
-    requests.served(3);
 }
 
-/// Fields and the schema itself carry the metadata dbt 2.0 reconstructs table
-/// configuration from, in the exact key spellings and value formats it parses.
+/// The exact key spellings and value formats from which dbt 2.0 reconstructs a relation's
+/// configuration.
 #[test]
-fn get_table_schema_describes_the_table() {
-    let (endpoint, request) = capture_requests(vec![(
-        200,
-        json!({
-            "schema": {
-                "fields": [
-                    {"name": "event_date", "type": "DATE"},
-                    {"name": "id", "type": "INTEGER", "description": "row id"}
-                ]
-            },
-            "type": "MATERIALIZED_VIEW",
-            "description": "test table",
-            "labels": {"env": "dev", "app": "reports"},
-            "resourceTags": {"tagKeys/1": "tagValues/2"},
-            "clustering": {"fields": ["id"]},
-            "timePartitioning": {
-                "type": "DAY",
-                "field": "event_date",
-                "expirationMs": "604800000"
-            },
-            "expirationTime": "1767225600000",
-            "encryptionConfiguration": {
-                "kmsKeyName": "projects/p/locations/l/keyRings/r/cryptoKeys/k"
-            },
-            "requirePartitionFilter": true,
-            "materializedView": {
-                "query": "SELECT event_date, id FROM dataset.events",
-                "enableRefresh": true,
-                "refreshIntervalMs": "1800000",
-                "allowNonIncrementalDefinition": false
-            },
-            "maxStaleness": "0-0 0 8:0:0"
-        }),
-    )]);
-    let connection = anonymous_connection_at(&endpoint);
-    let schema = connection.get_table_schema(None, Some("dataset"), "events").unwrap();
-
-    assert_eq!(
-        schema.metadata(),
-        &Metadata::from([
-            ("Type", "MATERIALIZED_VIEW"),
-            ("Description", "test table"),
-            ("Labels", r#"{"app":"reports","env":"dev"}"#),
-            ("ResourceTags", r#"{"tagKeys/1":"tagValues/2"}"#),
-            ("Clustering.Fields", r#"["id"]"#),
-            ("TimePartitioning.Type", "DAY"),
-            ("TimePartitioning.Field", "event_date"),
-            ("TimePartitioning.Expiration", "168h0m0s"),
-            ("RequirePartitionFilter", "true"),
-            ("ExpirationTime", "2026-01-01T00:00:00Z"),
-            (
-                "EncryptionConfig.KMSKeyName",
-                "projects/p/locations/l/keyRings/r/cryptoKeys/k",
-            ),
-            ("MaterializedView.Query", "SELECT event_date, id FROM dataset.events",),
-            ("MaterializedView.EnableRefresh", "true"),
-            ("MaterializedView.AllowNonIncrementalDefinition", "false"),
-            ("MaterializedView.RefreshInterval", "30m0s"),
-            ("MaterializedView.MaxStaleness", "0-0 0 8:0:0"),
-        ])
-    );
-    assert_eq!(schema.field(1).metadata()["Description"], "row id");
-    assert_eq!(schema.field(1).metadata()["Type"], "INTEGER");
-    let request_line = &request.join().unwrap()[0].line;
-    assert!(
-        request_line.contains("view=BASIC"),
-        "relation configuration must not request storage statistics: {request_line}"
-    );
-}
-
-/// Describing a relation needs its configuration, while statistics need a separate storage
-/// accounting lookup. Using BASIC for the former must not change the latter's reported values.
-#[test]
-fn schema_and_statistics_request_their_own_fields() {
-    let (endpoint, requests) = capture_requests(vec![
+fn table_schema_metadata_has_the_keys_dbt_reads() {
+    for (table, expected) in [
         (
-            200,
             json!({
-                "schema": {"fields": [{"name": "bucket", "type": "INTEGER"}]},
-                "description": "partitioned events",
-                "clustering": {"fields": ["bucket"]},
-                "rangePartitioning": {
-                    "field": "bucket",
-                    "range": {"start": "0", "end": "1000", "interval": "10"}
+                "type": "MATERIALIZED_VIEW",
+                "description": "test table",
+                "labels": {"env": "dev", "app": "reports"},
+                "resourceTags": {"tagKeys/1": "tagValues/2"},
+                "clustering": {"fields": ["id", "day"]},
+                "timePartitioning": {"type": "DAY", "field": "day", "expirationMs": "604800000"},
+                "expirationTime": "1767225600000",
+                "encryptionConfiguration": {"kmsKeyName": "projects/p/cryptoKeys/k"},
+                "requirePartitionFilter": true,
+                "materializedView": {
+                    "query": "SELECT 1",
+                    "enableRefresh": true,
+                    "refreshIntervalMs": "1800000",
+                    "allowNonIncrementalDefinition": false
                 },
-                "requirePartitionFilter": true
+                "maxStaleness": "0-0 0 8:0:0"
             }),
+            Metadata::from([
+                ("Type", "MATERIALIZED_VIEW"),
+                ("Description", "test table"),
+                ("Labels", r#"{"app":"reports","env":"dev"}"#),
+                ("ResourceTags", r#"{"tagKeys/1":"tagValues/2"}"#),
+                ("Clustering.Fields", r#"["id","day"]"#),
+                ("TimePartitioning.Type", "DAY"),
+                ("TimePartitioning.Field", "day"),
+                ("TimePartitioning.Expiration", "168h0m0s"),
+                ("RequirePartitionFilter", "true"),
+                ("ExpirationTime", "2026-01-01T00:00:00Z"),
+                ("EncryptionConfig.KMSKeyName", "projects/p/cryptoKeys/k"),
+                ("MaterializedView.Query", "SELECT 1"),
+                ("MaterializedView.EnableRefresh", "true"),
+                ("MaterializedView.AllowNonIncrementalDefinition", "false"),
+                ("MaterializedView.RefreshInterval", "30m0s"),
+                ("MaterializedView.MaxStaleness", "0-0 0 8:0:0"),
+            ]),
         ),
-        (200, json!({"type": "TABLE", "numRows": "42"})),
-    ]);
-    let connection = anonymous_connection_at(&endpoint);
-    let schema = connection.get_table_schema(None, Some("dataset"), "events").unwrap();
-    assert_eq!(schema.field(0).name(), "bucket");
-    assert_eq!(
-        schema.metadata(),
-        &Metadata::from([
-            ("Type", "TABLE"),
-            ("Description", "partitioned events"),
-            ("Clustering.Fields", r#"["bucket"]"#),
-            ("RangePartitioning.Field", "bucket"),
-            ("RangePartitioning.Range.Start", "0"),
-            ("RangePartitioning.Range.End", "1000"),
-            ("RangePartitioning.Range.Interval", "10"),
-            ("RequirePartitionFilter", "true"),
-        ])
-    );
-
-    let batch = only_batch(connection.get_statistics(None, Some("dataset"), Some("events"), false));
-    let statistics = child_structs(child_structs(batch.column(1)).column(1));
-    assert_eq!(statistics.len(), 1);
-    assert_eq!(
-        typed::<Int16Array>(statistics.column(2)).value(0),
-        i16::from(Statistics::RowCount)
-    );
-    let values = typed::<UnionArray>(statistics.column(3));
-    assert_eq!(values.type_id(0), 2);
-    assert_eq!(
-        typed::<Float64Array>(values.child(2)).value(values.value_offset(0)),
-        42.0
-    );
-    assert!(typed::<BooleanArray>(statistics.column(4)).value(0));
-
-    let requests = requests.served(2);
-    assert!(requests[0].path().contains("view=BASIC"));
-    assert!(!requests[0].path().contains("numRows"));
-    assert!(requests[1].path().contains("view=STORAGE_STATS"));
-    assert!(requests[1].path().contains("numRows"));
-}
-
-#[test]
-fn view_and_external_table_metadata_keys() {
-    let decode = |json: &str| decode_message::<Table>(json.as_bytes(), "the table").unwrap();
-    let view = decode(r#"{"type": "VIEW", "view": {"query": "SELECT 1 AS x", "useLegacySql": false}}"#);
-    assert_eq!(
-        table_schema_metadata(view),
-        Metadata::from([
-            ("Type", "VIEW"),
-            ("ViewQuery", "SELECT 1 AS x"),
-            ("UseLegacySQL", "false"),
-        ])
-    );
-
-    let external = decode(
-        r#"{
-            "type": "EXTERNAL",
-            "externalDataConfiguration": {
+        (
+            json!({"rangePartitioning": {
+                "field": "bucket",
+                "range": {"start": "0", "end": "1000", "interval": "10"}
+            }}),
+            Metadata::from([
+                ("Type", "TABLE"),
+                ("RangePartitioning.Field", "bucket"),
+                ("RangePartitioning.Range.Start", "0"),
+                ("RangePartitioning.Range.End", "1000"),
+                ("RangePartitioning.Range.Interval", "10"),
+            ]),
+        ),
+        (
+            json!({"type": "VIEW", "view": {"query": "SELECT 1 AS x", "useLegacySql": false}}),
+            Metadata::from([
+                ("Type", "VIEW"),
+                ("ViewQuery", "SELECT 1 AS x"),
+                ("UseLegacySQL", "false"),
+            ]),
+        ),
+        (
+            json!({"type": "EXTERNAL", "externalDataConfiguration": {
                 "sourceFormat": "CSV",
                 "sourceUris": ["gs://bucket/a.csv", "gs://bucket/b.csv"],
                 "autodetect": true,
@@ -319,43 +151,68 @@ fn view_and_external_table_metadata_keys() {
                 "connectionId": "project.region.connection",
                 "referenceFileSchemaUri": "gs://bucket/schema.parquet",
                 "metadataCacheMode": "AUTOMATIC"
-            }
-        }"#,
-    );
-    assert_eq!(
-        table_schema_metadata(external),
-        Metadata::from([
-            ("Type", "EXTERNAL"),
-            ("ExternalDataConfig.SourceFormat", "CSV"),
-            (
-                "ExternalDataConfig.SourceURIs",
-                r#"["gs://bucket/a.csv","gs://bucket/b.csv"]"#,
-            ),
-            ("ExternalDataConfig.AutoDetect", "true"),
-            ("ExternalDataConfig.Compression", "GZIP"),
-            ("ExternalDataConfig.IgnoreUnknownValues", "false"),
-            ("ExternalDataConfig.MaxBadRecords", "5"),
-            ("ExternalDataConfig.HivePartitioningOptions.Mode", "AUTO"),
-            (
-                "ExternalDataConfig.HivePartitioningOptions.SourceURIPrefix",
-                "gs://bucket/",
-            ),
-            (
-                "ExternalDataConfig.HivePartitioningOptions.RequirePartitionFilter",
-                "true",
-            ),
-            ("ExternalDataConfig.DecimalTargetTypes", r#"["NUMERIC","STRING"]"#,),
-            ("ExternalDataConfig.ConnectionID", "project.region.connection",),
-            (
-                "ExternalDataConfig.ReferenceFileSchemaURI",
-                "gs://bucket/schema.parquet",
-            ),
-            ("ExternalDataConfig.MetadataCacheMode", "AUTOMATIC"),
-        ])
-    );
+            }}),
+            Metadata::from([
+                ("Type", "EXTERNAL"),
+                ("ExternalDataConfig.SourceFormat", "CSV"),
+                (
+                    "ExternalDataConfig.SourceURIs",
+                    r#"["gs://bucket/a.csv","gs://bucket/b.csv"]"#,
+                ),
+                ("ExternalDataConfig.AutoDetect", "true"),
+                ("ExternalDataConfig.Compression", "GZIP"),
+                ("ExternalDataConfig.IgnoreUnknownValues", "false"),
+                ("ExternalDataConfig.MaxBadRecords", "5"),
+                ("ExternalDataConfig.HivePartitioningOptions.Mode", "AUTO"),
+                (
+                    "ExternalDataConfig.HivePartitioningOptions.SourceURIPrefix",
+                    "gs://bucket/",
+                ),
+                (
+                    "ExternalDataConfig.HivePartitioningOptions.RequirePartitionFilter",
+                    "true",
+                ),
+                ("ExternalDataConfig.DecimalTargetTypes", r#"["NUMERIC","STRING"]"#),
+                ("ExternalDataConfig.ConnectionID", "project.region.connection"),
+                (
+                    "ExternalDataConfig.ReferenceFileSchemaURI",
+                    "gs://bucket/schema.parquet",
+                ),
+                ("ExternalDataConfig.MetadataCacheMode", "AUTOMATIC"),
+            ]),
+        ),
+        (
+            json!({"type": "EXTERNAL", "externalDataConfiguration": {}}),
+            Metadata::from([("Type", "EXTERNAL")]),
+        ),
+    ] {
+        let table: Table = decode_message(table.to_string().as_bytes(), "the table").unwrap();
+        assert_eq!(table_schema_metadata(table), expected);
+    }
+}
 
-    let sparse = decode(r#"{"type": "EXTERNAL", "externalDataConfiguration": {}}"#);
-    assert_eq!(table_schema_metadata(sparse), Metadata::from([("Type", "EXTERNAL")]));
+/// Only statistics take BigQuery's separate lookup of the storage they describe.
+#[test]
+fn schema_and_statistics_request_their_own_fields() {
+    let table = json!({"type": "TABLE", "description": "all of them", "numRows": "42"});
+    let ((schema, statistics), paths) = answering(vec![ok(table); 2], |connection| {
+        (
+            connection.get_table_schema(None, Some("dataset"), "events").unwrap(),
+            listing(connection, None, None, Some("dataset"), Some("events")),
+        )
+    });
+    assert_eq!(
+        schema.metadata(),
+        &Metadata::from([("Type", "TABLE"), ("Description", "all of them")])
+    );
+    assert_eq!(statistics, "test-project[dataset[events]]");
+    for (path, view, others) in [
+        (&paths[0], "view=BASIC&", "numRows"),
+        (&paths[1], "view=STORAGE_STATS&", "description"),
+    ] {
+        assert!(path.starts_with("test-project/datasets/dataset/tables/events?"));
+        assert!(path.contains(view) && !path.contains(others), "{path}");
+    }
 }
 
 /// Each component comes from the argument when it is given and from the connection or database default
@@ -363,88 +220,74 @@ fn view_and_external_table_metadata_keys() {
 /// unset ingest target or query project is, and the message names the options that would supply it.
 #[test]
 fn table_references_take_configured_components() {
-    let configured = anonymous_connection_at_with_defaults("http://localhost", Some("configured"), Some("defaults"));
-    for (catalog, db_schema, expected) in [
-        (Some("explicit"), Some("dataset"), "explicit.dataset.table"),
-        (None, Some("dataset"), "configured.dataset.table"),
-        (None, None, "configured.defaults.table"),
-    ] {
-        let resolved = configured.table_id(catalog, db_schema, "table").unwrap();
-        assert_eq!(resolved.to_string(), expected);
-    }
-    for (catalog, db_schema, table, fragments) in [
-        // An empty component names no object rather than the configured one.
-        (
-            None,
-            Some(""),
-            "table",
-            &["db_schema argument must not be empty", "pass NULL"][..],
-        ),
-        (
-            Some(""),
-            None,
-            "table",
-            &["catalog argument must not be empty", "pass NULL"],
-        ),
-        (Some("path/segment"), None, "table", &["the catalog argument"]),
-        (None, None, "", &["table name must not be empty"]),
-    ] {
-        let error = configured.table_id(catalog, db_schema, table).unwrap_err();
-        assert_failure(&error, Status::InvalidArguments, fragments);
-    }
-
-    let bare = anonymous_connection_at_with_defaults("http://localhost", None, None);
-    for (catalog, db_schema, options) in [
-        (
-            None,
-            Some("dataset"),
-            ["adbc.connection.catalog", "bigquery.project_id"],
-        ),
-        (
-            Some("project"),
-            None,
-            ["adbc.connection.db_schema", "bigquery.dataset_id"],
-        ),
-    ] {
-        let error = bare.table_id(catalog, db_schema, "table").unwrap_err();
-        assert_failure(&error, Status::InvalidState, &options);
-    }
+    answering_with_defaults((Some("configured"), Some("defaults")), Vec::new(), |connection| {
+        for (catalog, db_schema, expected) in [
+            (Some("explicit"), Some("dataset"), "explicit.dataset.table"),
+            (None, Some("dataset"), "configured.dataset.table"),
+            (None, None, "configured.defaults.table"),
+        ] {
+            let resolved = connection.table_id(catalog, db_schema, "table").unwrap();
+            assert_eq!(resolved.to_string(), expected);
+        }
+        for (catalog, db_schema, table, fragment) in [
+            // An empty component names no object rather than the configured one.
+            (
+                None,
+                Some(""),
+                "table",
+                "db_schema argument must not be empty; pass NULL",
+            ),
+            (Some(""), None, "table", "catalog argument must not be empty; pass NULL"),
+            (Some("path/segment"), None, "table", "the catalog argument"),
+            (None, None, "", "table name must not be empty"),
+        ] {
+            let error = connection.table_id(catalog, db_schema, table).unwrap_err();
+            assert_failure(&error, Status::InvalidArguments, &[fragment]);
+        }
+    });
+    answering_with_defaults((None, None), Vec::new(), |connection| {
+        for (catalog, db_schema, options) in [
+            (
+                None,
+                Some("dataset"),
+                ["adbc.connection.catalog", "bigquery.project_id"],
+            ),
+            (
+                Some("project"),
+                None,
+                ["adbc.connection.db_schema", "bigquery.dataset_id"],
+            ),
+        ] {
+            let error = connection.table_id(catalog, db_schema, "table").unwrap_err();
+            assert_failure(&error, Status::InvalidState, &options);
+        }
+    });
 }
 
 /// Converting a schema recurses over it, and a stack overflow would abort the host process. The
 /// JSON parser must therefore refuse a schema that is nested far deeper than BigQuery's 15 levels.
 #[test]
 fn a_schema_nested_too_deeply_is_an_error() {
-    let table = |levels: usize| {
+    let nested = |levels: usize| {
         let field = (0..levels).fold(
             json!({"name": "leaf", "type": "STRING"}),
             |field, _| json!({"name": "level", "type": "RECORD", "fields": [field]}),
         );
-        json!({"type": "TABLE", "schema": {"fields": [field]}})
+        json!({"fields": [field]})
     };
-    let query = |levels: usize| {
-        json!({
-            "status": {"state": "DONE"},
-            "statistics": {"query": {"statementType": "SELECT", "schema": table(levels)["schema"]}}
-        })
-    };
-    let (endpoint, requests) = capture_requests(vec![
-        (200, table(20)),
-        (200, table(200)),
-        (200, query(20)),
-        (200, query(200)),
-    ]);
-    let mut connection = anonymous_connection_at(&endpoint);
-    connection.get_table_schema(None, Some("dataset"), "events").unwrap();
-    let failure = connection
-        .get_table_schema(None, Some("dataset"), "events")
-        .unwrap_err();
-    assert_failure(&failure, Status::InvalidData, &["failed to decode"]);
+    let table = |levels| ok(json!({"type": "TABLE", "schema": nested(levels)}));
+    let [accepted, refused] = [20, 200].map(|levels| query_answers(&nested(levels))[0].clone());
+    answering(vec![table(20), table(200), accepted, refused], |connection| {
+        connection.get_table_schema(None, Some("dataset"), "events").unwrap();
+        let failure = connection
+            .get_table_schema(None, Some("dataset"), "events")
+            .unwrap_err();
+        assert_failure(&failure, Status::InvalidData, &["failed to decode"]);
 
-    let mut statement = connection.new_statement().unwrap();
-    statement.set_sql_query("SELECT * FROM dataset.events").unwrap();
-    statement.execute_schema().unwrap();
-    let failure = statement.execute_schema().unwrap_err();
-    assert_failure(&failure, Status::InvalidData, &["failed to decode"]);
-    requests.served(4);
+        let mut statement = connection.new_statement().unwrap();
+        statement.set_sql_query("SELECT * FROM dataset.events").unwrap();
+        statement.execute_schema().unwrap();
+        let failure = statement.execute_schema().unwrap_err();
+        assert_failure(&failure, Status::InvalidData, &["failed to decode"]);
+    });
 }

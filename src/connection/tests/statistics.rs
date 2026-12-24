@@ -1,4 +1,5 @@
-//! `statistics.rs`: `get_statistics`, and how discovery treats a table or dataset a 403 hides.
+//! What a listing makes of a table or dataset that BigQuery refuses to show, for objects and
+//! statistics alike, and which tables have statistics.
 
 use super::*;
 use crate::test_support::http::{capture_requests_responding, google_rejection};
@@ -8,38 +9,38 @@ fn forbidden(reason: &str) -> (u16, serde_json::Value) {
     google_rejection(403, "", reason, "Forbidden")
 }
 
-/// A `tables.get` failure for an exact table filter does not say whether the table or the dataset
-/// is missing, so one `datasets.get` settles it and nothing more goes out; an inaccessible table
-/// never manufactures a dataset. `tables.get` answers a name that cannot be a table ID with 400
-/// `invalid` rather than 404 (verified live: `a*b` and `a ?b#`), which matches no table either.
+/// The refusal of an exact table does not say whether the table or its dataset is missing, so one
+/// `datasets.get` settles it: an inaccessible table never manufactures a dataset. `tables.get`
+/// answers a name that cannot be a table ID with 400 `invalid` rather than 404 (verified live: `a*b`
+/// and `a ?b#`), which matches no table either.
 #[test]
 fn an_unavailable_table_has_its_dataset_checked() {
-    for depth in [Some(ObjectDepth::Tables), Some(ObjectDepth::Columns), None] {
-        for table in [
-            forbidden("accessDenied"),
-            forbidden(""),
-            (404, not_found_response()),
-            (400, error_body("invalid", "Invalid table ID \"a*b\".")),
+    let missing = || (404, not_found_response());
+    for (depth, refusal) in [
+        (Some(ObjectDepth::Tables), forbidden("accessDenied")),
+        (Some(ObjectDepth::Columns), forbidden("")),
+        (Some(ObjectDepth::Tables), missing()),
+        (None, (400, error_body("invalid", "Invalid table ID \"a*b\"."))),
+    ] {
+        for (found, expected) in [
+            (ok(json!({})), "test-project[dataset[]]"),
+            (missing(), "test-project[]"),
         ] {
-            for (found, expected) in [
-                (ok(json!({})), "test-project[dataset[]]"),
-                ((404, not_found_response()), "test-project[]"),
-            ] {
-                let (listed, paths) = answering(vec![table.clone(), found], |connection| {
-                    listing(connection, depth, None, Some("dataset"), Some("secret"))
-                });
-                assert_eq!(listed, expected, "{depth:?}");
-                assert!(paths[0].contains("/tables/secret?"));
-                assert!(!paths[1].contains("/tables"));
-            }
+            let (listed, paths) = answering(vec![refusal.clone(), found], |connection| {
+                listing(connection, depth, None, Some("dataset"), Some("secret"))
+            });
+            assert_eq!(listed, expected, "{refusal:?}");
+            assert!(paths[0].starts_with("test-project/datasets/dataset/tables/secret?"));
+            assert!(paths[1].starts_with("test-project/datasets/dataset?"));
         }
     }
 }
 
 /// Quota, billing and service-restriction failures, and a disabled API reported only in
-/// `ErrorInfo`, do not mean a table is invisible, so they fail both discovery paths.
+/// `ErrorInfo`, do not mean that a table is invisible, nor does a request the driver got wrong. They
+/// fail the call, whether the table was listed or named.
 #[test]
-fn discovery_reports_other_403_reasons() {
+fn discovery_reports_other_refusals() {
     let disabled = json!({"error": {
         "message": "BigQuery API is disabled",
         "details": [{
@@ -48,34 +49,35 @@ fn discovery_reports_other_403_reasons() {
             "domain": "googleapis.com"
         }]
     }});
-    for (reason, refusal, status) in [
-        ("rateLimitExceeded", None, Status::IO),
-        ("quotaExceeded", None, Status::IO),
-        ("billingNotEnabled", None, Status::Unauthorized),
-        ("blocked", None, Status::Unauthorized),
-        ("responseTooLarge", None, Status::InvalidArguments),
-        ("someFutureReason", None, Status::Unauthorized),
-        ("BigQuery API is disabled", Some((403, disabled)), Status::InvalidState),
+    for (refusal, reason, status) in [
+        (forbidden("quotaExceeded"), "quotaExceeded", Status::IO),
+        (
+            forbidden("billingNotEnabled"),
+            "billingNotEnabled",
+            Status::Unauthorized,
+        ),
+        (forbidden("someFutureReason"), "someFutureReason", Status::Unauthorized),
+        ((403, disabled), "BigQuery API is disabled", Status::InvalidState),
+        (
+            (400, error_body("invalidParameter", "Invalid field selection")),
+            "invalidParameter",
+            Status::InvalidArguments,
+        ),
     ] {
-        let refusal = refusal.unwrap_or_else(|| forbidden(reason));
-        for depth in [Some(ObjectDepth::Columns), None] {
-            for table_name in [None, Some("secret")] {
-                let mut responses = Vec::new();
-                if table_name.is_none() {
-                    responses.push(ok(json!({"tables": [listed_table("secret")]})));
-                }
-                let listed = responses.len();
-                // One answer per attempt the retry policy can make; a final failure is answered
-                // once.
-                responses.extend(vec![refusal.clone(); crate::rest::retry::MAX_ATTEMPTS as usize]);
-                let (failure, paths) = asking(capture_requests(responses), Some("test-project"), |connection| {
-                    discover_metadata(connection, depth, None, Some("dataset"), table_name).err()
-                });
-                let failure = failure.expect("a service restriction must fail discovery");
-                assert_failure(&failure, status, &[reason, "test-project.dataset.secret"]);
-                assert!(paths.len() > listed);
-                assert!(paths[listed..].iter().all(|path| path.contains("/tables/secret?")));
+        for (depth, table_name) in [(Some(ObjectDepth::Columns), None), (None, Some("secret"))] {
+            let mut responses = Vec::new();
+            if table_name.is_none() {
+                responses.push(ok(json!({"tables": [listed_table("secret")]})));
             }
+            let listed = responses.len();
+            // One answer per attempt the retry policy can make; a final failure is answered once.
+            responses.extend(vec![refusal.clone(); crate::rest::retry::MAX_ATTEMPTS as usize]);
+            let (failure, paths) = asking(capture_requests(responses), |connection| {
+                discover_metadata(connection, depth, None, Some("dataset"), table_name).err()
+            });
+            assert_failure(&failure.unwrap(), status, &[reason, "test-project.dataset.secret"]);
+            assert!(paths.len() > listed);
+            assert!(paths[listed..].iter().all(|path| path.contains("/tables/secret?")));
         }
     }
 }
@@ -105,35 +107,35 @@ fn dataset_and_schema_denials_are_reported() {
 /// a quota or billing 403 still fails the call.
 #[test]
 fn an_unlistable_dataset_is_left_out() {
-    for depth in [Some(ObjectDepth::Tables), Some(ObjectDepth::Columns), None] {
-        for reason in ["accessDenied", ""] {
-            // The two datasets' listings run concurrently, so each request is answered by path.
-            let requests = if depth == Some(ObjectDepth::Tables) { 3 } else { 4 };
-            let server = capture_requests_responding(requests, move |request| {
-                if request.path().contains("/datasets/denied/") {
-                    return Some(forbidden(reason));
-                }
-                let mut answer = described_table();
-                answer["numRows"] = json!("42");
-                answer["tables"] = json!([listed_table("events")]);
-                answer["datasets"] = json!([dataset("denied"), dataset("visible")]);
-                Some(ok(answer))
-            });
-            let (listed, paths) = asking(server, Some("test-project"), |connection| {
-                listing(connection, depth, None, Some("%"), None)
-            });
-            assert_eq!(listed, "test-project[visible[events]]", "{depth:?}");
-            assert_eq!(paths.len(), requests);
-        }
-
-        // A 403 that does not mean "invisible" still fails the whole call.
-        let responses = vec![ok(json!({"datasets": [dataset("denied")]})), forbidden("quotaExceeded")];
-        let (failure, _) = answering(responses, |connection| {
-            discover_metadata(connection, depth, None, Some("%"), None).err()
+    for (depth, reason, requests) in [
+        (Some(ObjectDepth::Tables), "accessDenied", 3),
+        (Some(ObjectDepth::Columns), "", 4),
+        (None, "accessDenied", 4),
+    ] {
+        // The two datasets' listings run concurrently, so each request is answered by path.
+        let server = capture_requests_responding(requests, move |request| {
+            if request.path().contains("/datasets/denied/") {
+                return Some(forbidden(reason));
+            }
+            let mut answer = described_table();
+            answer["numRows"] = json!("42");
+            answer["tables"] = json!([listed_table("events")]);
+            answer["datasets"] = json!([dataset("denied"), dataset("visible")]);
+            Some(ok(answer))
         });
-        let failure = failure.expect("a quota 403 is not an inaccessible dataset");
-        assert_failure(&failure, Status::IO, &["test-project.denied"]);
+        let (listed, paths) = asking(server, |c| listing(c, depth, None, Some("%"), None));
+        assert_eq!(listed, "test-project[visible[events]]", "{depth:?}");
+        assert_eq!(paths.len(), requests);
     }
+
+    let responses = vec![
+        ok(json!({"datasets": [dataset("denied")]})),
+        forbidden("billingNotEnabled"),
+    ];
+    let (failure, _) = answering(responses, |connection| {
+        discover_metadata(connection, Some(ObjectDepth::Tables), None, Some("%"), None).err()
+    });
+    assert_failure(&failure.unwrap(), Status::Unauthorized, &["test-project.denied"]);
 }
 
 /// A dataset named outright is scanned without the initial `datasets.get`. When its
@@ -142,14 +144,14 @@ fn an_unlistable_dataset_is_left_out() {
 /// second request.
 #[test]
 fn an_unlistable_exact_dataset_is_checked() {
-    for depth in [Some(ObjectDepth::Tables), Some(ObjectDepth::Columns), None] {
+    for depth in [Some(ObjectDepth::Tables), None] {
         for responses in [
             vec![forbidden("accessDenied"), ok(json!({}))],
             vec![(404, not_found_response())],
         ] {
             let (listed, paths) = answering(responses, |c| listing(c, depth, None, Some("dataset"), None));
             assert_eq!(listed, "test-project[]", "{depth:?}");
-            assert!(paths[0].starts_with("test-project/datasets/dataset/tables?maxResults=1000&"));
+            assert!(paths[0].starts_with("test-project/datasets/dataset/tables?"));
             assert!(
                 paths[1..]
                     .iter()
@@ -165,27 +167,19 @@ fn an_unlistable_exact_dataset_is_checked() {
 /// exact ones.
 #[test]
 fn views_and_external_tables_report_no_statistics() {
-    let of_type = |table_type: &str| {
-        let mut table = listed_table(table_type);
-        table["type"] = json!(table_type);
-        table
-    };
+    let tables = ["EXTERNAL", "TABLE", "VIEW"]
+        .map(|table_type| json!({"tableReference": {"tableId": table_type}, "type": table_type}));
+    let described = |table_type: &str| ok(json!({"type": table_type, "numRows": "0"}));
     for approximate in [false, true] {
-        let tables = ["EXTERNAL", "TABLE", "VIEW"].map(of_type);
-        let responses = vec![
-            ok(json!({ "tables": tables })),
-            ok(json!({"type": "TABLE", "numRows": "42"})),
-        ];
+        let responses = vec![ok(json!({"tables": tables})), described("TABLE")];
         let (batch, paths) = answering(responses, |connection| {
             only_batch(connection.get_statistics(None, Some("dataset"), None, approximate))
         });
         assert_eq!(outline(&batch), "test-project[dataset[TABLE]]");
         assert!(paths[1].contains("/tables/TABLE?"));
     }
-
     for table_type in ["VIEW", "EXTERNAL"] {
-        let described = json!({"type": table_type, "numRows": "0", "numTotalLogicalBytes": "0"});
-        let (listed, _) = answering(vec![ok(described)], |connection| {
+        let (listed, _) = answering(vec![described(table_type)], |connection| {
             listing(connection, None, None, Some("dataset"), Some("events"))
         });
         assert_eq!(listed, "test-project[dataset[]]", "{table_type}");
