@@ -4,9 +4,10 @@ use std::sync::Arc;
 
 use adbc_core::error::Result;
 use adbc_core::schemas;
-use arrow_array::{ArrayRef, BooleanArray, Int16Array, Int32Array, RecordBatchReader, StringArray, StructArray};
+use arrow_array::types::{Int16Type, Int32Type};
+use arrow_array::{ArrayRef, BooleanArray, Int16Array, RecordBatchReader, StringArray, StructArray};
 
-use super::arrow::{list_array, listing_reader, struct_array};
+use super::arrow::{integers, list_array, listing_reader, strings, struct_array};
 use super::sql_pattern::SqlPattern;
 use super::table_metadata::{ScannedCatalog, ScannedTable};
 use crate::rest::model::{ForeignKey, TableConstraints, TableFieldSchema};
@@ -27,14 +28,6 @@ pub(super) fn objects_reader(
         |db_schema| db_schema.tables.as_deref(),
         |tables| build_tables(tables, include_columns, column_name),
     )
-}
-
-fn strings<'a>(values: impl IntoIterator<Item = &'a str>) -> ArrayRef {
-    Arc::new(StringArray::from_iter_values(values))
-}
-
-fn optional_strings<'a>(values: impl IntoIterator<Item = Option<&'a str>>) -> ArrayRef {
-    Arc::new(StringArray::from_iter(values))
 }
 
 /// A name BigQuery omitted, as the null the ADBC schema reserves for it. A consumer would resolve
@@ -75,8 +68,8 @@ fn build_tables(
     struct_array(
         &schemas::TABLE_SCHEMA,
         vec![
-            strings(tables.iter().map(|table| table.name.as_str())),
-            strings(tables.iter().map(|table| table.table_type)),
+            strings(&mut tables.iter().map(|table| Some(table.name.as_str()))),
+            strings(&mut tables.iter().map(|table| Some(table.table_type))),
             columns,
             constraints,
         ],
@@ -103,35 +96,29 @@ fn build_columns(columns: &[(i32, &TableFieldSchema)]) -> Result<StructArray> {
     struct_array(
         &schemas::COLUMN_SCHEMA,
         vec![
-            strings(fields().map(|field| field.name.as_str())),
-            Arc::new(Int32Array::from_iter_values(
-                columns.iter().map(|(ordinal, _)| *ordinal),
-            )),
-            optional_strings(fields().map(|field| field.description.as_deref())),
+            strings(&mut fields().map(|field| Some(field.name.as_str()))),
+            integers::<Int32Type>(&mut columns.iter().map(|(ordinal, _)| Some(*ordinal))),
+            strings(&mut fields().map(|field| field.description.as_deref())),
             null_i16.clone(),
             // xdbc_type_name: the GoogleSQL type `get_table_schema` publishes as `BIGQUERY:type`, or
             // the REST one for a type the driver does not implement.
-            Arc::new(StringArray::from_iter_values(fields().map(|field| {
-                googlesql_type_literal(field).unwrap_or_else(|| field.r#type.clone())
-            }))),
+            strings(
+                &mut fields().map(|field| Some(googlesql_type_literal(field).unwrap_or_else(|| field.r#type.clone()))),
+            ),
             // xdbc_column_size: a declared STRING or BYTES length, or a decimal precision.
-            Arc::new(Int32Array::from_iter(
-                fields().map(|field| length(field.max_length).or_else(|| length(field.precision))),
-            )),
-            Arc::new(Int16Array::from_iter(fields().map(decimal_digits))),
+            integers::<Int32Type>(
+                &mut fields().map(|field| length(field.max_length).or_else(|| length(field.precision))),
+            ),
+            integers::<Int16Type>(&mut fields().map(decimal_digits)),
             null_i16.clone(),
-            Arc::new(Int16Array::from_iter_values(
-                fields().map(|field| i16::from(is_nullable(field))),
-            )),
-            optional_strings(fields().map(|field| field.default_value_expression.as_deref())),
+            integers::<Int16Type>(&mut fields().map(|field| Some(i16::from(is_nullable(field))))),
+            strings(&mut fields().map(|field| field.default_value_expression.as_deref())),
             null_i16.clone(),
             null_i16,
             // xdbc_char_octet_length: a `BYTES(L)` length counts bytes. A `STRING(L)` one counts
             // characters, which bounds its UTF-8 size without stating it.
-            Arc::new(Int32Array::from_iter(
-                fields().map(|field| length(field.max_length).filter(|_| is_bytes(field))),
-            )),
-            strings(fields().map(|field| if is_nullable(field) { "YES" } else { "NO" })),
+            integers::<Int32Type>(&mut fields().map(|field| length(field.max_length).filter(|_| is_bytes(field)))),
+            strings(&mut fields().map(|field| Some(if is_nullable(field) { "YES" } else { "NO" }))),
             null_string.clone(),
             null_string.clone(),
             null_string,
@@ -183,13 +170,14 @@ fn build_constraints(constraints: &[Constraint<'_>]) -> Result<StructArray> {
         },
         |usages| {
             let tables = || usages.iter().map(|(table, _)| *table);
+            let columns = || usages.iter().map(|(_, column)| *column);
             struct_array(
                 &schemas::USAGE_SCHEMA,
                 vec![
-                    optional_strings(tables().map(|table| absent_as_null(&table.project_id))),
-                    optional_strings(tables().map(|table| absent_as_null(&table.dataset_id))),
-                    strings(tables().map(|table| table.table_id.as_str())),
-                    strings(usages.iter().map(|(_, reference)| reference.referenced_column.as_str())),
+                    strings(&mut tables().map(|table| absent_as_null(&table.project_id))),
+                    strings(&mut tables().map(|table| absent_as_null(&table.dataset_id))),
+                    strings(&mut tables().map(|table| Some(table.table_id.as_str()))),
+                    strings(&mut columns().map(|column| Some(column.referenced_column.as_str()))),
                 ],
             )
         },
@@ -197,13 +185,13 @@ fn build_constraints(constraints: &[Constraint<'_>]) -> Result<StructArray> {
     struct_array(
         &schemas::CONSTRAINT_SCHEMA,
         vec![
-            optional_strings(constraints.iter().map(|constraint| match constraint {
+            strings(&mut constraints.iter().map(|constraint| match constraint {
                 Constraint::PrimaryKey(_) => None,
                 Constraint::ForeignKey(key) => absent_as_null(&key.name),
             })),
-            strings(constraints.iter().map(|constraint| match constraint {
-                Constraint::PrimaryKey(_) => "PRIMARY KEY",
-                Constraint::ForeignKey(_) => "FOREIGN KEY",
+            strings(&mut constraints.iter().map(|constraint| match constraint {
+                Constraint::PrimaryKey(_) => Some("PRIMARY KEY"),
+                Constraint::ForeignKey(_) => Some("FOREIGN KEY"),
             })),
             column_names,
             column_usage,

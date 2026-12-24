@@ -5,9 +5,10 @@ use std::sync::Arc;
 use adbc_core::error::Result;
 use adbc_core::options::Statistics;
 use adbc_core::schemas;
-use arrow_array::{BooleanArray, Float64Array, Int16Array, Int64Array, RecordBatchReader, StringArray, StructArray};
+use arrow_array::types::Int16Type;
+use arrow_array::{BooleanArray, Float64Array, Int64Array, RecordBatchReader, StringArray, StructArray};
 
-use super::arrow::{dense_union, listing_reader, single_batch_reader, struct_array, union_offset};
+use super::arrow::{dense_union, integers, listing_reader, single_batch_reader, strings, struct_array, union_offset};
 use super::table_metadata::{ScannedCatalog, ScannedTable};
 use crate::rest::metadata::Table;
 
@@ -50,8 +51,8 @@ pub(super) fn statistic_names_reader() -> Result<Box<dyn RecordBatchReader + Sen
     single_batch_reader(
         &schemas::GET_STATISTIC_NAMES_SCHEMA,
         vec![
-            Arc::new(StringArray::from_iter_values(STATISTICS.map(|(name, ..)| name))),
-            Arc::new(Int16Array::from_iter_values(STATISTICS.map(|(_, key, _)| key))),
+            strings(&mut STATISTICS.iter().map(|(name, ..)| Some(*name))),
+            integers::<Int16Type>(&mut STATISTICS.iter().map(|(_, key, _)| Some(*key))),
         ],
     )
 }
@@ -116,7 +117,7 @@ fn table_statistics(table: &ScannedTable) -> Vec<Statistic<'_>> {
 }
 
 fn build_statistics(statistics: &[Statistic<'_>]) -> Result<StructArray> {
-    let mut integers = Vec::with_capacity(statistics.len());
+    let mut counters = Vec::with_capacity(statistics.len());
     let mut row_counts = Vec::new();
     let (type_ids, offsets) = statistics
         .iter()
@@ -126,7 +127,7 @@ fn build_statistics(statistics: &[Statistic<'_>]) -> Result<StructArray> {
                 #[allow(clippy::cast_precision_loss, reason = "an approximate count is what float64 is for")]
                 (2, union_offset(&mut row_counts, statistic.value as f64))
             } else {
-                (0, union_offset(&mut integers, statistic.value))
+                (0, union_offset(&mut counters, statistic.value))
             }
         })
         .unzip();
@@ -135,21 +136,17 @@ fn build_statistics(statistics: &[Statistic<'_>]) -> Result<StructArray> {
         type_ids,
         offsets,
         &[
-            (0, Arc::new(Int64Array::from(integers))),
+            (0, Arc::new(Int64Array::from(counters))),
             (2, Arc::new(Float64Array::from(row_counts))),
         ],
     )?;
     struct_array(
         &schemas::STATISTICS_SCHEMA,
         vec![
-            Arc::new(StringArray::from_iter_values(
-                statistics.iter().map(|statistic| statistic.table_name),
-            )),
+            strings(&mut statistics.iter().map(|statistic| Some(statistic.table_name))),
             // Every statistic describes a whole table: the table resource has none for a column.
             Arc::new(StringArray::new_null(statistics.len())),
-            Arc::new(Int16Array::from_iter_values(
-                statistics.iter().map(|statistic| statistic.key),
-            )),
+            integers::<Int16Type>(&mut statistics.iter().map(|statistic| Some(statistic.key))),
             values,
             Arc::new(BooleanArray::from(vec![true; statistics.len()])),
         ],
@@ -161,8 +158,8 @@ mod tests {
     use std::collections::HashSet;
 
     use arrow_array::cast::AsArray as _;
-    use arrow_array::types::{Float64Type, Int16Type, Int64Type};
-    use arrow_array::{Array, UnionArray};
+    use arrow_array::types::{Float64Type, Int64Type};
+    use arrow_array::{Array, Int16Array, UnionArray};
     use serde_json::json;
 
     use super::*;

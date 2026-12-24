@@ -9,7 +9,7 @@ use adbc_core::options::InfoCode;
 use adbc_core::schemas;
 use arrow_array::{BooleanArray, Int64Array, RecordBatchReader, StringArray, UInt32Array};
 
-use super::arrow::{dense_union, single_batch_reader, union_offset};
+use super::arrow::{dense_union, single_batch_reader, strings, union_offset};
 
 pub(super) const TABLE: &str = "TABLE";
 pub(super) const MATERIALIZED_VIEW: &str = "MATERIALIZED VIEW";
@@ -128,7 +128,7 @@ pub(super) fn info_reader(
 pub(super) fn table_types_reader() -> Result<Box<dyn RecordBatchReader + Send + 'static>> {
     single_batch_reader(
         &schemas::GET_TABLE_TYPES_SCHEMA,
-        vec![Arc::new(StringArray::from_iter_values(TABLE_TYPES))],
+        vec![strings(&mut TABLE_TYPES.into_iter().map(Some))],
     )
 }
 

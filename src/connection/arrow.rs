@@ -4,13 +4,23 @@ use std::sync::Arc;
 
 use adbc_core::error::Result;
 use arrow_array::{
-    Array, ArrayRef, ListArray, RecordBatch, RecordBatchIterator, RecordBatchReader, StringArray, StructArray,
-    UnionArray, new_empty_array,
+    Array, ArrayRef, ArrowPrimitiveType, ListArray, PrimitiveArray, RecordBatch, RecordBatchIterator,
+    RecordBatchReader, StringArray, StructArray, UnionArray, new_empty_array,
 };
 use arrow_buffer::{NullBufferBuilder, OffsetBufferBuilder, ScalarBuffer};
 use arrow_schema::{DataType, Field, SchemaRef, UnionMode};
 
 use super::table_metadata::{ScannedCatalog, ScannedSchema};
+
+/// A text column. The iterator is a trait object so that every column shares one copy of this
+/// code, as in [`integers`].
+pub(super) fn strings<T: AsRef<str>>(values: &mut dyn Iterator<Item = Option<T>>) -> ArrayRef {
+    Arc::new(StringArray::from_iter(values))
+}
+
+pub(super) fn integers<T: ArrowPrimitiveType>(values: &mut dyn Iterator<Item = Option<T::Native>>) -> ArrayRef {
+    Arc::new(PrimitiveArray::<T>::from_iter(values))
+}
 
 /// Appends `value` to a dense union member, returning the offset it landed at.
 pub(super) fn union_offset<T>(values: &mut Vec<T>, value: T) -> i32 {
@@ -64,11 +74,16 @@ pub(super) fn list_array<'a, P, I: IntoIterator, A: Array + 'static>(
         flattened.extend(items.into_iter().flatten());
         offsets.push_length(flattened.len() - start);
     }
-    let values = build(&flattened)?;
+    finish_list(Arc::new(build(&flattened)?), offsets, nulls)
+}
+
+/// The part of [`list_array`] that every list shares.
+fn finish_list(values: ArrayRef, offsets: OffsetBufferBuilder<i32>, mut nulls: NullBufferBuilder) -> Result<ArrayRef> {
+    let field = Field::new_list_field(values.data_type().clone(), true);
     Ok(Arc::new(ListArray::try_new(
-        Arc::new(Field::new_list_field(values.data_type().clone(), true)),
+        Arc::new(field),
         offsets.finish(),
-        Arc::new(values),
+        values,
         nulls.finish(),
     )?))
 }
@@ -83,22 +98,21 @@ pub(super) fn listing_reader<'a, I: IntoIterator>(
     build: impl FnOnce(&[I::Item]) -> Result<StructArray>,
 ) -> Result<Box<dyn RecordBatchReader + Send + 'static>> {
     let catalogs = Vec::from_iter(catalog);
-    let names = StringArray::from_iter_values(catalogs.iter().map(|catalog| catalog.name.as_str()));
+    let names = strings(&mut catalogs.iter().map(|catalog| Some(catalog.name.as_str())));
     let db_schemas = list_array(
         &catalogs,
         |catalog| catalog.db_schemas.as_deref(),
         |db_schemas| {
-            let names = StringArray::from_iter_values(db_schemas.iter().map(|db_schema| db_schema.name.as_str()));
             struct_array(
                 db_schema_type,
                 vec![
-                    Arc::new(names),
+                    strings(&mut db_schemas.iter().map(|db_schema| Some(db_schema.name.as_str()))),
                     list_array(db_schemas, |db_schema| children(db_schema), build)?,
                 ],
             )
         },
     )?;
-    single_batch_reader(schema, vec![Arc::new(names), db_schemas])
+    single_batch_reader(schema, vec![names, db_schemas])
 }
 
 /// An array of the struct type `data_type`.

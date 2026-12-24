@@ -92,7 +92,9 @@ pub(super) fn table_schema_metadata(table: Table) -> Metadata {
             duration(materialized_view.refresh_interval_ms),
         ),
     ];
-    entries.into_iter().filter(|(_, value)| !value.is_empty()).collect()
+    let given = entries.into_iter().filter(|(_, value)| !value.is_empty());
+    // Collecting them would add a sort of string pairs to the library.
+    given.fold(Metadata::new(), |metadata, (key, value)| metadata.with(key, value))
 }
 
 fn text(value: Option<impl ToString>) -> String {
