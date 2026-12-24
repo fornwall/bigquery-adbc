@@ -8,12 +8,10 @@ use super::{dataset_authorization, dataset_location, table_mutation};
 use crate::cancellation::Operation;
 use crate::connection::Namespace;
 use crate::error::{invalid_argument, invalid_state};
-use crate::options::{
-    BigQueryStatementOption as Key, WriteDisposition, bytes_value, enum_value, integer_value, string_value,
-};
+use crate::options::{BigQueryStatementOption as Key, WriteDisposition, bytes_value, enum_value, string_value};
 use crate::query::{ExecutionContext, QualifiedTableName, StatementQueryOptions};
-use crate::statement::OptionOnlyOperation;
 use crate::statement::sql_text::{has_no_statement, skip_comments};
+use crate::statement::{OptionOnlyOperation, override_value};
 
 /// The dbt options set on a statement. Each value was checked when it was set and is kept as it
 /// reads back, which is also what the operation parses when it runs.
@@ -39,7 +37,7 @@ impl DbtOptions {
                 }
                 OptionValue::Bytes(encoded)
             }
-            Key::DataprocPoolingTimeout => OptionValue::Int(pooling_timeout(key, value)?),
+            Key::DataprocPoolingTimeout => OptionValue::Int(override_value(key, value)?),
             Key::CopyTableWriteDisposition => {
                 OptionValue::String(enum_value::<WriteDisposition>(key, value)?.as_str().to_owned())
             }
@@ -222,21 +220,6 @@ fn checked_text(option: Key, text: String, defaults: &Namespace) -> Result<Strin
         _ => {}
     }
     Ok(text)
-}
-
-/// dbt 2.0 releases send the timeout as a string and dbt main as an integer. Empty and zero both
-/// disable the deadline.
-fn pooling_timeout(key: &str, value: OptionValue) -> Result<i64> {
-    let seconds = match &value {
-        OptionValue::String(value) if value.trim().is_empty() => 0,
-        _ => integer_value(key, value)?,
-    };
-    if seconds < 0 {
-        return Err(invalid_argument(format!(
-            "BigQuery option {key} must not be a negative number of seconds; zero and the empty string clear it"
-        )));
-    }
-    Ok(seconds)
 }
 
 /// Whether `query` is exactly `words` in any case, with comments and an optional final semicolon.

@@ -263,12 +263,12 @@ impl BigQueryStatement {
     }
 }
 
-/// An integer query option whose override zero clears and whose negative values mean nothing.
-fn override_value(key: &str, value: OptionValue) -> Result<i64> {
+/// The value of an integer option that zero clears and that cannot be negative.
+pub(crate) fn override_value(key: &str, value: OptionValue) -> Result<i64> {
     let value = integer_value(key, value)?;
     if value < 0 {
         return Err(invalid_argument(format!(
-            "BigQuery option {key} must not be negative; zero clears the override"
+            "BigQuery option {key} must not be negative; zero clears it"
         )));
     }
     Ok(value)

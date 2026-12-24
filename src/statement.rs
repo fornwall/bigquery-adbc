@@ -32,6 +32,7 @@ use crate::transaction::TransactionState;
 use crate::types::validate_schema_nesting;
 
 pub(crate) use operations::{OptionOnlyOperation, OptionOnlyOutcome};
+pub(crate) use options::override_value;
 use parameter_stream::{
     BoundStream, ParameterBinding, ParameterRows, ParameterizedRecordBatchReader, add_rows_affected,
     explain_parameters, require_same_result_schema,

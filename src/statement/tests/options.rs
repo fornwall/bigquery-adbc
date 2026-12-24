@@ -347,7 +347,7 @@ fn python_model_options_have_dbts_names() {
 }
 
 #[test]
-fn a_zero_or_empty_pooling_timeout_clears_it() {
+fn a_zero_pooling_timeout_clears_it() {
     let key = BqOption::DataprocPoolingTimeout;
     assert_eq!(key.as_str(), "adbc.bigquery.dataproc.pooling_timeout");
     let mut statement = test_statement();
@@ -357,6 +357,7 @@ fn a_zero_or_empty_pooling_timeout_clears_it() {
 
     for value in [
         OptionValue::from("timeout-secret"),
+        "".into(),
         "1.5".into(),
         "-1".into(),
         (-30).into(),
@@ -367,7 +368,7 @@ fn a_zero_or_empty_pooling_timeout_clears_it() {
         assert_message_omits(&error, &["timeout-secret"]);
     }
     assert_eq!(option_int(&statement, key), 3600);
-    for clearing in [OptionValue::Int(0), "0".into(), "".into()] {
+    for clearing in [OptionValue::Int(0), "0".into()] {
         set_option(&mut statement, key, 3600);
         set_option(&mut statement, key, clearing);
         assert_eq!(option_int(&statement, key), 0);
