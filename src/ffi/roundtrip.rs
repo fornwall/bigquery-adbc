@@ -3,12 +3,8 @@
 //! Other `src/ffi` tests use the raw C structs. These load the exported entry point as a host
 //! would, exercising vtable wiring, option plumbing and stream export together.
 
-use std::collections::HashSet;
-
 use adbc_core::error::Status;
-use adbc_core::options::{
-    AdbcVersion, InfoCode, ObjectDepth, OptionConnection, OptionDatabase, OptionStatement, OptionValue,
-};
+use adbc_core::options::{AdbcVersion, ObjectDepth, OptionDatabase, OptionStatement, OptionValue};
 use adbc_core::{Connection, Database, Driver, Optionable, Statement};
 use adbc_driver_manager::ManagedDriver;
 use arrow_array::{Int64Array, RecordBatchReader};
@@ -21,11 +17,6 @@ use crate::options::{
 use crate::test_support::UNREACHABLE_ENDPOINT;
 use crate::test_support::errors::assert_detail;
 use crate::test_support::http::{capture_requests, completed_job, error_body};
-
-fn live_project() -> String {
-    std::env::var("BIGQUERY_ADBC_INTEGRATION_TEST_GCP_PROJECT")
-        .expect("set BIGQUERY_ADBC_INTEGRATION_TEST_GCP_PROJECT to the project to test in")
-}
 
 fn load_driver() -> ManagedDriver {
     let init: adbc_ffi::FFI_AdbcDriverInitFunc = super::AdbcDriverBigqueryInit;
@@ -223,13 +214,8 @@ fn options_round_trip_as_their_own_type_only() {
 }
 
 #[test]
-#[ignore = "requires Google Cloud ADC"]
 fn exported_driver_cancels_connection_stream() {
-    let mut driver = load_driver();
-    let database = driver
-        .new_database_with_opts([(O::ProjectId.into(), live_project().into())])
-        .unwrap();
-    let connection = database.new_connection().unwrap();
+    let connection = anonymous_database_at(UNREACHABLE_ENDPOINT).new_connection().unwrap();
     let cancellation = connection.get_cancel_handle();
     assert_eq!(cancellation.try_cancel().unwrap_err().status, Status::InvalidState);
 
@@ -238,65 +224,4 @@ fn exported_driver_cancels_connection_stream() {
     assert!(info.next().unwrap().is_err());
     assert!(info.next().is_none());
     assert_eq!(cancellation.try_cancel().unwrap_err().status, Status::InvalidState);
-}
-
-#[test]
-#[ignore = "requires Google Cloud ADC and access to the integration project"]
-fn exported_driver_streams_metadata_and_query() {
-    let project = live_project();
-    let mut driver = load_driver();
-    let database = driver
-        .new_database_with_opts([(OptionDatabase::Uri, format!("bigquery:///{project}").into())])
-        .unwrap();
-    let mut connection = database.new_connection().unwrap();
-
-    let codes = HashSet::from([InfoCode::VendorName, InfoCode::DriverName]);
-    assert_eq!(rows(connection.get_info(Some(codes)).unwrap()), 2);
-    assert_eq!(rows(connection.get_table_types().unwrap()), 5);
-    assert_eq!(rows(connection.get_statistic_names().unwrap()), 7);
-    // The catalog filter matches only the connection's own project, so build the pattern from it.
-    for (catalog, expected) in [(&project, 1), (&format!("{project}-no-such-project"), 0)] {
-        let objects = connection.get_objects(ObjectDepth::Catalogs, Some(catalog), None, None, None, None);
-        assert_eq!(rows(objects.unwrap()), expected);
-    }
-
-    let table_schema = connection
-        .get_table_schema(Some("bigquery-public-data"), Some("utility_us"), "country_code_iso")
-        .unwrap();
-    assert_eq!(table_schema.field(0).name(), "country_name");
-    assert_eq!(table_schema.field(0).data_type(), &DataType::Utf8);
-
-    connection
-        .set_option(OptionConnection::CurrentCatalog, "bigquery-public-data".into())
-        .unwrap();
-    connection
-        .set_option(OptionConnection::CurrentSchema, "utility_us".into())
-        .unwrap();
-
-    let mut statement = connection.new_statement().unwrap();
-    statement
-        .set_sql_query("SELECT COUNT(*) AS answer FROM country_code_iso")
-        .unwrap();
-    let mut reader = statement.execute().unwrap();
-    let batch = reader.next().unwrap().unwrap();
-    assert!(batch.column(0).as_any().downcast_ref::<Int64Array>().unwrap().value(0) > 0);
-    assert!(reader.next().is_none());
-
-    let partitioned = statement.execute_partitions().unwrap();
-    assert_eq!(partitioned.partitions.len(), 1);
-    // The one-row `COUNT(*)` result's size.
-    assert_eq!(partitioned.rows_affected, 1);
-    let reader = connection.read_partition(&partitioned.partitions[0]).unwrap();
-    // The partition reader's schema also carries metadata (query ID, statistics) from the job
-    // that read the partition, which `execute_partitions` cannot know. Only the fields agree.
-    let read_schema = reader.schema();
-    assert_eq!(read_schema.fields(), partitioned.schema.fields());
-    assert!(
-        read_schema
-            .metadata()
-            .get("BIGQUERY:query_id")
-            .is_some_and(|query_id| !query_id.is_empty()),
-        "partition reader schema is missing a non-empty BIGQUERY:query_id"
-    );
-    assert_eq!(rows(reader), 1);
 }

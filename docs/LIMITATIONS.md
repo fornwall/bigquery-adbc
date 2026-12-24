@@ -41,9 +41,9 @@ See also [upstream issues](UPSTREAM.md).
 ## Emulator coverage
 
 The Rust and Python DB-API tests can run against
-[a BigQuery emulator](../CONTRIBUTING.md#bigquery-emulator). The other client suites and the live
-tests of the C interface need BigQuery, and so do tests of real credentials, permissions, Cloud
-Storage, locations and responses that only the service gives.
+[a BigQuery emulator](../CONTRIBUTING.md#bigquery-emulator). The other client suites need BigQuery,
+and so do tests of real credentials, permissions, Cloud Storage, locations and responses that only
+the service gives.
 
 The emulator refuses to read a table as of the time a job ended. The driver then falls back to REST,
 so tests that expect Storage Read fail there.

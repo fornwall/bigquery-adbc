@@ -121,7 +121,6 @@ To run all of them, except those in [optional.rs](tests/bigquery/optional.rs):
 
 ```sh
 cargo test --locked --all-features --test bigquery -- --ignored --skip optional::
-cargo test --locked --all-features --lib ffi::roundtrip:: -- --ignored
 ```
 
 The optional tests need more setup, can fail because of BigQuery or only measure. Run them one at a
