@@ -9,7 +9,7 @@ try:
     cursor.execute("SELECT * FROM my_dataset.no_such_table")
 except dbapi.Error as error:
     print(error)  # NOT_FOUND: BigQuery rejected the query: notFound: Not found: Table ...
-    print(error.status_code)  # AdbcStatusCode.NOT_FOUND
+    print(error.status_code.name)  # NOT_FOUND
     print(dict(error.details).get(b"bigquery.error.reason"))  # b'notFound'
 ```
 
