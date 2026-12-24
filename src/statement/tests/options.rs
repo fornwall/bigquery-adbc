@@ -375,10 +375,11 @@ fn a_zero_or_empty_pooling_timeout_clears_it() {
     }
 }
 
-/// These options run the same validators as the connection's catalog and schema, when set, under
-/// the option's own name.
+/// These options run the same validators as the connection's catalog and schema, when set. The refusal
+/// names the key that the caller used.
 #[test]
 fn names_are_validated_when_they_are_set() {
+    let alias = |name: &str| OptionStatement::Other(format!("adbc.bigquery.sql.query.{name}"));
     let mut statement = test_statement();
     for (option, value, expected) in [
         (
@@ -408,6 +409,16 @@ fn names_are_validated_when_they_are_set() {
             "a\\path",
             "the adbc.ingest.target_catalog option must be nonempty, cannot contain slashes",
         ),
+        (
+            alias("default_project_id"),
+            "a/path",
+            "the adbc.bigquery.sql.query.default_project_id option",
+        ),
+        (
+            alias("destination_table"),
+            "a/b.dataset.table",
+            "adbc.bigquery.sql.query.destination_table",
+        ),
     ] {
         let error = set_option_error(&mut statement, option, value);
         assert_failure(&error, Status::InvalidArguments, &[expected]);
@@ -418,72 +429,44 @@ fn names_are_validated_when_they_are_set() {
     assert_eq!(statement.defaults, crate::connection::Namespace::default());
 }
 
-/// A refusal names the key the caller set, alias spellings included, and a removed option is
-/// refused whatever its value, before the value is parsed.
+/// A removed option is refused whatever its value, before the value is parsed.
 #[test]
-fn option_refusals_name_the_key_the_caller_used() {
-    let alias = |name: &str| OptionStatement::Other(format!("adbc.bigquery.sql.query.{name}"));
+fn the_removed_billing_tier_is_refused_by_name() {
+    let key = || OptionStatement::Other("adbc.bigquery.sql.query.max_billing_tier".to_owned());
+    let expected = ["adbc.bigquery.sql.query.max_billing_tier is deprecated"];
     let mut statement = test_statement();
-    let error = set_option_error(&mut statement, alias("default_project_id"), "unsafe/path");
-    assert_failure(
-        &error,
-        Status::InvalidArguments,
-        &["the adbc.bigquery.sql.query.default_project_id option"],
-    );
-    let error = set_option_error(&mut statement, alias("destination_table"), "a/b.dataset.table");
-    assert_failure(
-        &error,
-        Status::InvalidArguments,
-        &["adbc.bigquery.sql.query.destination_table"],
-    );
     for value in [OptionValue::Int(1), "abc".into()] {
-        let error = set_option_error(&mut statement, alias("max_billing_tier"), value);
-        assert_failure(
-            &error,
-            Status::NotImplemented,
-            &["adbc.bigquery.sql.query.max_billing_tier is deprecated"],
-        );
+        let error = set_option_error(&mut statement, key(), value);
+        assert_failure(&error, Status::NotImplemented, &expected);
     }
-    let error = statement.get_option_int(alias("max_billing_tier")).unwrap_err();
-    assert_failure(
-        &error,
-        Status::NotFound,
-        &["adbc.bigquery.sql.query.max_billing_tier is deprecated"],
-    );
-
-    let mut statement = statement_without_a_project();
-    let error = set_option_error(&mut statement, alias("default_dataset_id"), "some_dataset");
-    assert_failure(
-        &error,
-        Status::InvalidState,
-        &["setting the statement option adbc.bigquery.sql.query.default_dataset_id;"],
-    );
+    let error = statement.get_option_int(key()).unwrap_err();
+    assert_failure(&error, Status::NotFound, &expected);
 }
 
-/// A statement with no project anywhere: no database `bigquery.project_id` and no connection
-/// catalog, so nothing can qualify a dataset name.
-fn statement_without_a_project() -> BigQueryStatement {
-    let project = (crate::options::BigQueryDatabaseOption::ProjectId.into(), "".into());
-    crate::test_support::driver::test_connection_with("http://127.0.0.1:1", [project])
-        .new_statement()
-        .unwrap()
-}
-
-/// A dataset without a project gets the same status and message at both scopes; the connection
-/// counterpart is
-/// `connection::tests::options::a_schema_without_a_project_names_the_options`.
+/// Without a project from the database, the connection or the statement, nothing can qualify a dataset
+/// name. `connection::tests::options::a_schema_without_a_project_names_the_options` tests the
+/// connection's option.
 #[test]
 fn a_default_dataset_needs_a_project() {
-    let mut statement = statement_without_a_project();
-    let error = set_option_error(&mut statement, BqOption::DefaultDatasetId, "some_dataset");
-    assert_eq!(error.status, Status::InvalidState);
-    assert_eq!(
-        error.message,
-        "a BigQuery project must be available before setting the statement option \
-         bigquery.query.default_dataset_id; set the statement option \
-         bigquery.query.default_project_id, the connection option adbc.connection.catalog, or the \
-         database option bigquery.project_id"
-    );
+    let no_project = (crate::options::BigQueryDatabaseOption::ProjectId.into(), "".into());
+    let mut statement = crate::test_support::driver::test_connection_with("http://127.0.0.1:1", [no_project])
+        .new_statement()
+        .unwrap();
+    for name in [
+        "bigquery.query.default_dataset_id",
+        "adbc.bigquery.sql.query.default_dataset_id",
+    ] {
+        let error = set_option_error(&mut statement, OptionStatement::Other(name.to_owned()), "some_dataset");
+        assert_eq!(error.status, Status::InvalidState);
+        assert_eq!(
+            error.message,
+            format!(
+                "a BigQuery project must be available before setting the statement option {name}; set \
+                 the statement option bigquery.query.default_project_id, the connection option \
+                 adbc.connection.catalog, or the database option bigquery.project_id"
+            )
+        );
+    }
 
     // Clearing the statement project a default dataset depends on is the same condition.
     for (option, value) in [
