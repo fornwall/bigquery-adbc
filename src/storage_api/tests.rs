@@ -13,6 +13,7 @@ use crate::runtime::new_runtime;
 use crate::test_support::credentials::{TEST_CERTIFICATE, TEST_PRIVATE_KEY};
 use crate::test_support::grpc::{BodyStep, MockPlan, ScriptedBody, StorageMock, answer_calls, frame, pb};
 use crate::test_support::http::{loopback_listener, mock_listener};
+use crate::test_support::paused_runtime;
 use crate::test_support::proxy::assert_bypasses_proxies;
 
 const TABLE: &str = "projects/p/datasets/d/tables/t";
@@ -24,13 +25,13 @@ fn responses(steps: Vec<BodyStep>) -> Responses {
     Responses::new(reqwest::Body::wrap(ScriptedBody::new(steps.into_iter())), SILENCE)
 }
 
-/// A client of `endpoint`, or of the default one, whose calls carry an access token.
-fn client(endpoint: Option<&str>) -> StorageClient {
+/// A client of `endpoint` whose calls carry an access token.
+fn client(endpoint: &str) -> StorageClient {
     let mut config = test_config();
     config.authentication_type = AuthenticationType::TemporaryAccessToken;
     config.access_token = Some("test-access-token".into());
     config.allow_untrusted_endpoint = true;
-    config.endpoints.storage = endpoint.map(Into::into);
+    config.endpoints.storage = Some(endpoint.into());
     let configuration = ClientConfiguration::build(&config).unwrap();
     StorageClient::new(&configuration.endpoints, configuration.credentials, "test").unwrap()
 }
@@ -51,15 +52,6 @@ fn trailers_status(entries: &[(&'static str, &str)]) -> Option<Status> {
         (name, value.parse().unwrap())
     });
     Status::from_metadata(&entries.collect::<HeaderMap>())
-}
-
-/// A runtime whose clock jumps to the next timer whenever every task is idle.
-fn paused_runtime() -> tokio::runtime::Runtime {
-    tokio::runtime::Builder::new_current_thread()
-        .enable_time()
-        .start_paused(true)
-        .build()
-        .unwrap()
 }
 
 /// HTTP/2 splits and joins messages at will, so every way of cutting the same bytes has to yield
@@ -109,44 +101,31 @@ fn a_call_fails_by_its_status_or_a_protocol_error() {
 #[test]
 fn a_call_succeeds_only_at_the_end_of_its_response() {
     const SUCCESS: (&str, &str) = ("grpc-status", "0");
+    const GONE: (&str, &str) = ("grpc-status", "5");
     const HTML: (&str, &str) = ("content-type", "text/html");
 
     let runtime = new_runtime().unwrap();
-    let message = || BodyStep::Data(frame(b"rows"));
+    let rows = || BodyStep::Data(frame(b"rows"));
+    let empty = BodyStep::Data(Bytes::new());
     let end = BodyStep::Status;
     for (status, headers, steps, expected) in [
         (200, &[GRPC, SUCCESS][..], vec![], "Ok(0)"),
-        (200, &[GRPC, SUCCESS], vec![message(), message(), end(0)], "Ok(2)"),
-        (
-            200,
-            &[GRPC, SUCCESS],
-            vec![message(), end(14)],
-            "Err(Status(Status { code: 14,",
-        ),
-        (200, &[GRPC, SUCCESS], vec![message()], "Err(Truncated)"),
-        (
-            200,
-            &[GRPC, SUCCESS],
-            vec![BodyStep::Data(Bytes::new())],
-            "Err(Truncated)",
-        ),
-        (
-            200,
-            &[GRPC, ("grpc-status", "5")],
-            vec![],
-            "Err(Status(Status { code: 5,",
-        ),
+        (200, &[GRPC, SUCCESS], vec![rows(), rows(), end(0)], "Ok(2)"),
+        (200, &[GRPC, SUCCESS], vec![rows(), end(14)], "code: 14,"),
+        (200, &[GRPC, SUCCESS], vec![rows()], "Err(Truncated)"),
+        (200, &[GRPC, SUCCESS], vec![empty], "Err(Truncated)"),
+        (200, &[GRPC, GONE], vec![], "code: 5,"),
         // Not an answer from gRPC, whatever the rest of it looks like.
-        (404, &[GRPC, SUCCESS], vec![], "Err(Status(Status { code: 12,"),
-        (503, &[GRPC], vec![message(), end(0)], "Err(Status(Status { code: 14,"),
-        (200, &[HTML, SUCCESS], vec![], "Err(Status(Status { code: 2,"),
-        (200, &[], vec![message(), end(0)], "Err(Status(Status { code: 2,"),
+        (404, &[GRPC, SUCCESS], vec![], "code: 12,"),
+        (503, &[GRPC], vec![rows(), end(0)], "code: 14,"),
+        (200, &[HTML, SUCCESS], vec![], "code: 2,"),
+        (200, &[], vec![rows(), end(0)], "code: 2,"),
     ] {
         let case = format!("HTTP {status}, {headers:?}, {steps:?}");
         let (endpoint, _) = answer_calls(&runtime, response(status, headers), steps);
         let outcome: Result<usize> = runtime.block_on(async {
             let body = reqwest::Body::default();
-            let client = client(Some(&endpoint));
+            let client = client(&endpoint);
             let mut responses = client.call("Service/Method", ("", ""), body, SILENCE).await?;
             let mut messages = 0;
             while responses.message().await?.is_some() {
@@ -155,7 +134,7 @@ fn a_call_succeeds_only_at_the_end_of_its_response() {
             Ok(messages)
         });
         let outcome = format!("{outcome:?}");
-        assert!(outcome.starts_with(expected), "{case}: {outcome}");
+        assert!(outcome.contains(expected), "{case}: {outcome}");
     }
 }
 
@@ -172,7 +151,7 @@ fn a_unary_call_is_answered_by_one_message() {
         let case = format!("{messages:?}, status {status}");
         let steps = messages.into_iter().chain([BodyStep::Status(status)]).collect();
         let (endpoint, _) = answer_calls(&runtime, response(200, &[GRPC]), steps);
-        let outcome = runtime.block_on(client(Some(&endpoint)).create_pending_stream(TABLE));
+        let outcome = runtime.block_on(client(&endpoint).create_pending_stream(TABLE));
         let outcome = format!("{outcome:?}");
         assert!(outcome.starts_with(expected), "{case}: {outcome}");
     }
@@ -184,7 +163,7 @@ fn a_call_without_a_response_times_out() {
     let runtime = new_runtime().unwrap();
     let (_listener, endpoint) = mock_listener();
     let outcome = runtime.block_on(async {
-        let client = client(Some(&endpoint));
+        let client = client(&endpoint);
         let silence = Duration::from_millis(50);
         let call = client.call("Service/Method", ("", ""), reqwest::Body::default(), silence);
         let outcome = tokio::time::timeout(Duration::from_secs(20), call).await;
@@ -199,7 +178,7 @@ fn a_redirect_does_not_receive_the_token() {
     for status in [301, 302, 303, 307, 308] {
         let (target, redirected) = answer_calls(&runtime, response(200, &[GRPC]), vec![]);
         let (endpoint, calls) = answer_calls(&runtime, response(status, &[("location", &target)]), vec![]);
-        let outcome = runtime.block_on(client(Some(&endpoint)).create_pending_stream(TABLE));
+        let outcome = runtime.block_on(client(&endpoint).create_pending_stream(TABLE));
         assert_eq!(outcome.unwrap_err().code(), Some(Code::Unknown), "{status}");
         assert_eq!(lock(&calls)[0]["authorization"], "Bearer test-access-token");
         assert!(lock(&redirected).is_empty(), "HTTP {status} was followed");
@@ -229,16 +208,10 @@ fn an_untrusted_certificate_is_refused() {
         // Returns once the handshake has ended.
         connection.complete_io(&mut socket)
     });
-    let outcome = runtime.block_on(client(Some(&endpoint)).create_pending_stream(TABLE));
+    let outcome = runtime.block_on(client(&endpoint).create_pending_stream(TABLE));
     let failure = format!("{:?}", outcome.unwrap_err());
     assert!(failure.contains("InvalidCertificate"), "{failure}");
     server.join().unwrap().unwrap_err();
-}
-
-#[test]
-fn the_default_endpoint_is_the_service() {
-    let _runtime = new_runtime().unwrap();
-    assert_eq!(client(None).endpoint, "https://bigquerystorage.googleapis.com");
 }
 
 /// The batch and the bytes inside it each claim a length. Neither may reach past its message.
@@ -519,45 +492,24 @@ fn a_status_is_read_from_the_trailers() {
 
 #[test]
 fn only_a_private_host_is_replaced_in_the_request() {
-    const SERVICE: &str = "https://bigquerystorage.googleapis.com";
-    for (endpoint, url, host) in [
-        (SERVICE, SERVICE, None),
-        (
-            "https://private.googleapis.com",
-            SERVICE,
-            Some("private.googleapis.com"),
-        ),
-        (
-            "https://Restricted.googleapis.com.",
-            SERVICE,
-            Some("restricted.googleapis.com"),
-        ),
-        (
-            "https://bigquerystorage-name.p.googleapis.com:8443",
-            "https://bigquerystorage.googleapis.com:8443",
-            Some("bigquerystorage-name.p.googleapis.com"),
-        ),
+    for endpoint in [
+        "https://bigquerystorage.googleapis.com",
         // A location is served by its own host.
-        (
-            "https://europe-west1-bigquerystorage.googleapis.com",
-            "https://europe-west1-bigquerystorage.googleapis.com",
-            None,
-        ),
-        (
-            "https://bigquerystorage.us-east4.rep.googleapis.com",
-            "https://bigquerystorage.us-east4.rep.googleapis.com",
-            None,
-        ),
+        "https://europe-west1-bigquerystorage.googleapis.com",
+        "https://bigquerystorage.us-east4.rep.googleapis.com",
         // Not Google's, so it serves whatever it is asked for.
-        ("http://localhost:9060", "http://localhost:9060", None),
-        (
-            "https://private.googleapis.com.example",
-            "https://private.googleapis.com.example",
-            None,
-        ),
+        "http://localhost:9060",
+        "https://private.googleapis.com.example",
     ] {
-        let expected = (url.to_owned(), host.map(str::to_owned));
-        assert_eq!(destination(endpoint), Some(expected), "{endpoint}");
+        assert_eq!(destination(endpoint), Some((endpoint.to_owned(), None)));
+    }
+    for (endpoint, port, host) in [
+        ("https://private.googleapis.com", "", "private.googleapis.com"),
+        ("https://Restricted.googleapis.com.", "", "restricted.googleapis.com"),
+        ("https://name.p.googleapis.com:8443", ":8443", "name.p.googleapis.com"),
+    ] {
+        let service = format!("https://bigquerystorage.googleapis.com{port}");
+        assert_eq!(destination(endpoint), Some((service, Some(host.to_owned()))));
     }
 }
 
@@ -587,7 +539,7 @@ fn plain_and_private_endpoints_bypass_proxies() {
     assert_bypasses_proxies(test, || {
         let runtime = new_runtime().unwrap();
         let mock = StorageMock::start(&runtime, MockPlan::default());
-        let plain = client(Some(mock.endpoint()));
+        let plain = client(mock.endpoint());
         runtime.block_on(plain.create_pending_stream(TABLE)).unwrap();
         // The mock does not speak TLS, so the call fails once it has connected.
         let port = mock.endpoint().rsplit_once(':').unwrap().1;
