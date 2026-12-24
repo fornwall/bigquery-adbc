@@ -13,19 +13,15 @@
 //!
 //! Nothing outside this module knows the driver is exported over C.
 //!
-//! # Why not `adbc_ffi`'s exporter
+//! `adbc_ffi` supplies the C struct definitions, but not the exporter, as its `export_driver!`:
 //!
-//! `adbc_ffi` supplies the C struct definitions, but its `export_driver!` does not suit this driver:
-//!
-//! * One panic fails every later call in the process, `Release` and `Cancel` included. Here it
-//!   poisons only the objects the call had locked. Its streams are Arrow's, where a panicking
-//!   reader aborts the host.
-//! * It has no `ErrorFromArrayStream`, so a failed result read loses its ADBC status and details.
-//! * Each `AdbcDatabaseInit` builds a driver through `Default`. That is a Tokio runtime per
-//!   database, with no way to report that one could not start.
-//! * Progress getters wait for the execution they report on, and a `Release` racing another call
-//!   frees the object under it.
-//! * `GetOption` panics when asked only for a size, and ADBC 1.0.0 callers are refused.
+//! * fails every later call in the process after one panic, `Release` and `Cancel` included, and aborts
+//!   the host if a result reader panics;
+//! * frees an object under a call that races its `Release`, and has progress getters wait for the
+//!   execution they report on;
+//! * loses the ADBC status and details of a failed result read, having no `ErrorFromArrayStream`;
+//! * starts a Tokio runtime for each `AdbcDatabaseInit`, and cannot report that one did not start;
+//! * panics when `GetOption` asks only for a size, and refuses ADBC 1.0.0 callers.
 //!
 //! # Shared FFI safety contracts
 //!

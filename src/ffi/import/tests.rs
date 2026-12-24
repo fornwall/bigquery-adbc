@@ -94,7 +94,7 @@ fn malformed_arrays_are_refused() {
     let length = "impossible length or offset";
     let size = "missing or negative buffer size";
     let malformed = "malformed array";
-    let cases: [(&ArrayRef, Edit<'_>, &str); 25] = [
+    let cases: [(&ArrayRef, Edit<'_>, &str); 26] = [
         (&ints, &|c| c.length = -1, length),
         (&ints, &|c| c.offset = -1, length),
         (&ints, &|c| c.length = i64::MAX, length),
@@ -120,6 +120,7 @@ fn malformed_arrays_are_refused() {
         (&lists, &|c| c.n_children = 0, "0 children, but its type has 1"),
         (&lists, &|c| c.children = null(), malformed),
         (&dictionary, &|c| c.dictionary = null(), "dictionary"),
+        (&nested, &|c| c.null_count = 1, "no validity bitmap"),
         (&nested, &|c| c.child().length = -1, length),
         (&dictionary, &|c| c.dictionary().length = -1, length),
     ];
@@ -133,37 +134,21 @@ fn malformed_arrays_are_refused() {
     }
 }
 
-/// Arrow reads a dictionary array's buffers by its key type, so these offsets would size one.
-#[test]
-fn dictionary_keys_must_be_integers() {
-    let offsets = [0_i32, -1];
-    let batch = one_column(Arc::new(StringArray::from(vec!["a"])));
-    let keyed_by_text = DataType::Dictionary(Box::new(DataType::Utf8), Box::new(DataType::Utf8));
-    let schema = Schema::new(vec![Field::new("c", keyed_by_text, true)]);
-    let mut array = FFI_ArrowArray::new(&StructArray::from(batch).into_data());
-    // SAFETY: ArrayParts has ArrowArray's layout, and the offsets are live and as many as before.
-    let failure = unsafe {
-        (*(&raw mut array).cast::<ArrayParts>())
-            .child()
-            .set_buffer(1, offsets.as_ptr());
-        import_batch(array, Arc::new(schema))
-    }
-    .unwrap_err();
-    assert!(failure.contains("not an integer type"), "{failure}");
+/// Import `column` as if its schema declared it a `data_type`, which must have the same buffers or
+/// be refused before they are read.
+fn import_as(column: ArrayRef, data_type: DataType) -> Imported<RecordBatch> {
+    let array = FFI_ArrowArray::new(&StructArray::from(one_column(column)).into_data());
+    let schema = Schema::new(vec![Field::new("payload", data_type, false)]);
+    // SAFETY: Arrow exported this array, and the caller vouches for the type.
+    unsafe { import_batch(array, Arc::new(schema)) }
 }
 
+/// Arrow reads a dictionary array's buffers by its key type, and would take text offsets for keys.
 #[test]
-fn null_rows_without_a_bitmap_are_refused() {
-    let batch = one_column(Arc::new(Int64Array::from(vec![1])));
-    let schema = batch.schema();
-    let mut array = FFI_ArrowArray::new(&StructArray::from(batch).into_data());
-    // SAFETY: ArrayParts has ArrowArray's layout. The count is refused before any buffer is read.
-    let failure = unsafe {
-        (*(&raw mut array).cast::<ArrayParts>()).null_count = 1;
-        import_batch(array, schema)
-    }
-    .unwrap_err();
-    assert!(failure.contains("declares 1 nulls"), "{failure}");
+fn dictionary_keys_must_be_integers() {
+    let keyed_by_text = DataType::Dictionary(Box::new(DataType::Utf8), Box::new(DataType::Utf8));
+    let failure = import_as(Arc::new(StringArray::from(vec!["a"])), keyed_by_text).unwrap_err();
+    assert!(failure.contains("not an integer type"), "{failure}");
 }
 
 /// Reading an invalid view or string through Arrow is undefined behavior, and its importer checks
@@ -186,10 +171,7 @@ fn invalid_values_are_refused_at_any_depth() {
         ),
     ];
     for (column, data_type) in cases {
-        let array = FFI_ArrowArray::new(&StructArray::from(one_column(column)).into_data());
-        let schema = Schema::new(vec![Field::new("payload", data_type, false)]);
-        // SAFETY: Arrow exported this array, and both types have the same buffers.
-        let failure = unsafe { import_batch(array, Arc::new(schema)) }.unwrap_err();
+        let failure = import_as(column, data_type).unwrap_err();
         assert!(failure.contains(r#"column "payload" is invalid"#), "{failure}");
         assert!(failure.contains("non-UTF-8"), "{failure}");
     }
@@ -379,8 +361,7 @@ fn malformed_schemas_are_refused() {
     }
 }
 
-/// Arrow would read past the children. `a_failed_get_schema_is_reported_and_the_stream_released`
-/// has the case of a stream.
+/// Arrow would read past the children.
 #[test]
 fn negative_child_counts_are_refused() {
     let leaf = SchemaParts::new(c"l".as_ptr(), &[]);
@@ -499,19 +480,6 @@ fn a_failed_get_schema_is_reported_and_the_stream_released() {
     extern "C" fn released_schema(_: *mut FFI_ArrowArrayStream, _: *mut FFI_ArrowSchema) -> c_int {
         0
     }
-    /// # Safety
-    /// `out` must point to exclusively writable, aligned storage for an Arrow schema.
-    unsafe extern "C" fn negative_children(_: *mut FFI_ArrowArrayStream, out: *mut FFI_ArrowSchema) -> c_int {
-        let schema = Schema::new(vec![Field::new("c", DataType::Int64, true)]);
-        // SAFETY: The caller supplies the storage, which takes ownership of the schema. Both structs
-        // have the same layout, and Arrow's release callback does not use the count.
-        unsafe {
-            out.write(FFI_ArrowSchema::try_from(schema).unwrap());
-            (*out.cast::<SchemaParts>()).n_children = -1;
-        }
-        0
-    }
-
     for (get_schema, get_last_error, expected) in [
         (
             failed_schema as unsafe extern "C" fn(_, _) -> _,
@@ -524,7 +492,6 @@ fn a_failed_get_schema_is_reported_and_the_stream_released() {
             "failed with error code 5: producer supplied no error description",
         ),
         (released_schema, no_description, "released schema"),
-        (negative_children, no_description, "negative number of children"),
     ] {
         let lifetime = Arc::new(());
         let held = lifetime.clone();
