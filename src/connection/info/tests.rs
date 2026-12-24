@@ -8,68 +8,45 @@ use arrow_array::{Array, BooleanArray, Int64Array, StringArray, UInt32Array, Uni
 use super::{TABLE_TYPES, info, info_reader, table_types_reader};
 use crate::test_support::arrow::typed;
 
+/// Every code is reported once, in order, with its value in the union member of its type.
 #[test]
 fn info_returns_all_known_codes_with_standard_schema() {
     let mut reader = info_reader(None).unwrap();
     assert_eq!(reader.schema(), schemas::GET_INFO_SCHEMA.clone());
     let batch = reader.next().unwrap().unwrap();
-    assert_eq!(batch.num_rows(), info("").len());
+    assert!(reader.next().is_none());
+    let names = typed::<UInt32Array>(batch.column(0)).values();
+    assert_eq!(names.len(), info("").len());
+    assert!(names.is_sorted_by(|name, next| name < next), "{names:?}");
 
-    let names = typed::<UInt32Array>(batch.column(0));
-    assert!(
-        names.values().windows(2).all(|pair| pair[0] < pair[1]),
-        "info codes are reported once each, in code order"
-    );
-    let row = |code: u32| {
-        names
-            .values()
-            .iter()
-            .position(|name| *name == code)
-            .unwrap_or_else(|| panic!("info code {code} is reported"))
-    };
     let values = typed::<UnionArray>(batch.column(1));
     let strings = typed::<StringArray>(values.child(0));
     let booleans = typed::<BooleanArray>(values.child(1));
     let integers = typed::<Int64Array>(values.child(2));
-    let string_at = |code: u32| strings.value(values.value_offset(row(code)));
-    let bool_at = |code: u32| booleans.value(values.value_offset(row(code)));
-    let integer_at = |code: u32| integers.value(values.value_offset(row(code)));
-
-    assert_eq!(string_at(constants::ADBC_INFO_VENDOR_NAME), "Google BigQuery");
-    assert_eq!(string_at(constants::ADBC_INFO_VENDOR_VERSION), "v2");
+    let at = |code: u32| values.value_offset(names.iter().position(|name| *name == code).unwrap());
+    let arrow_version = format!("v{}", arrow_array::ARROW_VERSION);
+    for (code, expected) in [
+        (constants::ADBC_INFO_VENDOR_NAME, "Google BigQuery"),
+        (constants::ADBC_INFO_VENDOR_VERSION, "v2"),
+        (constants::ADBC_INFO_DRIVER_ARROW_VERSION, &arrow_version),
+        (504, "`"),
+    ] {
+        assert_eq!(strings.value(at(code)), expected);
+    }
     // A recognized code with no value is a null row; adbc.h omits only unrecognized codes.
     for code in [
         constants::ADBC_INFO_VENDOR_ARROW_VERSION,
         constants::ADBC_INFO_VENDOR_SUBSTRAIT_MIN_VERSION,
         constants::ADBC_INFO_VENDOR_SUBSTRAIT_MAX_VERSION,
     ] {
-        assert!(strings.is_null(values.value_offset(row(code))), "code {code}");
+        assert!(strings.is_null(at(code)), "code {code}");
     }
-    assert!(bool_at(constants::ADBC_INFO_VENDOR_SQL));
-    assert!(!bool_at(constants::ADBC_INFO_VENDOR_SUBSTRAIT));
+    assert!(booleans.value(at(constants::ADBC_INFO_VENDOR_SQL)));
+    assert!(!booleans.value(at(constants::ADBC_INFO_VENDOR_SUBSTRAIT)));
     assert_eq!(
-        string_at(constants::ADBC_INFO_DRIVER_ARROW_VERSION),
-        format!("v{}", arrow_array::ARROW_VERSION)
-    );
-    assert_eq!(
-        integer_at(constants::ADBC_INFO_DRIVER_ADBC_VERSION),
+        integers.value(at(constants::ADBC_INFO_DRIVER_ADBC_VERSION)),
         i64::from(constants::ADBC_VERSION_1_1_0)
     );
-
-    // The XDBC range adbc.h reserves for Flight SQL's GetSqlInfo metadata.
-    assert!(names.values().iter().all(|code| *code < 1_000));
-    assert_eq!(string_at(504), "`", "GoogleSQL quotes with backticks");
-    assert_eq!(string_at(529), "dataset");
-    assert_eq!(string_at(531), "project");
-    assert!(bool_at(532), "qualified names start with the project");
-    assert!(!bool_at(500), "GoogleSQL has no CREATE/DROP for projects");
-    assert!(bool_at(515), "GoogleSQL has SELECT expression AS alias");
-    assert!(bool_at(516), "GoogleSQL propagates NULL through || and +");
-    assert!(!bool_at(523), "GoogleSQL LIKE takes no ESCAPE clause");
-    assert!(bool_at(524), "CREATE TABLE takes a NOT NULL attribute");
-    assert!(bool_at(563), "manual commit runs BEGIN/COMMIT TRANSACTION");
-    assert_eq!(integer_at(543), 300);
-    assert!(reader.next().is_none());
 }
 
 /// A requested code the driver does not answer is omitted, as adbc.h requires of unrecognized

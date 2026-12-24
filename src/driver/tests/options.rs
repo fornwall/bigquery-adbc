@@ -150,69 +150,57 @@ fn every_endpoint_option_has_its_own_slot() {
 }
 
 #[test]
-fn database_option_errors_do_not_disclose_payloads() {
-    const SECRET: &str = "database-option-payload-secret-sentinel";
-
-    let mut database = new_database();
-    let bytes = || OptionValue::Bytes(SECRET.as_bytes().to_vec());
-    for (key, value) in [
-        (OptionDatabase::Uri, bytes()),
-        (Key::AuthenticationCredentials.into(), bytes()),
-        (Key::AuthenticationType.into(), SECRET.into()),
-        (Key::AuthenticationType.into(), 1.into()),
-        (Key::AuthenticationCredentialsType.into(), SECRET.into()),
-        (Key::AllowUntrustedEndpoint.into(), SECRET.into()),
-        (Key::AllowUntrustedEndpoint.into(), 1.into()),
-    ] {
-        let rendered = format!("{value:?}");
-        let error = set_option_error(&mut database, key.clone(), value);
-        assert_failure(&error, Status::InvalidArguments, &[key.as_ref()]);
-        assert_message_omits(&error, &[SECRET, &rendered]);
-    }
-    assert!(!format!("{database:?}").contains(SECRET));
-    assert_eq!(option_string(&database, Key::AllowUntrustedEndpoint), "false");
-    assert_eq!(
-        option_string(&database, Key::AuthenticationType),
-        AuthenticationType::Default.as_str()
-    );
-}
-
-#[test]
 fn rejected_values_name_their_key_and_accepted_form() {
     const SECRET: &str = "option-payload-secret-sentinel";
     let mut database = new_database();
+    let before = format!("{database:?}");
+    let bytes = || OptionValue::Bytes(SECRET.as_bytes().to_vec());
+    let embedded = |before: &str, after: &str| format!("{before}{SECRET}{after}").into();
     for (option, value, accepted_form) in [
+        (OptionDatabase::Uri, bytes(), "string"),
+        (Key::AuthenticationCredentials.into(), bytes(), "string"),
+        (Key::AuthenticationType.into(), 1.into(), "string"),
+        (Key::AllowUntrustedEndpoint.into(), 1.into(), "string"),
+        (Key::AuthenticationType.into(), SECRET.into(), "app_default_credentials"),
         (
-            Key::Location,
-            format!("{SECRET} US"),
+            Key::AuthenticationCredentialsType.into(),
+            SECRET.into(),
+            "authorized_user",
+        ),
+        (Key::AllowUntrustedEndpoint.into(), SECRET.into(), "true"),
+        (
+            Key::Location.into(),
+            embedded("", " US"),
             "a location name such as US, EU, or us-central1",
         ),
         (
-            Key::ImpersonationTargetPrincipal,
-            format!("{SECRET} @example.com"),
+            Key::ImpersonationTargetPrincipal.into(),
+            embedded("", " @example.com"),
             "a service account email address",
         ),
         (
-            Key::AuthenticationAccessTokenEndpoint,
-            format!("https://example.com/ {SECRET}"),
+            Key::AuthenticationAccessTokenEndpoint.into(),
+            embedded("https://example.com/ ", ""),
             "an absolute HTTP or HTTPS URL",
         ),
         (
-            Key::DatasetId,
-            format!("{SECRET}-dataset"),
+            Key::DatasetId.into(),
+            embedded("", "-dataset"),
             "ASCII letters, digits, and underscores",
         ),
         (
-            Key::ImpersonationLifetime,
-            SECRET.to_owned(),
+            Key::ImpersonationLifetime.into(),
+            SECRET.into(),
             "a Go duration such as 30m or 1h30m",
         ),
-        (Key::ImpersonationLifetime, "13h".to_owned(), "at most 12 hours"),
+        (Key::ImpersonationLifetime.into(), "13h".into(), "at most 12 hours"),
     ] {
-        let error = set_option_error(&mut database, option, value);
-        assert_failure(&error, Status::InvalidArguments, &[option.as_str(), accepted_form]);
-        assert_message_omits(&error, &[SECRET]);
+        let rendered = format!("{value:?}");
+        let error = set_option_error(&mut database, option.clone(), value);
+        assert_failure(&error, Status::InvalidArguments, &[option.as_ref(), accepted_form]);
+        assert_message_omits(&error, &[SECRET, &rendered]);
     }
+    assert_eq!(format!("{database:?}"), before);
 }
 
 #[test]

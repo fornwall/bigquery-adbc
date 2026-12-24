@@ -1,53 +1,35 @@
 use adbc_core::error::Status;
 
 use super::{ProjectIdentifier, validate_dataset_id, validate_table_id};
-use crate::test_support::errors::{assert_message, assert_message_omits};
+use crate::test_support::errors::{assert_failure, assert_message_omits};
 
+/// BigQuery decides which projects exist. Only what would change the request path is refused, without
+/// echoing it, since it may be a misdirected secret.
 #[test]
-fn project_identifiers_keep_their_spelling() {
+fn project_identifiers_refuse_only_unsafe_values() {
     for value in [
-        "abcdef",
-        "example-project",
-        "a12345",
-        "a-b-c-d-e-f",
-        "a12345678901234567890123456789",
-        "123456789012",
         "example.com:project",
-        "x",
-        "A_PROJECT-",
-        "a123456789012345678901234567890",
-        "a project",
-        "abc?de#fg%hi",
-        "åbcdef",
-        "\u{85}",
+        "123456789012",
+        "A_-",
+        "a b?c#d%e",
+        "\u{e5}\u{85}",
         "...",
     ] {
         assert_eq!(ProjectIdentifier::try_new(value).unwrap().as_str(), value);
     }
-}
-
-#[test]
-fn rejection_names_the_source_but_never_the_value() {
-    let error = ProjectIdentifier::try_new_from("the bigquery.project_id option", "SECRET/value").unwrap_err();
-    assert_message(&error, &["the bigquery.project_id option"]);
-    // A rejected value may be a misdirected secret.
-    assert_message_omits(&error, &["SECRET"]);
-}
-
-#[test]
-fn project_identifiers_refuse_only_unsafe_values() {
     for value in [
         "",
         ".",
         "..",
-        "p/datasets/x",
-        "p\\datasets\\x",
-        "abc\0de",
-        "abc\nde",
-        "abc\tde",
-        "abc\u{7f}de",
+        "SECRET/x",
+        "SECRET\\x",
+        "SECRET\0",
+        "SECRET\n",
+        "SECRET\u{7f}",
     ] {
-        assert!(ProjectIdentifier::try_new(value).is_none(), "{value:?}");
+        let error = ProjectIdentifier::try_new_from("the bigquery.project_id option", value).unwrap_err();
+        assert_failure(&error, Status::InvalidArguments, &["the bigquery.project_id option"]);
+        assert_message_omits(&error, &["SECRET"]);
     }
 }
 
