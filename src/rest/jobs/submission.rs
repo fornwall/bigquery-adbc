@@ -25,9 +25,7 @@ use super::JobReference;
 use super::reference::{duplicate, duplicate_in, may_name_job};
 use crate::cancellation::{Operation, UNCANCELLABLE};
 use crate::diag::diag;
-use crate::error::{
-    JobVerdict, failure_reason, invalid_argument, invalid_data, job_name, with_job_link, with_job_verdict, with_remedy,
-};
+use crate::error::{JobVerdict, failure_reason, invalid_data, job_name, with_job_link, with_job_verdict, with_remedy};
 use crate::options::BigQueryDatabaseOption;
 use crate::rest::client::RestClient;
 use crate::rest::escape_url_component;
@@ -62,11 +60,6 @@ impl JobRequest {
             configuration: &'a C,
         }
 
-        if reference.project_id.is_empty() {
-            return Err(invalid_argument(
-                "a BigQuery job submission requires a billing project ID",
-            ));
-        }
         let body = encode_json(
             &Envelope {
                 job_reference: &reference,

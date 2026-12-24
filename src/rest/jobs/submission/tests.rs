@@ -1001,10 +1001,3 @@ fn a_cancelled_query_is_replayed_only_to_name_its_job() {
         script.played();
     }
 }
-
-#[test]
-fn a_job_request_needs_a_billing_project() {
-    let reference = JobReference::new("", None, "job-a".to_owned());
-    let failure = JobRequest::new(reference, &json!({}), "the test job").err().unwrap();
-    assert_eq!(failure.status, Status::InvalidArguments);
-}
