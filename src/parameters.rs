@@ -16,7 +16,7 @@ use crate::error::{invalid_argument, invalid_data, with_remedy};
 use crate::metadata;
 use crate::options::ParameterMode;
 use crate::rest::model::{QueryParameter, QueryParameterType, QueryParameterValue};
-use crate::types::{case_duplicate, validate_schema_nesting};
+use crate::types::case_duplicate;
 
 pub(crate) use inferred::parameter_schema;
 use types::parameter_type;
@@ -75,7 +75,8 @@ impl ParameterMode {
     }
 }
 
-/// The parameter types of a bound schema, derived once and reused for every row of its stream.
+/// The parameter types of a bound schema, derived once and reused for every row of its stream. Binding
+/// limited the nesting that deriving the types and rendering the rows recurse into.
 pub(crate) struct ParameterPlan {
     mode: ParameterMode,
     types: Vec<QueryParameterType>,
@@ -83,9 +84,6 @@ pub(crate) struct ParameterPlan {
 
 impl ParameterPlan {
     pub(crate) fn try_new(schema: &Schema, mode: ParameterMode) -> Result<Self> {
-        // Bound the nesting depth before `parameter_type` and `parameter_value` recurse into the
-        // caller-supplied schema; a stack overflow would abort the host process.
-        validate_schema_nesting(schema.fields(), "bound BigQuery parameter")?;
         validate_parameter_fields(schema.fields(), mode)?;
         let types = schema
             .fields()

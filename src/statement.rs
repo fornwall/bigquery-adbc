@@ -257,7 +257,8 @@ impl Statement for BigQueryStatement {
     }
 
     fn bind_stream(&mut self, reader: BoundStream) -> Result<()> {
-        // Checked here, so a refused schema keeps the previous binding instead of failing at execute.
+        // Executing recurses into the schema, and a stack overflow would abort the host. Checked here, so
+        // a refused schema keeps the previous binding.
         validate_schema_nesting(reader.schema().fields(), "bound Arrow")?;
         self.parameters = ParameterBinding::Bound { reader, used: false };
         Ok(())
