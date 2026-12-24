@@ -178,6 +178,9 @@ impl RestClient {
                 failure.rejection = None;
                 return Err(failure);
             }
+            if replayed && request.has_expired() {
+                return Err(failure);
+            }
             attempt += 1;
         }
     }
@@ -257,6 +260,10 @@ pub(crate) struct Timing {
     /// until its context ends; this bound keeps a network that never returns from blocking,
     /// forever, a caller that has no way to cancel.
     pub(crate) outage: Duration,
+    /// How long a `jobs.query` may be sent again. BigQuery forgets its request ID after 15 minutes
+    /// and would then run the statement a second time. The attempts end long before, unless the
+    /// machine is suspended or an answer trickles in.
+    pub(crate) replay: Duration,
     /// How long a caller waits for its session to end. The job keeps running after that, but no
     /// caller needs its answer, and it queues behind whatever the session is still running.
     pub(crate) session_end: Duration,
@@ -285,6 +292,7 @@ impl Default for Timing {
                 rate_limited,
             },
             outage: Duration::from_secs(600),
+            replay: Duration::from_secs(600),
             session_end: Duration::from_secs(10),
             request: Duration::from_secs(60),
             upload_progress: Duration::from_secs(120),

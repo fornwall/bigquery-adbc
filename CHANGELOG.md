@@ -15,6 +15,8 @@ Release notes for bigquery-adbc. The project is experimental and releases may br
 - When BigQuery refuses a query because a table already exists, an open transaction stays open, and a
   query with a destination table returns `ALREADY_EXISTS`. The driver used to call both outcomes
   unknown.
+- A query whose submission is interrupted for more than ten minutes, for example because the machine
+  slept, returns an error. The driver used to send it again, which could run it twice.
 
 ## [0.10.0] - 2026-12-22
 

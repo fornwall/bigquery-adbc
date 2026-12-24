@@ -125,7 +125,9 @@ object. Call `connection.adbc_cancel()` from another thread.
 ## Retries and timeouts
 
 - A failed request is retried with the same request or job ID, so that BigQuery runs the query once.
-  BigQuery may ignore the ID for queries that only read and for transaction control in SQL.
+  BigQuery may ignore the ID for queries that only read and for transaction control in SQL. It
+  forgets a request ID after 15 minutes, so a query that was interrupted for more than ten, for
+  example because the machine slept, is not sent again and returns an error.
 - If a job fails for a reason BigQuery documents as temporary, such as `backendError`,
   `rateLimitExceeded` or `tableUnavailable`, the driver runs the statement again up to three times,
   each after a short, random wait. It never reruns scripts or `CALL`, because their earlier

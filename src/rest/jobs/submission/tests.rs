@@ -1,7 +1,7 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use adbc_core::CancelHandle as _;
 use adbc_core::error::{Error, Result, Status};
@@ -942,6 +942,27 @@ fn a_failed_query_says_whether_it_may_have_run() {
         assert_eq!(failure.status, status, "{message}");
         assert!(message.starts_with(lead), "{message}");
         assert!(message.ends_with(&format!("{reported}{suffix}")), "{message}");
+    }
+}
+
+/// BigQuery would run a statement again whose request ID it has forgotten.
+#[test]
+fn an_expired_query_is_not_sent_again() {
+    for answer in [
+        unavailable(),
+        limited(),
+        refused(403, "responseTooLarge", "exceeds max row limit"),
+    ] {
+        let reported = reported(&answer);
+        let script = Script::new(vec![(1, QUERIES, answer)]);
+        let (runtime, mut client) = job_client(&script.endpoint);
+        client.timing.replay = Duration::ZERO;
+        let answer = runtime.block_on(client.query(&UNCANCELLABLE, "p", Bytes::from_static(b"{}")));
+        let (Ok(QueryAnswer::Rejected(failure)) | Err(failure)) = answer else {
+            panic!("unexpected {answer:?}");
+        };
+        assert!(failure.message.contains(&reported), "{failure:?}");
+        script.played();
     }
 }
 

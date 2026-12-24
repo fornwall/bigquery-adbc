@@ -1,5 +1,7 @@
 //! One authenticated request, sent once. [`RestClient::call`] sends it for as often as it takes.
 
+use std::time::SystemTime;
+
 use adbc_core::error::Result;
 use http_body::Body as _;
 use tokio::time::Instant;
@@ -26,6 +28,8 @@ pub(crate) struct Request<'a> {
     pub(crate) run_to_answer: bool,
     /// See [`Self::replayable`].
     pub(crate) replayable: bool,
+    /// See [`Self::replayable_until`].
+    expiry: Option<SystemTime>,
     /// See [`Self::of_existing_job`].
     pub(super) existing_job: bool,
     /// See [`Self::until`].
@@ -51,6 +55,7 @@ impl<'a> Request<'a> {
             timeout: TimeoutBudget::Request,
             run_to_answer: false,
             replayable: true,
+            expiry: None,
             existing_job: false,
             deadline: None,
         }
@@ -100,6 +105,17 @@ impl<'a> Request<'a> {
     pub(crate) fn replayable(mut self) -> Self {
         self.replayable = true;
         self
+    }
+
+    /// Says that the service recognizes a second attempt only until `expiry`. That is a wall-clock
+    /// time, since the monotonic clock stands still while the machine is suspended.
+    pub(super) fn replayable_until(mut self, expiry: SystemTime) -> Self {
+        self.expiry = Some(expiry);
+        self.replayable()
+    }
+
+    pub(super) fn has_expired(&self) -> bool {
+        self.expiry.is_some_and(|expiry| SystemTime::now() >= expiry)
     }
 
     /// Says that the request is about a job BigQuery accepted: a 404 means that the job is not yet

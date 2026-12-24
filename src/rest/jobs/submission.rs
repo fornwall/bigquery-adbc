@@ -173,7 +173,7 @@ impl RestClient {
         let url = format!("{}/{}/queries", self.projects, escape_url_component(project_id));
         let request = Request::post_json(&url, body)
             .with_query_result()
-            .replayable()
+            .replayable_until(SystemTime::now() + self.timing.replay)
             .run_to_answer();
         let delays = self.timing.service;
         let mut answer = self.call(operation, &request, delays).await;
@@ -181,7 +181,9 @@ impl RestClient {
             let too_large = failure_reason(&failure.error) == Some("responseTooLarge");
             let cancelled = failure.rejection.is_none() && failure.error.status == Status::Cancelled;
             if too_large || (cancelled && failure.unsettled) {
-                answer = self.call(&UNCANCELLABLE, &request, delays).await;
+                if !request.has_expired() {
+                    answer = self.call(&UNCANCELLABLE, &request, delays).await;
+                }
                 if let Err(failure) = &mut answer {
                     failure.unsettled = true;
                     failure.replayed = true;
