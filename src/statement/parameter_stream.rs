@@ -21,7 +21,12 @@ pub(super) type BoundStream = Box<dyn RecordBatchReader + Send>;
 pub(super) enum ParameterBinding {
     #[default]
     Unbound,
-    Bound(BoundStream),
+    Bound {
+        reader: BoundStream,
+        /// Whether an execution was given the data and left it bound: a dry run, a description or a
+        /// refused one.
+        used: bool,
+    },
     Consumed,
 }
 
@@ -29,7 +34,7 @@ impl ParameterBinding {
     /// Describing or dry-running a statement borrows only the schema and keeps the binding.
     pub(super) fn schema(&self) -> Option<SchemaRef> {
         match self {
-            Self::Bound(reader) => Some(reader.schema()),
+            Self::Bound { reader, .. } => Some(reader.schema()),
             Self::Unbound | Self::Consumed => None,
         }
     }
@@ -37,7 +42,7 @@ impl ParameterBinding {
     /// Taking a binding also records that it cannot be executed again, including after failure.
     pub(super) fn take(&mut self) -> Option<BoundStream> {
         match std::mem::replace(self, Self::Consumed) {
-            Self::Bound(reader) => Some(reader),
+            Self::Bound { reader, .. } => Some(reader),
             state => {
                 *self = state;
                 None
@@ -71,9 +76,16 @@ impl ParameterBinding {
         })
     }
 
-    /// New SQL can run without a previous query's consumed binding, but keeps unread data.
-    pub(super) fn reset_consumed(&mut self) {
-        if matches!(self, Self::Consumed) {
+    pub(super) fn mark_used(&mut self) {
+        if let Self::Bound { used, .. } = self {
+            *used = true;
+        }
+    }
+
+    /// Drops what an earlier execution consumed or left unread: a new query would run once for each of
+    /// its rows. Setting the same query again keeps unread rows.
+    pub(super) fn reset_used(&mut self, same_query: bool) {
+        if !matches!(self, Self::Bound { used, .. } if same_query || !*used) {
             *self = Self::Unbound;
         }
     }
@@ -83,7 +95,7 @@ impl std::fmt::Debug for ParameterBinding {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter.write_str(match self {
             Self::Unbound => "Unbound",
-            Self::Bound(_) => "Bound",
+            Self::Bound { .. } => "Bound",
             Self::Consumed => "Consumed",
         })
     }

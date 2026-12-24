@@ -56,9 +56,9 @@ bound parameter that the query does not use.
 
 ## Binding again
 
-An execution uses up its binding, except a dry run or schema discovery. Python's
-`cursor.execute(sql, values)` binds each time. In the low-level API, executing again without binding
-returns `INVALID_STATE`.
+An execution uses up its binding, except a dry run or schema discovery, which keep it for the next
+execution of the same query. Python's `cursor.execute(sql, values)` binds each time. In the low-level
+API, executing again without binding returns `INVALID_STATE`.
 
 `AdbcStatementGetParameterSchema`, which is `cursor.adbc_prepare(sql)` in Python, asks BigQuery what
 types it infers for the placeholders.

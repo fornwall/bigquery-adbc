@@ -135,6 +135,7 @@ impl BigQueryStatement {
     /// Returns the option-only operation that runs instead of SQL, if any.
     fn start_execution(&mut self) -> Option<OptionOnlyOperation> {
         self.progress.reset();
+        self.parameters.mark_used();
         self.refresh_namespace();
         self.active_option_only_operation()
     }
@@ -258,7 +259,7 @@ impl Statement for BigQueryStatement {
     fn bind_stream(&mut self, reader: BoundStream) -> Result<()> {
         // Checked here, so a refused schema keeps the previous binding instead of failing at execute.
         validate_schema_nesting(reader.schema().fields(), "bound Arrow")?;
-        self.parameters = ParameterBinding::Bound(reader);
+        self.parameters = ParameterBinding::Bound { reader, used: false };
         Ok(())
     }
 
@@ -413,8 +414,7 @@ impl Statement for BigQueryStatement {
     fn set_sql_query(&mut self, query: impl AsRef<str>) -> Result<()> {
         let query = normalize_sql(query.as_ref());
         *self.parameter_schema.get_mut() = None;
-        // A previous execute's consumed binding does not apply to new SQL.
-        self.parameters.reset_consumed();
+        self.parameters.reset_used(self.sql.as_deref() == Some(query));
         if self.dbt.is_placeholder(query) {
             // Not stored: were the operation's options cleared, executing must report a missing
             // query rather than send the placeholder to BigQuery.

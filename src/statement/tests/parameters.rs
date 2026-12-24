@@ -92,6 +92,42 @@ fn a_consumed_binding_cannot_run_again() {
     }
 }
 
+/// A refused ingest and a description leave their rows bound. New SQL would run once for each of them.
+#[test]
+fn new_sql_drops_rows_bound_for_an_earlier_execution() {
+    const INSERT: &str = "INSERT INTO dataset.log (a) VALUES (1)";
+    let description = dry_run_answer(json!({"schema": integer_schema("answer")}));
+    let inserted = dml_answer("INSERT", Some("1"));
+    let (endpoint, requests) = capture_requests(vec![inserted.clone(), description, inserted]);
+    let mut connection = test_connection_at(&endpoint);
+    let mut statement = connection.new_statement().unwrap();
+    let rows = || int64_column("a", vec![1, 2]);
+
+    set_option(&mut connection, OptionConnection::AutoCommit, "false");
+    set_option(&mut statement, OptionStatement::TargetTable, "events");
+    statement.bind(rows()).unwrap();
+    assert_eq!(statement.execute_update().unwrap_err().status, Status::InvalidState);
+    set_option(&mut connection, OptionConnection::AutoCommit, "true");
+    statement.set_sql_query(INSERT).unwrap();
+    assert_eq!(statement.execute_update().unwrap(), Some(1));
+
+    // Rows that no execution has seen are for the SQL set next.
+    statement.bind(rows()).unwrap();
+    statement.set_sql_query("SELECT ? AS answer").unwrap();
+    statement.execute_schema().unwrap();
+    statement.set_sql_query("SELECT ? AS answer").unwrap();
+    assert!(statement.parameters.schema().is_some());
+    statement.set_sql_query(INSERT).unwrap();
+    assert_eq!(statement.execute_update().unwrap(), Some(1));
+
+    let requests = requests.served(3);
+    let parameters = requests.iter().map(|request| match request.body.get("configuration") {
+        Some(configuration) => configuration["query"].get("queryParameters").is_some(),
+        None => request.body.get("queryParameters").is_some(),
+    });
+    assert!(parameters.eq([false, true, false]));
+}
+
 #[test]
 fn an_empty_binding_is_described_by_a_dry_run() {
     let (endpoint, requests) = capture_requests(vec![dry_run_answer(json!({

@@ -83,6 +83,7 @@ Option names that start with `adbc.bigquery.sql.`
 | Several parameter rows | Results stream in order. DML, DDL and destination queries finish every row first. | Results are buffered, can arrive out of order and can block when the buffer is full. |
 | Parameter types | Can be [discovered](PARAMETERS.md#binding-again). `adbc.statement.bind_by_name` is supported. | `NOT_IMPLEMENTED` for both |
 | Dry run with parameters | Keeps the binding | Uses it up |
+| New SQL after `ExecuteSchema` with bound rows | Runs once, without the rows | Runs once for each row |
 | `ExecuteSchema` with `?` and no binding | Works | BigQuery refuses it |
 | Executing `?` without a binding | BigQuery's error, with a hint to bind | BigQuery's error alone |
 
