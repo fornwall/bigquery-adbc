@@ -251,6 +251,13 @@ fn a_failed_ingest_says_what_it_left_behind() {
         (
             IngestMode::Create,
             &created,
+            Some(commit(&[INVALID_ARGUMENT], None)),
+            Status::InvalidArguments,
+            &["INVALID_ARGUMENT; none of its 1 rows were written", kept, append],
+        ),
+        (
+            IngestMode::Create,
+            &created,
             Some(commit(&[], Some(&[]))),
             Status::IO,
             &[unknown, kept, check],
@@ -268,6 +275,13 @@ fn a_failed_ingest_says_what_it_left_behind() {
             Some(commit(&[UNAVAILABLE], Some(refusal))),
             Status::InvalidState,
             &[unknown, kept, check],
+        ),
+        (
+            IngestMode::Create,
+            &created,
+            Some(commit(&[UNAVAILABLE, INVALID_ARGUMENT], None)),
+            Status::InvalidArguments,
+            &["an earlier attempt ended without a verdict", unknown, kept, check],
         ),
         (
             IngestMode::Replace,

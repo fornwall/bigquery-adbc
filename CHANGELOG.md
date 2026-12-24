@@ -21,6 +21,8 @@ Release notes for bigquery-adbc. The project is experimental and releases may br
   failed, the message says so. It used to say that the query failed.
 - A new query on a statement, or a Python cursor, no longer runs once for each row that a refused
   ingest, a dry run or `ExecuteSchema` left bound. An `INSERT` could write its rows many times.
+- When BigQuery refuses the call that commits a bulk ingest, the error says that no rows were written.
+  It used to say that this was unknown.
 
 ## [0.10.0] - 2026-12-22
 

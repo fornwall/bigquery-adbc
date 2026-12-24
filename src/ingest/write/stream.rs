@@ -201,33 +201,42 @@ impl<'a> PendingStream<'a> {
     /// cancel of `operation` only keeps a call without a verdict from being repeated.
     pub(in crate::ingest) async fn commit(&self, operation: &Operation) -> std::result::Result<i64, CommitFailure> {
         let (stream, table_path, total_rows) = (&self.name, self.table_path, self.offset());
-        let unknown = |error| CommitFailure {
-            error,
-            outcome_unknown: true,
-        };
-        let check_first =
-            format!("whether its {total_rows} rows were committed is unknown; check {table_path} before retrying");
         let mut repeated = false;
         let response = retrying(
             || self.client.commit_write_stream(table_path, stream),
             async |retries, source| {
-                repeated = operation.wait(retries.again(source)).await.unwrap_or(false);
-                repeated
+                let again = operation.wait(retries.again(source)).await.unwrap_or(false);
+                repeated |= again;
+                again
             },
         )
-        .await
-        .map_err(|source| {
+        .await;
+        let failed = |failure, refused: bool| {
+            let check_first =
+                format!("whether its {total_rows} rows were committed is unknown; check {table_path} before retrying");
+            let outcome = match (refused, repeated) {
+                (false, _) => check_first,
+                // An earlier attempt without a verdict can land even after this one was refused.
+                (true, true) => format!("an earlier attempt ended without a verdict, so {check_first}"),
+                (true, false) => format!("none of its {total_rows} rows were written, so the ingest can be retried"),
+            };
+            CommitFailure {
+                error: with_remedy(failure, &outcome),
+                outcome_unknown: repeated || !refused,
+            }
+        };
+        let response = response.map_err(|source| {
             let context = format!("failed to commit BigQuery ingest stream {stream} for {table_path}");
-            unknown(with_remedy(rpc_error(&context, &source), &check_first))
+            let failure = rpc_error(&context, &source);
+            let refused = is_refusal(failure.status);
+            failed(failure, refused)
         })?;
         let Some(first) = response.stream_errors.first() else {
             if response.commit_time.is_some() {
                 return Ok(total_rows);
             }
-            let message = format!(
-                "BigQuery reported no commit time for ingest stream {stream} on {table_path}, so {check_first}"
-            );
-            return Err(unknown(error(message, Status::IO)));
+            let message = format!("BigQuery reported no commit time for ingest stream {stream} on {table_path}");
+            return Err(failed(error(message, Status::IO), false));
         };
         // Only this ingest knows the stream, so an earlier attempt whose answer was lost landed.
         let landed = |source: &StorageError| source.code() == "STREAM_ALREADY_COMMITTED";
@@ -236,19 +245,11 @@ impl<'a> PendingStream<'a> {
         }
         // Cap the service-supplied list before crossing the FFI boundary.
         let messages = summarize_errors(&mut response.stream_errors.iter().map(format_storage_error));
-        // An earlier attempt without a verdict can land even after this one was refused.
-        let outcome = if repeated {
-            format!("an earlier attempt ended without a verdict, so {check_first}")
-        } else {
-            format!("none of its {total_rows} rows were written, so the ingest can be retried")
-        };
-        Err(CommitFailure {
-            error: error(
-                format!("BigQuery refused to commit ingest stream {stream} for {table_path}: {messages}; {outcome}"),
-                storage_error_status(&first.code()).unwrap_or(Status::Unknown),
-            ),
-            outcome_unknown: repeated,
-        })
+        let failure = error(
+            format!("BigQuery refused to commit ingest stream {stream} for {table_path}: {messages}"),
+            storage_error_status(&first.code()).unwrap_or(Status::Unknown),
+        );
+        Err(failed(failure, true))
     }
 
     /// Sends the appends `call` has not, if it is open.
@@ -373,6 +374,20 @@ async fn await_visibility(operation: &Operation, table_path: &str, waits: &mut u
     );
     operation.sleep(delay).await?;
     Ok(true)
+}
+
+/// Whether a call that failed with `status` certainly did nothing. The other statuses leave that open,
+/// such as those of an internal error, a lost connection and a call that took too long.
+fn is_refusal(status: Status) -> bool {
+    matches!(
+        status,
+        Status::InvalidArguments
+            | Status::InvalidState
+            | Status::NotFound
+            | Status::NotImplemented
+            | Status::Unauthenticated
+            | Status::Unauthorized
+    )
 }
 
 /// A single append always fits.
