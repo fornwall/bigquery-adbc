@@ -338,9 +338,6 @@ string_enum! {
         NotebookExecuteJobModelFileName => "adbc.bigquery.notebook_execute_job.model_file_name",
         /// Run a notebook on Vertex AI: the dbt model it builds. Accepted and not sent.
         NotebookExecuteJobModelName => "adbc.bigquery.notebook_execute_job.model_name",
-        /// Run a notebook on Vertex AI: the service account it runs as. The default is the identity
-        /// the credentials name, then the runtime template's.
-        NotebookExecuteJobServiceAccount => "adbc.bigquery.notebook_execute_job.service_account",
         /// Run a notebook on Vertex AI: the runtime template. The default is an existing template of
         /// type `ONE_CLICK`.
         NotebookExecuteJobTemplateId => "adbc.bigquery.notebook_execute_job.template_id",

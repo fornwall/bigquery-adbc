@@ -10,7 +10,7 @@ use crate::test_support::credentials::service_account_json;
 use crate::test_support::driver::{execute_option_only, test_connection_with};
 use crate::test_support::errors::{assert_failure, assert_message_omits};
 use crate::test_support::http::{capture_requests, error_body, ok};
-use crate::test_support::options::{assert_string_option, set_option};
+use crate::test_support::options::set_option;
 
 const PARENT: &str = "projects/data-project/locations/us-central1";
 const TEMPLATE: &str = "projects/data-project/locations/us-central1/notebookRuntimeTemplates/1234";
@@ -280,41 +280,26 @@ fn only_an_absent_or_null_job_state_reads_as_unspecified() {
     captured.served(4);
 }
 
-/// A named service account runs the notebook; otherwise the credentials' own, if they name one, and
-/// otherwise the template decides. A configured template ID is used without a listing.
+/// The service account that the credentials name runs the notebook, and otherwise the template
+/// decides. A configured template ID is used without a listing.
 #[test]
-fn the_notebook_service_account_has_a_default() {
-    const EXPLICIT: &str = "notebooks@data-project.iam.gserviceaccount.com";
+fn a_notebook_runs_as_the_service_account_of_the_credentials() {
     // The mock is a plaintext endpoint, which credentials are sent to only when that is allowed.
-    let service_account = || {
-        vec![
-            (
-                Database::AuthenticationType,
-                AuthenticationType::JsonCredentialString.as_str().to_owned(),
-            ),
-            (
-                Database::AuthenticationCredentials,
-                service_account_json(SERVICE_ACCOUNT).to_string(),
-            ),
-            (Database::AllowUntrustedEndpoint, "true".to_owned()),
-        ]
-    };
-    for (credentials, configured, expected) in [
-        (Vec::new(), "", None),
-        (Vec::new(), EXPLICIT, Some(EXPLICIT)),
-        (service_account(), "", Some(SERVICE_ACCOUNT)),
-        (service_account(), EXPLICIT, Some(EXPLICIT)),
-    ] {
+    let service_account = vec![
+        (
+            Database::AuthenticationType,
+            AuthenticationType::JsonCredentialString.as_str().to_owned(),
+        ),
+        (
+            Database::AuthenticationCredentials,
+            service_account_json(SERVICE_ACCOUNT).to_string(),
+        ),
+        (Database::AllowUntrustedEndpoint, "true".to_owned()),
+    ];
+    for (credentials, expected) in [(Vec::new(), None), (service_account, Some(SERVICE_ACCOUNT))] {
         let (endpoint, captured) = capture_requests(vec![lro(true), job("JOB_STATE_SUCCEEDED")]);
-        let mut statement = notebook(&endpoint, credentials, "4242", "0");
-        set_option(&mut statement, Key::NotebookExecuteJobServiceAccount, configured);
-        assert_string_option(
-            &statement,
-            Key::NotebookExecuteJobServiceAccount,
-            (!configured.is_empty()).then_some(configured),
-        );
-
-        assert_eq!(statement.execute_update().unwrap(), None);
+        let finished = notebook(&endpoint, credentials, "4242", "0").execute_update();
+        assert_eq!(finished.unwrap(), None);
 
         let create = &captured.served(2)[0].body;
         assert_eq!(create.get("serviceAccount").and_then(JsonValue::as_str), expected);

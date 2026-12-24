@@ -146,9 +146,9 @@ driver asks the service to stop the work. A notebook that already runs cannot be
 work whose submission got no answer. The error says if the work may still be running.
 
 A BigQuery DataFrames notebook needs a batch ID, and either a template ID or an existing `ONE_CLICK`
-runtime template. It runs as the first of these that is known: the service account set for
-notebooks, the impersonation target, the service account that a credential file or document names,
-or the template's own identity. A user's login and the metadata server name no service account.
+runtime template. It runs as the first of these that is known: the impersonation target, the service
+account that a credential file or document names, or the template's own identity. A user's login and
+the metadata server name no service account.
 
 The spellings `gsc_path`, `gsc_bucket` and `pooling_timeout` are dbt's.
 

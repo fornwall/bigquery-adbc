@@ -199,7 +199,6 @@ fn option_sample(option: BqOption) -> OptionValue {
         BqOption::NotebookExecuteJobModelName => "model".into(),
         BqOption::NotebookExecuteJobParent => "projects/fixture-project/locations/europe-west1".into(),
         BqOption::NotebookExecuteJobProject => "notebook-project".into(),
-        BqOption::NotebookExecuteJobServiceAccount => "runner@fixture-project.iam.gserviceaccount.com".into(),
         BqOption::NotebookExecuteJobTemplateId => "template-id".into(),
         BqOption::ParameterMode => ParameterMode::Named.as_str().into(),
         BqOption::UpdateColumnsDescription => r#"{"a":"first"}"#.into(),
@@ -340,7 +339,7 @@ fn python_model_options_have_dbts_names() {
                  notebook_execute_job.gsc_path notebook_execute_job.gsc_bucket \
                  notebook_execute_job.model_file_name notebook_execute_job.model_name \
                  notebook_execute_job.parent notebook_execute_job.project notebook_execute_job.region \
-                 notebook_execute_job.service_account notebook_execute_job.template_id";
+                 notebook_execute_job.template_id";
     for name in names.split(' ') {
         let name = format!("adbc.bigquery.{name}");
         assert_eq!(BqOption::from_name(&name).expect(&name).as_str(), name);

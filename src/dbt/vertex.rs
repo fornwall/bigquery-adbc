@@ -77,12 +77,9 @@ pub(crate) fn run(run: &Run<'_>) -> Result<OptionOnlyOutcome> {
             "displayName": display_name,
             "notebookRuntimeTemplateResourceName": template,
         });
-        // An explicit principal overrides the one derived from the credentials, which may name a
-        // different principal or none. This is one half of the `execution_identity` oneof; without
-        // it the runtime template decides. `executionUser` is never sent: no option names one, and
-        // the driver does not guess the execution principal.
-        let service_account = run.options.text(Key::NotebookExecuteJobServiceAccount);
-        if let Some(service_account) = service_account.or(configuration.execution_principal.as_deref())
+        // The runtime template decides if the credentials name no service account. The other half of
+        // the `execution_identity` oneof, `executionUser`, is never sent: the driver guesses no user.
+        if let Some(service_account) = configuration.execution_principal.as_deref()
             && let Some(fields) = job.as_object_mut()
         {
             fields.insert("serviceAccount".to_owned(), service_account.into());

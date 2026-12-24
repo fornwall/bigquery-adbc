@@ -192,7 +192,6 @@ fn configured_by(option: Key) -> (OptionOnlyOperation, bool) {
         | Key::NotebookExecuteJobParent
         | Key::NotebookExecuteJobProject
         | Key::NotebookExecuteJobRegion
-        | Key::NotebookExecuteJobServiceAccount
         | Key::NotebookExecuteJobTemplateId => (Operation::Notebook, true),
         Key::WriteGcsBucket | Key::WriteGcsObjectName | Key::WriteGcsContent => (Operation::GcsWrite, true),
         Key::UpdateDescription | Key::UpdateColumnsDescription | Key::UpdateColumnsPolicyTags => {

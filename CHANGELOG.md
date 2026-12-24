@@ -4,6 +4,11 @@ Release notes for bigquery-adbc. The project is experimental and releases may br
 
 ## [Unreleased]
 
+### Breaking changes
+
+- The option `adbc.bigquery.notebook_execute_job.service_account` is gone. No version of dbt sets
+  it. A notebook still runs as the service account that the credentials name.
+
 ### Platforms and requirements
 
 - Building from source requires Rust 1.101.0.
