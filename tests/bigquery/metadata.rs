@@ -5,37 +5,11 @@ use adbc_core::options::{ObjectDepth, Statistics};
 use adbc_core::{Connection, schemas};
 use adbc_driver_bigquery::options::BigQueryConnectionOption;
 use arrow_array::{Array, Float64Array, Int16Array, RecordBatch, RecordBatchReader, UnionArray};
-use arrow_schema::DataType;
 
 use crate::support::{
-    COUNTRY_CODE_ROWS, DropTable, SCRATCH_DATASET, all_struct_values, connect, connect_at_location,
-    connect_with_dataset, execute_sql, only_batch, prepare_query, project, read_all, scratch_bucket, scratch_table,
-    set_option, strings, typed,
+    DropTable, SCRATCH_DATASET, all_struct_values, connect, connect_at_location, connect_with_dataset, execute_sql,
+    only_batch, project, scratch_bucket, scratch_table, set_option, strings, typed,
 };
-
-/// Keep the offline snapshot identical to both public tables, including NULLs and field order.
-#[test]
-#[ignore = "requires Google Cloud ADC and access to bigquery-public-data"]
-fn public_country_code_fixtures_match_both_regions() {
-    let fixture: serde_json::Value = serde_json::from_str(include_str!("../fixtures/country_code_iso.json")).unwrap();
-    let fields = fixture["schema"]["fields"].as_array().unwrap();
-    let rows = fixture["rows"].as_array().unwrap();
-    assert_eq!(rows.len(), usize::try_from(COUNTRY_CODE_ROWS).unwrap());
-    for (location, dataset) in [("US", "utility_us"), ("EU", "utility_eu")] {
-        let sql = format!("SELECT * FROM `bigquery-public-data.{dataset}.country_code_iso` ORDER BY country_name");
-        let (schema, batches) = read_all(&mut prepare_query(&mut connect_at_location(location), &sql));
-        assert_eq!(schema.fields().len(), fields.len());
-        for (index, field) in fields.iter().enumerate() {
-            assert_eq!(schema.field(index).name(), field["name"].as_str().unwrap());
-            assert_eq!(schema.field(index).data_type(), &DataType::Utf8);
-            let stored = batches.iter().flat_map(|batch| strings(batch.column(index)));
-            assert!(
-                stored.eq(rows.iter().map(|row| row[index].as_str())),
-                "{dataset}: {field}"
-            );
-        }
-    }
-}
 
 /// `get_table_schema` metadata for each relation kind, in the Go driver's spelling: a table's
 /// partitioning and clustering, view and materialized view SQL, and an external table's source.

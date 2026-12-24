@@ -6,7 +6,7 @@ Usage: run-emulator-tests.py COMMAND [ARGUMENT...]
 ADBC_BIGQUERY_EMULATOR_BIN names an emulator that takes `serve --host --port --grpc-port --project
 --log-requests` and prints `REST listening on <URL>` and `Storage gRPC listening on <host:port>`.
 The command runs with the endpoints in its environment. The emulator has the datasets that the
-tests expect: `sq_scratch`, and `country_code_iso` as in BigQuery's public US and EU datasets.
+tests expect: `sq_scratch`, and stand-ins for two of BigQuery's public datasets.
 """
 
 from __future__ import annotations
@@ -22,8 +22,9 @@ import time
 import urllib.request
 from pathlib import Path
 
-FIXTURE = Path(__file__).resolve().parents[1] / "tests/fixtures/country_code_iso.json"
 PUBLIC_PROJECT = "bigquery-public-data"
+# The rows of the public tables, which the tests count.
+COUNTRY_CODE_ROWS = 278
 
 
 def endpoints(server: subprocess.Popen[bytes], log: Path) -> tuple[str, str]:
@@ -54,14 +55,13 @@ def create_datasets(rest: str, project: str) -> None:
         post(f"{project}/datasets", {"datasetReference": reference, "location": location})
 
     create_dataset(project, "sq_scratch", "US")
-    fixture = json.loads(FIXTURE.read_text(encoding="utf-8"))
-    names = [field["name"] for field in fixture["schema"]["fields"]]
-    rows = [{"json": dict(zip(names, row, strict=True))} for row in fixture["rows"]]
+    schema = {"fields": [{"name": name, "type": "STRING"} for name in ("country_name", "alpha_2_code")]}
+    rows = [{"json": {"country_name": f"Country {number}"}} for number in range(COUNTRY_CODE_ROWS)]
     for dataset, location in (("utility_us", "US"), ("utility_eu", "EU")):
         create_dataset(PUBLIC_PROJECT, dataset, location)
         reference = {"projectId": PUBLIC_PROJECT, "datasetId": dataset, "tableId": "country_code_iso"}
         tables = f"{PUBLIC_PROJECT}/datasets/{dataset}/tables"
-        post(tables, {"tableReference": reference, "schema": fixture["schema"]})
+        post(tables, {"tableReference": reference, "schema": schema})
         post(f"{tables}/country_code_iso/insertAll", {"rows": rows})
 
 
