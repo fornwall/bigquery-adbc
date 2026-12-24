@@ -61,7 +61,6 @@ impl Execution<'_> {
                         complete.rows_exceed_rest = true;
                         continue;
                     }
-                    Err(failure) if failure.status == Status::Cancelled => return Err(failure.into()),
                     // BigQuery maps a failed job's `status.errorResult.reason` onto the HTTP status
                     // of reads of its results, so most job failures arrive here rather than as the
                     // HTTP-200 `errors` that `check_errors` handles (`stopped` is the only reason
@@ -70,7 +69,8 @@ impl Execution<'_> {
                     // transport retries are spent.
                     //
                     // The rejection's own reason is not trusted, since a `rateLimitExceeded` may
-                    // concern the read itself. Only `verify` decides.
+                    // concern the read itself. Only `verify` decides. It fails if the caller
+                    // cancelled, which a `stopped` read does not say: someone else may have.
                     Err(failure) => {
                         let running = match self.verify(&reference, &complete.statement_type).await? {
                             JobOutcome::Failed(failed) => return Err(QueryFailure::Job(failed)),
@@ -175,8 +175,7 @@ impl Execution<'_> {
         let mut job = match self.fetch_job(reference, "failed query").await {
             Ok(job) if job.is_done() => job,
             Ok(_) => return Ok(JobOutcome::Running),
-            Err(source) if source.status == Status::Cancelled => return Err(source),
-            Err(_) => return Ok(JobOutcome::Unverified),
+            Err(_) => return self.operation.check().map(|()| JobOutcome::Unverified),
         };
         let Some(errors) = job.take_terminal_errors() else {
             return Ok(JobOutcome::Succeeded(Box::new(job)));
@@ -201,8 +200,10 @@ impl Execution<'_> {
         };
         match self.fetch_job(reference, "query metadata").await {
             Ok(job) => complete.absorb_job(job),
-            Err(source) if source.status == Status::Cancelled => return Err(with_job_link(source, Some(reference))),
             Err(source) => {
+                self.operation
+                    .check()
+                    .map_err(|cancelled| with_job_link(cancelled, Some(reference)))?;
                 // Storage Read needs this request for its table, and a denial would recur on every
                 // query, so stop trying for the project rather than pay for the denial per query.
                 if source.status == Status::Unauthorized {

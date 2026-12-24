@@ -94,6 +94,8 @@ fn a_rejected_read_is_decided_by_its_job() {
         (403, "rateLimitExceeded", READS),
         (403, "accessDenied", 1),
         (400, "invalidQuery", 1),
+        // Someone else cancelled the job.
+        (499, "stopped", 1),
         // Retried first, since a new job can take a moment to appear.
         (404, "notFound", READS),
     ] {
@@ -112,6 +114,7 @@ fn a_rejected_read_is_decided_by_its_job() {
             ("rejected", Rows, failed("other-job")),
             ("rejected", Rows, vec![ok(json!([]))]),
             ("rejected", Rows, vec![(403, error_body("accessDenied", "no jobs.get"))]),
+            ("rejected", Rows, vec![(499, error_body("stopped", "no jobs.get"))]),
             ("rejected", Rows, vec![unavailable(); READS]),
         ];
         if reason != "rateLimitExceeded" {

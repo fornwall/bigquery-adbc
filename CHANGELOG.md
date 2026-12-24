@@ -8,6 +8,11 @@ Release notes for bigquery-adbc. The project is experimental and releases may br
 
 - Building from source requires Rust 1.101.0.
 
+### Fixed
+
+- If someone else cancels the job of a query, the error has the `failed` verdict of other failed jobs,
+  and an open transaction stays open. The driver used to call the state of the transaction unknown.
+
 ## [0.10.0] - 2026-12-22
 
 ### Breaking changes

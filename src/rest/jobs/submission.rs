@@ -228,12 +228,12 @@ impl RestClient {
         what: &str,
         failure: Error,
     ) -> Result<Bytes> {
-        self.find_job(operation, reference, what).await.map_err(|lookup| {
-            if lookup.status == Status::Cancelled {
-                return lookup;
-            }
-            may_still_run(failure, reference)
-        })
+        self.find_job(operation, reference, what)
+            .await
+            .map_err(|_| match operation.check() {
+                Err(cancelled) => cancelled,
+                Ok(()) => may_still_run(failure, reference),
+            })
     }
 
     /// `jobs.get` of a job that may exist, retrying a 404 for as long as a job takes to appear.

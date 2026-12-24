@@ -215,6 +215,12 @@ fn an_unrecovered_upload_says_its_job_may_still_run() {
     let malformed = ok(json!({"jobReference": 5}));
     for (upload, fetched, reported) in [
         (lost.clone(), unavailable(), "backendError: ambiguous"),
+        // Not a cancel by the caller.
+        (
+            lost.clone(),
+            vec![(499, error_body("stopped", "reconcile"))],
+            "backendError: ambiguous",
+        ),
         (malformed.clone(), unavailable(), "unexpected JSON structure"),
         // The fetched job is read like an accepted answer, which is reconciled once more.
         (lost, vec![malformed.clone(), malformed], "unexpected JSON structure"),

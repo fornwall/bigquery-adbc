@@ -1,4 +1,5 @@
 use adbc_core::CancelHandle as _;
+use adbc_core::error::Status;
 use serde_json::{Value, json};
 
 use super::*;
@@ -108,6 +109,7 @@ fn a_scripts_newest_child_decides() {
 fn unreadable_children_leave_the_transaction_unknown() {
     for response in [
         (403, error_body("accessDenied", "jobs.list denied")),
+        (499, error_body("stopped", "jobs.list cancelled")),
         ok(json!({"jobs": "not a list"})),
         ok(json!({})),
         ok(json!({"jobs": [{}]})),

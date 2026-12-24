@@ -201,6 +201,7 @@ fn a_failed_job_fetch_leaves_the_result_readable() {
     for (failure, disabled) in [
         (google_rejection(500, "INTERNAL", "", "backend error"), false),
         (google_rejection(404, "NOT_FOUND", "", "job not found"), false),
+        (google_rejection(499, "CANCELLED", "", "cancelled"), false),
         (google_rejection(403, "PERMISSION_DENIED", "", "denied"), true),
     ] {
         let status = failure.0;

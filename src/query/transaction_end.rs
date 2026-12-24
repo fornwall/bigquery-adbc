@@ -9,7 +9,7 @@
 //! one). A script that began a new transaction after ending the driver's leaves one active, which
 //! the driver's commit or rollback then ends.
 
-use adbc_core::error::{Result, Status};
+use adbc_core::error::Result;
 
 use crate::cancellation::Operation;
 use crate::diag::diag;
@@ -73,8 +73,10 @@ async fn script_ended_transaction(
         .and_then(|body| decode_message::<ChildJobs>(&body, "the BigQuery jobs.list response"));
     match children {
         Ok(children) => Ok(children.jobs.first().and_then(child_ended_transaction)),
-        Err(failure) if failure.status == Status::Cancelled => Err(with_job_link(failure, Some(script))),
         Err(failure) => {
+            operation
+                .check()
+                .map_err(|cancelled| with_job_link(cancelled, Some(script)))?;
             diag!(
                 Warn,
                 "BigQuery transaction state is unknown: could not tell whether script job {} \
