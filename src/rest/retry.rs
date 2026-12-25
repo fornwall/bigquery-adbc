@@ -264,9 +264,11 @@ pub(crate) struct Timing {
     /// and would then run the statement a second time. The attempts end long before, unless the
     /// machine is suspended or an answer trickles in.
     pub(crate) replay: Duration,
-    /// How long a caller waits for its session to end. The job keeps running after that, but no
-    /// caller needs its answer, and it queues behind whatever the session is still running.
+    /// How long a caller waits for its session to end. The work goes on after that, but no caller
+    /// needs its result.
     pub(crate) session_end: Duration,
+    /// Between attempts to end a transaction in which a cancelled statement still runs.
+    pub(crate) session_busy: Schedule,
     /// Covers connection setup through the last response byte for control-plane requests. For query
     /// results, bounds the wait for response headers and each gap between response-body bytes
     /// instead. Must exceed the server's wait,
@@ -294,6 +296,7 @@ impl Default for Timing {
             outage: Duration::from_secs(600),
             replay: Duration::from_secs(600),
             session_end: Duration::from_secs(10),
+            session_busy: Schedule::new(Duration::from_millis(250), Duration::from_secs(1), 2),
             request: Duration::from_secs(60),
             upload_progress: Duration::from_secs(120),
         }

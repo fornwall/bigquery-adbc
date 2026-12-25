@@ -8,6 +8,7 @@ use adbc_core::constants::ADBC_CONNECTION_OPTION_AUTOCOMMIT;
 use adbc_core::error::{Result, Status};
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
+use tokio::time::Instant;
 
 use crate::cancellation::{Operation, UNCANCELLABLE};
 use crate::diag::diag;
@@ -416,6 +417,13 @@ pub(crate) fn session_expired(failure: &adbc_core::error::Error) -> bool {
     failure.message.contains("has expired and is no longer available")
 }
 
+/// Whether BigQuery refused a job because its session still runs another one. A cancelled statement goes
+/// on for a while: 10 s and 20 s when we measured it. The refused job stays as a failed one, so another
+/// attempt needs another job ID. The message is the only signal.
+fn session_busy(failure: &adbc_core::error::Error) -> bool {
+    failure.message.contains("is currently running in the session")
+}
+
 /// Whether BigQuery answered a `COMMIT` or `ROLLBACK` with the transaction already gone, or with
 /// its session ended.
 fn transaction_lost(failure: &adbc_core::error::Error) -> bool {
@@ -583,7 +591,7 @@ fn run_to_verdict(
 ///
 /// `after` holds the submissions of cancelled queries. BigQuery would commit such a query by itself if
 /// it reached the session after its transaction ended, so `sql` is sent once BigQuery has answered them
-/// all, or not at all.
+/// all, or not at all. While one of them still runs, BigQuery refuses `sql`, which is then sent again.
 fn run_within(
     context: &ExecutionContext,
     timeout: Duration,
@@ -592,6 +600,7 @@ fn run_within(
     wait: bool,
     after: Vec<JoinHandle<()>>,
 ) -> Result<()> {
+    let started = Instant::now();
     let (session, statement) = (session.clone(), sql.to_owned());
     let work = move |context: ExecutionContext| {
         let answered = async {
@@ -599,11 +608,22 @@ fn run_within(
                 let _ = submission.await;
             }
         };
-        let answered = async { tokio::time::timeout(timeout, answered).await };
+        let answered = async { tokio::time::timeout_at(started + timeout, answered).await };
         if context.runtime.block_on(answered).is_err() {
             return Err(control_timeout(&statement, timeout));
         }
-        let ran = execute_driver_statement(&context, &UNCANCELLABLE, Some(&session), &statement, 0, wait);
+        let mut refusals = 0;
+        let ran = loop {
+            let ran = execute_driver_statement(&context, &UNCANCELLABLE, Some(&session), &statement, 0, wait);
+            let refused = matches!(&ran, Err(failure) if session_busy(failure) && !outcome_unknown(failure));
+            refusals += 1;
+            let pause = context.state.timing.session_busy.limit(refusals);
+            // The last attempt needs time for its answer. An `abort` goes on for as long, unattended.
+            if !refused || started.elapsed() + pause > CONTROL_TIMEOUT * 7 / 8 {
+                break ran;
+            }
+            std::thread::sleep(pause);
+        };
         ran.map_err(|mut failure| {
             // Callers branch on the status, and one from a job lookup says nothing of `sql`.
             if outcome_unknown(&failure) && !retryable_failure(failure.status) {
@@ -635,7 +655,7 @@ fn abort(context: &ExecutionContext, session_id: &Arc<str>, wait: bool) -> &'sta
         failure.status
     );
     if outcome_unknown(&failure) {
-        // The job may yet end it, once the session finishes what it is running.
+        // The driver may yet end it, once the session has finished what it is running.
         "The driver could not confirm that the session ended; if it did not, BigQuery ends it when \
          it expires, and any open transaction keeps its locks until then,"
     } else {

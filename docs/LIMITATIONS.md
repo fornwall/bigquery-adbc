@@ -17,6 +17,10 @@
 
 - [Cancelling](QUERIES.md#cancelling) a short query can come too late, and a job can go on after the
   program has exited or the connection broke.
+- If a cancelled statement does not stop within a minute of a
+  [rollback or a close](TRANSACTIONS.md#cancelling-and-closing), its transaction can keep the tables
+  that it changed locked until BigQuery ends the session, up to a day later. The error of the rollback
+  names the session, and `CALL BQ.ABORT_SESSION('...')` with that ID ends it sooner.
 - A row over 20 MiB can be read only with
   [Storage Read](QUERIES.md#when-storage-read-is-not-available).
 - [Table statistics](METADATA.md#statistics) trail writes, as BigQuery's metadata does.

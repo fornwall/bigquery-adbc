@@ -13,9 +13,12 @@ use super::{
 use crate::cancellation::OperationCancelHandle;
 use crate::error::{JobVerdict, error, with_job_verdict};
 use crate::query::ExecutionContext;
+use crate::rest::retry::Schedule;
 use crate::test_support::cancellation::operation_at;
 use crate::test_support::errors::assert_failure;
-use crate::test_support::http::{CapturedRequest, capture_statements_responding, completed_job};
+use crate::test_support::http::{
+    CapturedRequest, capture_requests_responding, capture_statements_responding, completed_job, error_body, ok,
+};
 
 /// A status proves nothing about a control statement: a commit may have landed behind any failure
 /// without a verdict, including ones from a job lookup or a listing. A verdict settles it, unless
@@ -224,27 +227,55 @@ fn a_begin_past_its_deadline_ends_its_session() {
     );
 }
 
+/// What BigQuery says of a job that it refused because the session still ran another one (verified live).
+fn session_busy() -> serde_json::Value {
+    error_body(
+        "resourcesExceeded",
+        "Resources exceeded during query execution: Another job project:US.job_a is currently running in the session \
+         mock-session. Concurrent jobs in the same session are not allowed.",
+    )
+}
+
 /// A cancel can leave queries on their way to BigQuery, which would commit each by itself if it reached
 /// the session after the transaction ended. So nothing ends the transaction before all were answered.
+/// BigQuery then refuses its end until they have stopped, also if the refusal must be looked up because
+/// an answer was lost. It keeps a refused job, so each attempt is a new one.
 #[test]
-fn a_transaction_outlasts_a_cancelled_submission() {
+fn a_transaction_outlasts_its_cancelled_queries() {
     type End = fn(&TransactionState, &ExecutionContext);
-    let ends: [(&str, End); 3] = [
-        ("COMMIT TRANSACTION", |state, context| {
+    let ends: [(&str, usize, End); 3] = [
+        ("COMMIT TRANSACTION", 5, |state, context| {
             state.finish(context, FinishAction::Commit).unwrap();
         }),
-        ("ROLLBACK TRANSACTION", |state, context| {
+        ("ROLLBACK TRANSACTION", 5, |state, context| {
             state.finish(context, FinishAction::Rollback).unwrap();
         }),
-        ("ROLLBACK TRANSACTION", |state, context| {
+        // One more request ends the session.
+        ("ROLLBACK TRANSACTION", 6, |state, context| {
             end_released_session(context, state.release().unwrap());
         }),
     ];
-    for (sql, end) in ends {
+    for (sql, count, end) in ends {
         let (arriving, arrived) = std::sync::mpsc::channel();
-        let (endpoint, _requests) = capture_statements_responding(2, move |request| {
-            arriving.send(request.sql().to_owned()).unwrap();
-            Some(completed_job("job", json!({})))
+        let (mut step, mut job) = (0, serde_json::Value::Null);
+        let (endpoint, requests) = capture_requests_responding(count, move |request| {
+            arriving.send(request.line.clone()).unwrap();
+            if request.line.starts_with("POST") {
+                job = request.body["jobReference"].clone();
+                job["location"] = json!("US");
+            }
+            step += 1;
+            let refused = || session_busy()["error"]["errors"][0].clone();
+            Some(match step {
+                1 => return None,
+                2 => {
+                    let exists = format!("Already Exists: Job project:US.{}", job["jobId"].as_str().unwrap());
+                    (409, error_body("duplicate", &exists))
+                }
+                3 => ok(json!({"jobReference": job, "status": {"state": "DONE", "errorResult": refused()}})),
+                4 => (400, session_busy()),
+                _ => ok(json!({"jobReference": job, "status": {"state": "DONE"}})),
+            })
         });
         let context = ExecutionContext::for_test(&endpoint);
         let (cancellation, operation) = operation_at(&context.runtime, &endpoint);
@@ -269,9 +300,55 @@ fn a_transaction_outlasts_a_cancelled_submission() {
                 assert!(early.is_err(), "{early:?} overtook a query");
                 answer.send(()).unwrap();
             }
-            assert_eq!(arrived.recv().unwrap(), sql);
         });
+        let requests = requests.served(count);
+        let attempts = [0, 1, 3, 4].map(|index| {
+            assert_eq!(requests[index].sql(), sql);
+            &requests[index].body["jobReference"]["jobId"]
+        });
+        assert_eq!(attempts[0], attempts[1]);
+        assert!(attempts[1] != attempts[2] && attempts[2] != attempts[3], "{attempts:?}");
     }
+}
+
+/// A query that does not stop in time keeps its transaction from ending. BigQuery's refusal proves that
+/// nothing was committed.
+#[test]
+fn a_transaction_that_cannot_end_was_not_committed() {
+    let (endpoint, requests) = capture_requests_responding(3, |_| Some((400, session_busy())));
+    let mut context = ExecutionContext::for_test(&endpoint);
+    // The next attempt would come too late.
+    let pause = Duration::from_secs(3600);
+    Arc::get_mut(&mut context.state).unwrap().timing.session_busy = Schedule::new(pause, pause, 1);
+    let state = active_state();
+
+    let failure = state.finish(&context, FinishAction::Commit).unwrap_err();
+    assert_failure(
+        &failure,
+        Status::InvalidArguments,
+        &["is currently running in the session"],
+    );
+    assert!(
+        !failure.message.contains("whether the transaction was committed"),
+        "{failure}"
+    );
+    assert!(is_open_in(&state, "session"));
+
+    let failure = state.finish(&context, FinishAction::Rollback).unwrap_err();
+    let expected = [
+        "is currently running in the session",
+        "The driver could not end the session",
+    ];
+    assert_failure(&failure, Status::InvalidArguments, &expected);
+    let sent = requests.served(3);
+    assert_eq!(
+        sent.iter().map(CapturedRequest::sql).collect::<Vec<_>>(),
+        [
+            "COMMIT TRANSACTION",
+            "ROLLBACK TRANSACTION",
+            "CALL BQ.ABORT_SESSION(\"session\")"
+        ]
+    );
 }
 
 /// A caller that was told of the timeout checks the data, so no `COMMIT` may follow then.

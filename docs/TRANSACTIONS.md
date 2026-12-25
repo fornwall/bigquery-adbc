@@ -19,7 +19,7 @@ on, and `adbc.connection.autocommit` changes it.
 ## What BigQuery allows
 
 BigQuery transactions cover `SELECT` and DML. Inside one, BigQuery refuses to create, alter or drop
-permanent tables. [Bulk ingest](INGEST.md) and dbt's
+permanent tables, and runs one statement at a time. [Bulk ingest](INGEST.md) and dbt's
 [mutating operations](DBT.md#statement-operations) do not go through SQL and return `INVALID_STATE`
 unless autocommit is on.
 
@@ -74,8 +74,10 @@ returns `IO` or `TIMEOUT` and its outcome is unknown. Check the data before you 
   ends after a minute. If the job does start a session later, the driver ends it.
 - A commit, a rollback and a later `BEGIN` cannot be cancelled. They wait up to a minute for
   BigQuery, plus up to ten seconds to clean up.
-- If you cancelled a statement before BigQuery answered its submission, a commit, a rollback or a
-  close first waits for that answer. BigQuery would commit a statement by itself if it arrived after
-  the transaction had ended.
+- After you cancel a statement, a commit, a rollback or a close waits until BigQuery has stopped it,
+  which took 10 to 20 seconds when we tried it. BigQuery does not end a transaction in which a
+  statement still runs, and it would commit a statement by itself that arrived after the end. If the
+  statement does not stop within a minute, the commit fails and can be repeated. After a rollback or
+  a close, the [tables can stay locked](LIMITATIONS.md#known-problems).
 - Closing the connection rolls back and ends the session. A statement that outlives its connection
   returns `INVALID_STATE`.

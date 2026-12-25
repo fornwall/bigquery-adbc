@@ -117,6 +117,7 @@ Option names that start with `adbc.bigquery.sql.`
 | Session | Created with the first `BEGIN`, in the default dataset's location if known | Created separately |
 | `COMMIT` or `ROLLBACK` in SQL | [Recognized](TRANSACTIONS.md#when-something-fails) | Undefined when mixed with ADBC's calls |
 | Isolation level | Accepts default and snapshot | Refuses the option |
+| Commit or rollback while a cancelled statement still runs | [Waits](TRANSACTIONS.md#cancelling-and-closing) until BigQuery has stopped it | Returns BigQuery's refusal, and can be repeated |
 | Closing a connection | Rolls back and ends the session. Remaining statements fail. | Leaves the session to expire |
 | `create_session` with autocommit off | `INVALID_STATE` before any request | HTTP 400 from BigQuery |
 | Setting autocommit to its current value | Does nothing | `INVALID_STATE` |

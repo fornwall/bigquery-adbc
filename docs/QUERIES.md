@@ -108,7 +108,7 @@ cursor.execute("SELECT day, SUM(amount) AS total FROM my_dataset.sales GROUP BY 
 
 Cancel from another thread with `cursor.adbc_cancel()`, or with Ctrl-C while a Python call is
 waiting. The interrupted call returns `CANCELLED`, and the driver asks BigQuery to cancel the job in
-the background.
+the background. The [end of a transaction](TRANSACTIONS.md#cancelling-and-closing) waits for that.
 
 The driver can only cancel a job once BigQuery has answered its submission, which takes up to ten
 seconds for an ordinary query. If you cancel earlier, the submission first finishes in the
