@@ -153,7 +153,7 @@ fn a_cancel_uses_refreshed_credentials() {
 }
 
 /// The window opens at the first failure and any answer closes it, so only failures with no answer
-/// between them use it up. A failure that retrying cannot help ends the wait unchanged.
+/// between them use it up. A failure that retrying cannot help ends the wait at once.
 #[test]
 fn a_wait_outage_counts_consecutive_failures() {
     use tokio::time::{Instant, advance};
@@ -190,7 +190,7 @@ fn a_wait_outage_counts_consecutive_failures() {
 
         let denied = crate::error::error("denied", Status::Unauthorized);
         let denied = waiting.outlast(denied, &job, Instant::now()).unwrap_err();
-        assert_eq!(denied.message, "denied");
+        assert_eq!(denied.message, "denied; check the job before running it again");
 
         // Requests that hang spend the window inside one round, which it opened with, and
         // the error says how long that took. Without an operation, no job is cancelled.

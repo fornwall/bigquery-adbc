@@ -7,12 +7,12 @@
 
 use std::time::Duration;
 
-use adbc_core::error::{Error, Result, Status};
+use adbc_core::error::{Result, Status};
 use tokio::time::Instant;
 
 use crate::diag::diag;
-use crate::error::{failure_reason, invalid_data, query_error, with_job_link, with_remedy};
-use crate::rest::jobs::{JobReference, may_have_run};
+use crate::error::{failure_reason, invalid_data, query_error, with_job_link};
+use crate::rest::jobs::{JobReference, may_have_run, undecided};
 use crate::rest::json::decode_message;
 use crate::rest::retry::retryable_failure;
 
@@ -85,7 +85,7 @@ impl Execution<'_> {
                         };
                         // Waiting cannot fix a denial, a malformed request or a missing job.
                         if !retryable_failure(failure.status) {
-                            return Err(undecided(failure));
+                            return Err(undecided(failure).into());
                         }
                         if running {
                             // The job's end bounds this wait.
@@ -158,7 +158,7 @@ impl Execution<'_> {
             JobOutcome::Succeeded(_) => Ok(()),
             JobOutcome::Running | JobOutcome::Unverified => {
                 let what = "BigQuery reported errors, but not whether the query failed";
-                Err(undecided(query_error(what, Some(reference), &response.errors)))
+                Err(undecided(query_error(what, Some(reference), &response.errors)).into())
             }
         }
     }
@@ -227,11 +227,6 @@ impl Execution<'_> {
         job.job_reference = Some(reference);
         Ok(job)
     }
-}
-
-/// `failure` ended the wait for a job that BigQuery accepted, and says nothing about what the job did.
-fn undecided(failure: Error) -> QueryFailure {
-    with_remedy(failure, "check the job before running it again").into()
 }
 
 /// Whether reading the results of a job proven successful could add nothing the caller needs, so

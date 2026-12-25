@@ -6,7 +6,7 @@
 
 use std::time::Duration;
 
-use adbc_core::error::Result;
+use adbc_core::error::{Error, Result};
 
 use crate::cancellation::{Operation, UNCANCELLABLE};
 use crate::error::{failure_reason, job_name, with_remedy};
@@ -57,7 +57,7 @@ impl WaitOutage {
     }
 
     /// Lets the wait for `job` continue past `failure`, or returns the failure that ends it. Only
-    /// a retryable failure can be outlasted, and once it cannot, the error says the job's outcome
+    /// a retryable failure can be outlasted. The error that ends the wait says the job's outcome
     /// is unknown: ending the wait cancels an unfinished job, but that request can fail too.
     ///
     /// An outage opens at `round_started`, when the failed requests began, since requests that
@@ -65,12 +65,12 @@ impl WaitOutage {
     /// run over by one round.
     pub(crate) fn outlast(
         &mut self,
-        failure: adbc_core::error::Error,
+        failure: Error,
         job: &JobReference,
         round_started: tokio::time::Instant,
     ) -> Result<()> {
         if !retryable_failure(failure.status) {
-            return Err(failure);
+            return Err(undecided(failure));
         }
         let waited = self.since.get_or_insert(round_started).elapsed();
         if waited < self.limit {
@@ -91,6 +91,11 @@ impl WaitOutage {
             ),
         ))
     }
+}
+
+/// `failure` ended the wait for a job that BigQuery accepted, and says nothing about what the job did.
+pub(crate) fn undecided(failure: Error) -> Error {
+    with_remedy(failure, "check the job before running it again")
 }
 
 /// BigQuery's job collection.

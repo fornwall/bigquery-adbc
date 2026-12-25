@@ -485,9 +485,9 @@ fn a_failed_replace_warns_about_the_old_rows() {
 /// end it: queued behind a busy reservation it would otherwise hold the statement forever. It
 /// carries a job timeout of the driver's own, which no option named in the failure can change,
 /// and the failure says the new rows went uncommitted, ahead of the job's console link once the
-/// job is known.
+/// job is known. The old rows may be gone unless BigQuery says that the job failed.
 #[test]
-fn a_stopped_truncate_commits_nothing() {
+fn a_failed_truncate_commits_nothing() {
     let stopped = json!({
         "reason": "stopped",
         "message": "Job execution was cancelled: Job timed out after 600 sec"
@@ -495,16 +495,27 @@ fn a_stopped_truncate_commits_nothing() {
     let job = json!({"projectId": "billing-project", "jobId": "job-1", "location": "EU"});
     let link = " (Query: https://console.cloud.google.com/bigquery?project=billing-project\
                 &j=bq:EU:job-1&page=queryresults)";
-    for (answers, ending) in [
-        (vec![(499, json!({"error": {"errors": [stopped]}}))], ""),
+    let accepted = ok(json!({"jobComplete": false, "jobReference": job}));
+    let denied = (403, error_body("accessDenied", "Access Denied"));
+    for (answers, status, may_be_empty, ending) in [
+        (
+            vec![(499, json!({"error": {"errors": [stopped]}}))],
+            Status::Timeout,
+            true,
+            "",
+        ),
         (
             vec![
-                ok(json!({"jobComplete": false, "jobReference": job})),
+                accepted.clone(),
                 ok(json!({"jobComplete": true, "jobReference": job, "errors": [stopped]})),
                 ok(json!({"jobReference": job, "status": {"state": "DONE", "errorResult": stopped}})),
             ],
+            Status::Timeout,
+            false,
             link,
         ),
+        // Neither the results nor the job can be read.
+        (vec![accepted, denied.clone(), denied], Status::Unauthorized, true, link),
     ] {
         let (outcome, requests, storage) = ingest_against_mocks(
             [vec![matching_table()], answers].concat(),
@@ -515,13 +526,12 @@ fn a_stopped_truncate_commits_nothing() {
         let failure = outcome.unwrap_err();
         assert_failure(
             &failure,
-            Status::Timeout,
-            &[
-                "failed to empty BigQuery ingest target project.dataset.events",
-                "BigQuery may still have emptied project.dataset.events",
-                "none of this ingest's rows were committed",
-            ],
+            status,
+            &["failed to empty BigQuery ingest target project.dataset.events"],
         );
+        let warning =
+            "; BigQuery may still have emptied project.dataset.events, in which case its previous rows are gone";
+        assert_eq!(failure.message.contains(warning), may_be_empty, "{failure}");
         assert!(
             failure
                 .message

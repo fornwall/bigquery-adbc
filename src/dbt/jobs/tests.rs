@@ -13,14 +13,15 @@ use crate::options::BigQueryStatementOption as Key;
 use crate::rest::client::RestClient;
 use crate::rest::jobs::JobReference;
 use crate::rest::retry::MAX_ATTEMPTS;
-use crate::runtime::SharedRuntime;
+use crate::runtime::{SharedRuntime, new_runtime};
 use crate::test_support::UNREACHABLE_ENDPOINT;
 use crate::test_support::arrow::ipc_schema;
 use crate::test_support::cancellation::{job_client, operation_at};
 use crate::test_support::driver::{test_connection_at, unlocated_connection_at};
 use crate::test_support::errors::{assert_detail, assert_failure};
 use crate::test_support::http::{
-    CapturedRequest, CapturedServer, capture_requests, capture_requests_responding, error_body, ok,
+    CapturedRequest, CapturedServer, capture_requests, capture_requests_gated, capture_requests_responding, error_body,
+    ok,
 };
 use crate::test_support::options::set_option;
 use crate::{BigQueryConnection, BigQueryStatement};
@@ -126,14 +127,26 @@ fn a_wait_outlasts_failed_polls_and_leaves_the_job_alone() {
     assert_eq!(server.stop().len(), staged, "the finished job was cancelled");
 }
 
+/// BigQuery accepted the job, and may have written its rows.
 #[test]
-fn a_failed_wait_links_its_job() {
+fn a_failed_wait_says_to_check_its_job() {
     let unavailable = (503, error_body("backendError", "unavailable"));
     for (polls, status, reported) in [
         (
             vec![(403, error_body("accessDenied", "denied"))],
             Status::Unauthorized,
-            "accessDenied: denied (HTTP 403)",
+            "accessDenied: denied (HTTP 403); check the job before running it again (Query: ",
+        ),
+        // Not a cancel by the caller.
+        (
+            vec![(499, error_body("stopped", "gone"))],
+            Status::Cancelled,
+            "stopped: gone (HTTP 499); check the job before running it again (Query: ",
+        ),
+        (
+            vec![ok(json!([]))],
+            Status::InvalidData,
+            "unexpected JSON structure; check the job before running it again (Query: ",
         ),
         (
             vec![unavailable; MAX_ATTEMPTS as usize],
@@ -161,6 +174,25 @@ fn a_failed_wait_links_its_job() {
     }
 }
 
+/// A cancel during a poll stops the job, so there is nothing to check.
+#[test]
+fn a_cancelled_wait_only_says_that() {
+    let (cancel_endpoint, cancels) = capture_requests(vec![ok(json!({}))]);
+    let runtime = new_runtime().unwrap();
+    let (cancellation, operation) = operation_at(&runtime, &cancel_endpoint);
+    let (endpoint, polls) = capture_requests_gated(vec![ok(json!({}))], move || {
+        OperationCancelHandle(cancellation).try_cancel().unwrap();
+        true
+    });
+
+    let running = json!({"state": "RUNNING"});
+    let failure = wait(&runtime, &RestClient::for_test(&endpoint), &operation, &running).unwrap_err();
+
+    assert_failure(&failure, Status::Cancelled, &["operation was cancelled (Query: "]);
+    polls.served(1);
+    cancels.served(1);
+}
+
 #[test]
 fn a_completed_job_reports_its_authoritative_error_first() {
     let (runtime, client) = job_client(UNREACHABLE_ENDPOINT);
@@ -180,7 +212,7 @@ fn a_completed_job_reports_its_authoritative_error_first() {
         &failure,
         Status::Cancelled,
         &[
-            "stopped: primary failure; invalidQuery: secondary failure",
+            "stopped: primary failure; invalidQuery: secondary failure (Query: ",
             "j=bq:EU:job-1",
         ],
     );

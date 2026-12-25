@@ -13,7 +13,7 @@ use crate::error::{invalid_data, job_error, job_name, with_job_link, with_remedy
 use crate::options::BigQueryDatabaseOption;
 use crate::query::{QualifiedTableName, StatementQueryOptions};
 use crate::rest::client::RestClient;
-use crate::rest::jobs::{JobReference, may_still_run, next_identity};
+use crate::rest::jobs::{JobReference, may_still_run, next_identity, undecided};
 use crate::rest::json::{decode_message, messages};
 use crate::rest::model::{JobOptions, JobStatus};
 use crate::rest::retry::Schedule;
@@ -190,9 +190,13 @@ async fn wait_for_job(
         match client.poll_job(operation, reference, what).await {
             Ok(body) => {
                 outage.end();
-                job = decode_polled_job(&body, reference, what)?;
+                job = decode_polled_job(&body, reference, what).map_err(undecided)?;
             }
-            Err(failure) => outage.outlast(failure, reference, started)?,
+            Err(failure) => {
+                // The caller's own cancel needs no advice to check the job.
+                operation.check()?;
+                outage.outlast(failure, reference, started)?;
+            }
         }
     }
 }

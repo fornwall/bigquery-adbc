@@ -245,7 +245,7 @@ pub(crate) fn failure_reason(failure: &Error) -> Option<&str> {
     std::str::from_utf8(detail(failure, DETAIL_REASON)?).ok()
 }
 
-fn detail<'a>(failure: &'a Error, key: &str) -> Option<&'a [u8]> {
+pub(crate) fn detail<'a>(failure: &'a Error, key: &str) -> Option<&'a [u8]> {
     let mut details = failure.details.iter().flatten();
     details.find_map(|(found, value)| (found == key).then_some(value.as_slice()))
 }

@@ -14,7 +14,7 @@ use arrow_schema::{Schema, SchemaRef};
 
 use crate::cancellation::{Operation, UNCANCELLABLE};
 use crate::connection::Namespace;
-use crate::error::{error, invalid_state, not_found, with_remedy};
+use crate::error::{DETAIL_JOB_ID, detail, error, invalid_state, job_verdict, not_found, with_remedy};
 use crate::identifiers::{ProjectIdentifier, write_quoted_identifier};
 use crate::query::{ExecutionContext, execute_driver_statement};
 use crate::rest::client::RestClient;
@@ -341,8 +341,9 @@ impl<'a> Target<'a> {
     /// Runs a statement that empties or replaces the target, as `verb` and `done` say. One that no
     /// cancel can stop carries [`UNCANCELLABLE_DDL_TIMEOUT_MS`].
     ///
-    /// Once it was sent, a cancel or a lost answer leaves open whether the target is untouched. A
-    /// cancel that came before changed nothing, and says nothing more.
+    /// Once it was sent, a cancel or a lost answer leaves open whether the target is untouched, and so
+    /// does any failure that names its job without a verdict on it. A cancel that came before changed
+    /// nothing, and says nothing more.
     fn run_ddl(&self, operation: &Operation, statement: &str, (verb, done): (&str, &str)) -> Result<()> {
         let Self { context, table, .. } = self;
         let labelled = |mut source: adbc_core::error::Error| {
@@ -364,7 +365,8 @@ impl<'a> Target<'a> {
         )
         .map_err(|source| {
             let failure = labelled(source);
-            if !without_verdict(failure.status) {
+            let accepted = detail(&failure, DETAIL_JOB_ID).is_some();
+            if job_verdict(&failure).is_some() || !(accepted || without_verdict(failure.status)) {
                 return failure;
             }
             with_remedy(

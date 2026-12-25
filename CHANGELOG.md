@@ -40,8 +40,11 @@ Release notes for bigquery-adbc. The project is experimental and releases may br
   slept, returns an error. The driver used to send it again, which could run it twice.
 - If a finished query comes with errors or warnings and the driver cannot check whether the query
   failed, the message says so. It used to say that the query failed.
-- If the driver cannot read the results of a query that BigQuery accepted, the error says to check the
-  job before running the query again.
+- If the driver cannot find out how a query, dbt seed or table copy that BigQuery accepted ended, the
+  error says to check the job before running it again.
+- If BigQuery accepted the statement with which a `replace` ingest empties or replaces its table, but
+  the driver cannot find out how it ended, the error says that the old rows may be gone. It no longer
+  says so if BigQuery reports that the statement failed.
 - A cancelled query is not sent again. After a broken connection the driver used to send it once more
   to find its job, which started the query if BigQuery had never received it.
 - After you cancel a statement, a commit, a rollback or a close waits until BigQuery has stopped it.
