@@ -749,7 +749,7 @@ fn an_ingest_has_its_connection_to_itself() {
         let (runtime, clients) = (runtime.clone(), clients.clone());
         async move {
             gate.0.notified().await;
-            let client = clients.storage_client(&runtime).await.unwrap();
+            let mut client = clients.storage_client(&runtime).await.unwrap();
             let creating = client.create_pending_stream(TABLE);
             let created = tokio::time::timeout(Duration::from_secs(10), creating).await;
             gate.1.notify_one();
@@ -772,7 +772,7 @@ fn an_ingest_has_its_connection_to_itself() {
         validate_ingest(*context, &target_options(Create), &schema)
     })
     .unwrap();
-    let next = runtime.block_on(clients.storage_client(&runtime)).unwrap();
+    let mut next = runtime.block_on(clients.storage_client(&runtime)).unwrap();
     runtime.block_on(next.create_pending_stream(TABLE)).unwrap();
     assert_eq!(storage.connections(), 2);
 }

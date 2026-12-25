@@ -88,11 +88,11 @@ pub(crate) fn reader(
     }
     let project = &job_reference.project_id;
     let (client, session) = runtime.block_on(async {
-        let client = operation
+        let mut client = operation
             .wait(clients.storage_client(runtime))
             .await?
             .map_err(Refused)?;
-        let session = create_read_session(&client, clients, operation, project, destination, max_streams).await?;
+        let session = create_read_session(&mut client, clients, operation, project, destination, max_streams).await?;
         Ok::<_, Unopened>((client, session))
     })?;
     // Without a stream there is nothing to read, which REST reports for less work. One too many
@@ -120,7 +120,7 @@ pub(crate) fn reader(
 }
 
 async fn create_read_session(
-    client: &StorageClient,
+    client: &mut StorageClient,
     clients: &ClientState,
     operation: &Operation,
     project: &str,
@@ -136,7 +136,11 @@ async fn create_read_session(
     // A repeated create at worst abandons a session, which expires unbilled, and a lost one would
     // fail a query that already finished.
     let creating = retrying(
-        || client.create_read_session(project, &table, destination.job_end, max_streams),
+        async || {
+            client
+                .create_read_session(project, &table, destination.job_end, max_streams)
+                .await
+        },
         async |retries, source| lasting_refusal(source).is_none() && retries.again(source).await,
     );
     operation.wait(creating).await?.map_err(|source| {

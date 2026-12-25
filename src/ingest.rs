@@ -138,7 +138,7 @@ pub(crate) fn execute_ingest(
                 .map_err(|failure| with_remedy(failure, "none of this ingest's rows were committed"))?;
             emptied = true;
         }
-        let Some(stream) = stream else { return Ok(0) };
+        let Some(mut stream) = stream else { return Ok(0) };
         let rows = runtime.block_on(stream.commit(operation))?;
         context.execution.state.keep_storage_client(stream.client);
         Ok(rows)

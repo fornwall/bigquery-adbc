@@ -70,7 +70,7 @@ fn calls_for_a_table_with_a_non_ascii_name_are_routed() {
         let (mock, client, cancellation) = mock(MockPlan::default()).await;
         let operation = cancellation.begin();
         let table = "projects/p/datasets/d/tables/naïve table";
-        let stream = upload_one_row(client, &operation, table).await.ok().unwrap();
+        let mut stream = upload_one_row(client, &operation, table).await.ok().unwrap();
         assert_eq!(stream.commit(&operation).await.ok(), Some(1));
         mock.headers("x-goog-request-params")
     });
@@ -209,7 +209,7 @@ fn a_cancel_ends_the_wait_for_another_attempt() {
     block_on_paused_clock(async {
         let (mock, client, cancellation) = mock(unanswered).await;
         let operation = cancellation.begin();
-        let stream = upload_one_row(client, &operation, TABLE).await.ok().unwrap();
+        let mut stream = upload_one_row(client, &operation, TABLE).await.ok().unwrap();
         let cancelling = async {
             while mock.calls("BatchCommitWriteStreams") == 0 {
                 passing(1).await;

@@ -7,7 +7,7 @@
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use adbc_core::error::Result as AdbcResult;
 use bytes::{Buf as _, Bytes, BytesMut};
@@ -29,6 +29,10 @@ use crate::rest::client::http_builder;
 /// `ReadRows` stream delivers some 35 MB/s, which this sustains at round trips of 200 ms.
 const CALL_WINDOW: u32 = 8 << 20;
 const CONNECTION_WINDOW: u32 = 32 << 20;
+
+/// How long a call waits for an answer on a connection that was idle. BigQuery answers within a
+/// second, while the pings take 55 s to find out that a connection is dead.
+pub(super) const REUSE_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// The largest message a call accepts. `ReadRows` sends up to 128 MB of rows in one.
 pub(super) const MESSAGE_LIMIT: usize = 256 << 20;
@@ -92,8 +96,12 @@ impl From<prost::DecodeError> for RpcError {
 pub(crate) struct StorageClient {
     http: reqwest::Client,
     pub(super) endpoint: String,
+    /// The host to connect to, if it is not the one that `endpoint` names.
+    private_host: Option<String>,
     credentials: Credentials,
     user_agent: HeaderValue,
+    /// Since when an earlier result or ingest has left the connection idle. See [`Self::unary`].
+    pub(crate) idle_since: Option<SystemTime>,
 }
 
 impl StorageClient {
@@ -116,28 +124,19 @@ impl StorageClient {
         credentials: Credentials,
         user_agent: &str,
     ) -> AdbcResult<Self> {
-        let mut http = http_builder()
-            .http2_prior_knowledge()
-            .http2_initial_stream_window_size(CALL_WINDOW)
-            .http2_initial_connection_window_size(CONNECTION_WINDOW);
-        if endpoint.starts_with("http://") {
-            // A forwarding proxy speaks HTTP/1.1 and cannot carry cleartext gRPC.
-            http = http.no_proxy();
-        }
-        if let Some(host) = private_host {
-            // A proxy would resolve the name in the request itself, and miss the private host.
-            http = http.no_proxy().dns_resolver(Arc::new(AddressesOf(host)));
-        }
+        let http = http_client(&endpoint, private_host.clone()).map_err(|source| {
+            driver_defect(format_args!(
+                "failed to initialize the BigQuery Storage HTTP client: {source}"
+            ))
+        })?;
         Ok(Self {
-            http: http.build().map_err(|source| {
-                driver_defect(format_args!(
-                    "failed to initialize the BigQuery Storage HTTP client: {source}"
-                ))
-            })?,
+            http,
             endpoint,
+            private_host,
             credentials,
             user_agent: HeaderValue::from_str(user_agent)
                 .map_err(|_| driver_defect(format_args!("the BigQuery Storage user agent is not a header value")))?,
+            idle_since: None,
         })
     }
 
@@ -189,22 +188,57 @@ impl StorageClient {
         })
     }
 
-    /// Makes a call with one request and one response. It has no time limit: see
-    /// [`super::retrying`].
-    pub(super) async fn unary<T: Message + Default>(
-        &self,
+    /// Makes a call with one request and one response, which the caller decodes, so that all share
+    /// this code. It has no time limit: see [`super::retrying`].
+    ///
+    /// A connection that was idle can have died unnoticed. If it brings no answer soon, the call is
+    /// made again on a new one. That does no harm, since a result or an ingest first creates a session
+    /// or a stream.
+    pub(super) async fn unary(
+        &mut self,
         method: &str,
         routing: (&str, &str),
         request: &Fields,
-    ) -> Result<T, RpcError> {
-        let request = framed(request, 0).into();
-        let mut responses = self.call(method, routing, request, Duration::MAX).await?;
-        let response = responses.message().await?.ok_or(RpcError::Malformed)?;
-        match responses.message().await? {
-            None => Ok(T::decode(response)?),
-            Some(_) => Err(RpcError::Malformed),
+    ) -> Result<Bytes, RpcError> {
+        let request = framed(request, 0);
+        loop {
+            let was_idle = self.idle_since.take().is_some();
+            let silence = if was_idle { REUSE_TIMEOUT } else { Duration::MAX };
+            let answer = async {
+                let mut responses = self.call(method, routing, request.clone().into(), silence).await?;
+                let response = responses.message().await?.ok_or(RpcError::Malformed)?;
+                match responses.message().await? {
+                    None => Ok(response),
+                    Some(_) => Err(RpcError::Malformed),
+                }
+            };
+            match answer.await {
+                Err(RpcError::Timeout(_)) => {
+                    // This cannot fail, as it did not the first time.
+                    if let Ok(http) = http_client(&self.endpoint, self.private_host.clone()) {
+                        self.http = http;
+                    }
+                }
+                answer => return answer,
+            }
         }
     }
+}
+
+fn http_client(endpoint: &str, private_host: Option<String>) -> reqwest::Result<reqwest::Client> {
+    let mut http = http_builder()
+        .http2_prior_knowledge()
+        .http2_initial_stream_window_size(CALL_WINDOW)
+        .http2_initial_connection_window_size(CONNECTION_WINDOW);
+    if endpoint.starts_with("http://") {
+        // A forwarding proxy speaks HTTP/1.1 and cannot carry cleartext gRPC.
+        http = http.no_proxy();
+    }
+    if let Some(host) = private_host {
+        // A proxy would resolve the name in the request itself, and miss the private host.
+        http = http.no_proxy().dns_resolver(Arc::new(AddressesOf(host)));
+    }
+    http.build()
 }
 
 /// The URL that requests to `endpoint` name, and the host to connect to if it is another one.

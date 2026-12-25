@@ -5,10 +5,10 @@
 //! service's errors. What to do about a failure is up to the callers, `crate::storage_read` and
 //! `crate::ingest::write`. They share [`retrying`] and [`Retries`].
 
-use std::future::Future;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bytes::Bytes;
+use prost::Message as _;
 use tokio::sync::mpsc;
 use tokio::time::Instant;
 
@@ -39,7 +39,7 @@ impl StorageClient {
     /// Opens a session that reads `table`, as it was at `snapshot` or as it is now, in at most
     /// `max_stream_count` streams. `project` is billed.
     pub(crate) async fn create_read_session(
-        &self,
+        &mut self,
         project: &str,
         table: &str,
         snapshot: Option<SystemTime>,
@@ -64,7 +64,8 @@ impl StorageClient {
             .bytes(2, session)
             .int(3, max_stream_count.into());
         let routing = ("read_session.table", table);
-        self.unary("BigQueryRead/CreateReadSession", routing, &request).await
+        let session = self.unary("BigQueryRead/CreateReadSession", routing, &request);
+        Ok(ReadSession::decode(session.await?)?)
     }
 
     /// Reads a stream of a session from row `offset`, as [`ReadRowsResponse`]s.
@@ -81,13 +82,13 @@ impl StorageClient {
     }
 
     /// Creates a stream whose rows stay invisible until it is committed, and returns its name.
-    pub(crate) async fn create_pending_stream(&self, table: &str) -> Result<String> {
+    pub(crate) async fn create_pending_stream(&mut self, table: &str) -> Result<String> {
         const PENDING: i64 = 2;
         let request = Fields::default()
             .bytes(1, table)
             .bytes(2, Fields::default().int(2, PENDING));
-        self.unary("BigQueryWrite/CreateWriteStream", ("parent", table), &request)
-            .await
+        let name = self.unary("BigQueryWrite/CreateWriteStream", ("parent", table), &request);
+        Ok(String::decode(name.await?)?)
     }
 
     /// Starts a call that appends to `stream`, with its first append. Later ones inherit its stream
@@ -111,21 +112,21 @@ impl StorageClient {
     }
 
     /// Ends a stream, and returns how many rows it holds.
-    pub(crate) async fn finalize_write_stream(&self, stream: &str) -> Result<i64> {
+    pub(crate) async fn finalize_write_stream(&mut self, stream: &str) -> Result<i64> {
         let request = Fields::default().bytes(1, stream);
-        self.unary("BigQueryWrite/FinalizeWriteStream", ("name", stream), &request)
-            .await
+        let rows = self.unary("BigQueryWrite/FinalizeWriteStream", ("name", stream), &request);
+        Ok(i64::decode(rows.await?)?)
     }
 
     /// Makes the rows of a finalized pending stream visible in `table`.
     pub(crate) async fn commit_write_stream(
-        &self,
+        &mut self,
         table: &str,
         stream: &str,
     ) -> Result<BatchCommitWriteStreamsResponse> {
         let request = Fields::default().bytes(1, table).bytes(2, stream);
-        self.unary("BigQueryWrite/BatchCommitWriteStreams", ("parent", table), &request)
-            .await
+        let outcome = self.unary("BigQueryWrite/BatchCommitWriteStreams", ("parent", table), &request);
+        Ok(BatchCommitWriteStreamsResponse::decode(outcome.await?)?)
     }
 }
 
@@ -198,33 +199,29 @@ impl Retries {
 
 /// Makes a call with a single response until it succeeds or fails for good, for at most
 /// [`RETRY_TIME`]. `again` is [`Retries::again`], or adds a condition to it.
-pub(crate) async fn retrying<T, Fut>(
-    mut call: impl FnMut() -> Fut,
+pub(crate) async fn retrying<T>(
+    mut call: impl AsyncFnMut() -> Result<T>,
     mut again: impl AsyncFnMut(&mut Retries, &RpcError) -> bool,
-) -> Result<T>
-where
-    Fut: Future<Output = Result<T>>,
-{
+) -> Result<T> {
+    let mut last = None;
     let attempts = async {
         let mut retries = Retries::start();
         loop {
             match call().await {
-                Err(source) if again(&mut retries, &source).await => {}
+                Err(source) if again(&mut retries, &source).await => last = Some(source),
                 outcome => return outcome,
             }
         }
     };
-    tokio::time::timeout(RETRY_TIME, attempts)
-        .await
-        .unwrap_or(Err(RpcError::Timeout(RETRY_TIME)))
+    let outcome = tokio::time::timeout(RETRY_TIME, attempts).await;
+    // Why an attempt failed says more than that the time ran out during the next one.
+    outcome.unwrap_or_else(|_| Err(last.unwrap_or(RpcError::Timeout(RETRY_TIME))))
 }
 
 /// Reads a call's response body, and decodes its messages as every response that has more than one
 /// field. Returns the size of the largest Arrow payload.
 #[cfg(feature = "internals")]
 pub(crate) async fn read_every_response(body: Vec<u8>) -> usize {
-    use prost::Message as _;
-
     let mut responses = Responses::new(body.into(), READ_TIMEOUT);
     let mut largest = 0;
     while let Ok(Some(message)) = responses.message().await {

@@ -1,9 +1,9 @@
+use std::cell::Cell;
 use std::sync::Arc;
 
 use http::{HeaderMap, StatusCode};
-use prost::Message as _;
 
-use super::transport::{destination, http_status};
+use super::transport::{REUSE_TIMEOUT, destination, http_status};
 use super::*;
 use crate::clients::test_config;
 use crate::config::{ClientConfiguration, Credentials};
@@ -11,10 +11,10 @@ use crate::lock;
 use crate::options::AuthenticationType;
 use crate::runtime::new_runtime;
 use crate::test_support::credentials::{TEST_CERTIFICATE, TEST_PRIVATE_KEY};
-use crate::test_support::grpc::{BodyStep, MockPlan, ScriptedBody, StorageMock, answer_calls, frame, pb};
+use crate::test_support::grpc::{BodyStep, Gate, MockPlan, ScriptedBody, StorageMock, answer_calls, frame, pb};
 use crate::test_support::http::{loopback_listener, mock_listener};
-use crate::test_support::paused_runtime;
 use crate::test_support::proxy::assert_bypasses_proxies;
+use crate::test_support::{block_on_paused_clock, paused_runtime};
 
 const TABLE: &str = "projects/p/datasets/d/tables/t";
 const SILENCE: Duration = Duration::from_secs(7);
@@ -343,13 +343,47 @@ fn a_unary_call_is_repeated_until_a_verdict() {
 }
 
 /// Nothing cancels a commit under way, so a service that never answers must not hold it for ever.
+/// The answer to an earlier attempt, if there was one, is the better reason.
 #[test]
 fn an_unanswered_unary_call_times_out() {
-    paused_runtime().block_on(async {
-        let started = Instant::now();
-        let outcome = retrying(std::future::pending::<Result<()>>, Retries::again).await;
-        assert!(matches!(outcome, Err(RpcError::Timeout(RETRY_TIME))));
-        assert_eq!(started.elapsed(), RETRY_TIME);
+    for answer in [None, Some(Code::Unavailable)] {
+        paused_runtime().block_on(async {
+            let started = Instant::now();
+            let first = Cell::new(answer);
+            let call = async || match first.take() {
+                Some(code) => Err::<(), _>(RpcError::Status(Status::new(code, ""))),
+                None => std::future::pending().await,
+            };
+            let failure = retrying(call, Retries::again).await.unwrap_err();
+            assert_eq!(failure.code(), answer, "{failure:?}");
+            assert!(answer.is_some() || matches!(failure, RpcError::Timeout(RETRY_TIME)));
+            assert_eq!(started.elapsed(), RETRY_TIME);
+        });
+    }
+}
+
+/// The connection of an earlier result can have died unnoticed.
+#[test]
+fn a_call_moves_from_an_idle_connection_that_does_not_answer() {
+    block_on_paused_clock(async {
+        let arrivals = Gate::default();
+        let mock = StorageMock::serving(MockPlan {
+            call_gate: Some(("CreateWriteStream", arrivals.clone())),
+            ..MockPlan::default()
+        });
+        let mut client = client(mock.endpoint());
+        client.idle_since = Some(SystemTime::now());
+        let unanswered = async {
+            arrivals.0.notified().await;
+            assert_eq!(mock.connections(), 1);
+            tokio::time::advance(REUSE_TIMEOUT).await;
+            arrivals.0.notified().await;
+            assert_eq!(mock.connections(), 2);
+        };
+        tokio::select! {
+            outcome = client.create_pending_stream(TABLE) => panic!("{outcome:?}"),
+            () = unanswered => {}
+        }
     });
 }
 
@@ -525,7 +559,7 @@ fn requests_to_a_private_host_name_the_service() {
     let mock = StorageMock::start(&runtime, MockPlan::default());
     let port = mock.endpoint().rsplit_once(':').unwrap().1;
     let authority = format!("bigquerystorage.googleapis.com:{port}");
-    let client = private_client(format!("http://{authority}"));
+    let mut client = private_client(format!("http://{authority}"));
     runtime.block_on(client.create_pending_stream(TABLE)).unwrap();
     assert_eq!(mock.authorities(), [authority]);
 }
@@ -538,11 +572,11 @@ fn plain_and_private_endpoints_bypass_proxies() {
     assert_bypasses_proxies(test, || {
         let runtime = new_runtime().unwrap();
         let mock = StorageMock::start(&runtime, MockPlan::default());
-        let plain = client(mock.endpoint());
+        let mut plain = client(mock.endpoint());
         runtime.block_on(plain.create_pending_stream(TABLE)).unwrap();
         // The mock does not speak TLS, so the call fails once it has connected.
         let port = mock.endpoint().rsplit_once(':').unwrap().1;
-        let private = private_client(format!("https://bigquerystorage.googleapis.com:{port}"));
+        let mut private = private_client(format!("https://bigquerystorage.googleapis.com:{port}"));
         runtime.block_on(private.create_pending_stream(TABLE)).unwrap_err();
     });
 }

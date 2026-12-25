@@ -91,7 +91,7 @@ pub(in crate::ingest) struct PendingStream<'a> {
 impl<'a> PendingStream<'a> {
     /// Creates a pending stream, waiting for a new table to become visible.
     pub(super) async fn create(
-        client: StorageClient,
+        mut client: StorageClient,
         operation: &'a Operation,
         table_path: &'a str,
         schema: Bytes,
@@ -100,7 +100,7 @@ impl<'a> PendingStream<'a> {
         let name = loop {
             // A create whose answer is lost leaves an extra stream, which is empty, unbilled and
             // expires: only the stream named here is committed.
-            let creating = retrying(|| client.create_pending_stream(table_path), Retries::again);
+            let creating = retrying(async || client.create_pending_stream(table_path).await, Retries::again);
             match operation.wait(creating).await? {
                 Ok(name) => break name,
                 Err(source)
@@ -171,7 +171,7 @@ impl<'a> PendingStream<'a> {
         self.flush().await?;
         self.call = None;
         let (stream, table_path, total_rows) = (&self.name, self.table_path, self.offset());
-        let finalizing = retrying(|| self.client.finalize_write_stream(stream), Retries::again);
+        let finalizing = retrying(async || self.client.finalize_write_stream(stream).await, Retries::again);
         let finalized = self.operation.wait(finalizing).await?.map_err(|source| {
             let context = format!("failed to finalize BigQuery ingest stream {stream} for {table_path}");
             rpc_error(&context, &source)
@@ -199,11 +199,11 @@ impl<'a> PendingStream<'a> {
     /// Callers check cancellation before entering. A call under way is not raced against it:
     /// reporting a commit that landed as cancelled could make a caller retry and duplicate rows. A
     /// cancel of `operation` only keeps a call without a verdict from being repeated.
-    pub(in crate::ingest) async fn commit(&self, operation: &Operation) -> std::result::Result<i64, CommitFailure> {
+    pub(in crate::ingest) async fn commit(&mut self, operation: &Operation) -> std::result::Result<i64, CommitFailure> {
         let (stream, table_path, total_rows) = (&self.name, self.table_path, self.offset());
         let mut repeated = false;
         let response = retrying(
-            || self.client.commit_write_stream(table_path, stream),
+            async || self.client.commit_write_stream(table_path, stream).await,
             async |retries, source| {
                 let again = operation.wait(retries.again(source)).await.unwrap_or(false);
                 repeated |= again;

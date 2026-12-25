@@ -21,12 +21,13 @@ Release notes for bigquery-adbc. The project is experimental and releases may br
 - Closing a connection, or turning autocommit on, no longer waits for BigQuery to end the session of
   its transactions. It still waits for the commit, or for the rollback of a transaction that ran more
   than `SELECT` statements.
-- Large results that are read one after another use the same Storage Read connection. This saves two
-  round trips and about 15 million CPU instructions for each result.
 - Bulk ingest of dictionary columns, such as the categories of pandas, takes 2% to 28% fewer CPU
   instructions.
 - Decoding results that are read over REST takes 50% to 70% less CPU time, depending on the columns.
   1,000 rows with 16 columns of integers and strings take 0.3 ms instead of 1 ms.
+- Large results that are read one after another use the same Storage Read connection. This saves two
+  round trips and about 15 million CPU instructions for each result. If the connection does not
+  answer within 5 s, the driver opens another one.
 
 ### Fixed
 
@@ -62,6 +63,8 @@ Release notes for bigquery-adbc. The project is experimental and releases may br
   for example at the limit of a container. It used to hang.
 - A bulk ingest whose rows BigQuery has stopped taking no longer blocks the other ingests on its
   database, which shared its connection. It used to block them even after it was cancelled.
+- If BigQuery refuses such a call for a minute, the error gives BigQuery's reason. It sometimes said
+  that BigQuery did not answer.
 
 ## [0.10.0] - 2026-12-22
 
