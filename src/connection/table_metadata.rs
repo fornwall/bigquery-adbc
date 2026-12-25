@@ -298,9 +298,12 @@ impl TableWalk<'_> {
         }
     }
 
+    /// The datasets the filter matches, without those in a location that BigQuery cannot reach. Only
+    /// the log names the location, since an error would let one outage end every listing.
     async fn listed_datasets(&self) -> Result<Vec<String>> {
         let project_id = self.project_id;
         let mut datasets = Vec::new();
+        let mut unreachable = Vec::new();
         let mut tokens = PageTokens::default();
         loop {
             let page = self
@@ -331,10 +334,23 @@ impl TableWalk<'_> {
                     datasets.push(name);
                 }
             }
+            for location in page.unreachable {
+                if !unreachable.contains(&location) {
+                    unreachable.push(location);
+                }
+            }
             if !tokens.advance(page.next_page_token, format_args!("datasets in project {project_id}"))? {
-                return Ok(datasets);
+                break;
             }
         }
+        if !unreachable.is_empty() {
+            diag!(
+                Warn,
+                "a listing of BigQuery project {project_id} lacks the datasets in {}, which could not be reached",
+                unreachable.join(", ")
+            );
+        }
+        Ok(datasets)
     }
 
     /// The tables of one dataset. An exact name is one `tables.get`; otherwise each table listed is

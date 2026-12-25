@@ -73,6 +73,8 @@ messages! {
     #[derive(Debug, Default)]
     pub(crate) struct DatasetPage {
         "datasets" => datasets: Vec<Dataset>,
+        /// The locations BigQuery could not reach, whose datasets are missing.
+        "unreachable" => unreachable: Vec<String>,
         /// Empty on the last page.
         "nextPageToken" => next_page_token: String,
     }

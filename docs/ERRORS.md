@@ -77,7 +77,7 @@ writes timestamped lines to standard error, which Jupyter shows in the kernel's 
 
 | Level | Adds |
 | --- | --- |
-| `warn` or `info` | Fallbacks from Storage Read to REST, sessions that BigQuery ended, and failures that no call returns, such as of a cancellation, of cleanup or of loading refused credentials again |
+| `warn` or `info` | Fallbacks from Storage Read to REST, sessions that BigQuery ended, locations missing from a listing, and failures that no call returns, such as of a cancellation, of cleanup or of loading refused credentials again |
 | `debug` | How results are read, and every retry |
 
 `error` shows nothing. Case does not matter. Logging is off by default.

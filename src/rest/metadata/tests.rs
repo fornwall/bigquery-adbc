@@ -172,12 +172,13 @@ fn requests_select_the_fields_they_read() {
         );
     }
 
+    let dataset_fields = "datasets(datasetReference(datasetId)),nextPageToken,unreachable";
     assert_url(
         &client.dataset_list_url("p", 1, "next/page", true),
         "/bigquery/v2/projects/p/datasets",
         &[
             ("all", "true"),
-            ("fields", "datasets(datasetReference(datasetId)),nextPageToken"),
+            ("fields", dataset_fields),
             ("maxResults", "1"),
             ("pageToken", "next/page"),
         ],
@@ -185,10 +186,7 @@ fn requests_select_the_fields_they_read() {
     assert_url(
         &client.dataset_list_url("p", 1, "", false),
         "/bigquery/v2/projects/p/datasets",
-        &[
-            ("fields", "datasets(datasetReference(datasetId)),nextPageToken"),
-            ("maxResults", "1"),
-        ],
+        &[("fields", dataset_fields), ("maxResults", "1")],
     );
     assert_url(
         &client.table_list_url(DATASET, "next/page"),

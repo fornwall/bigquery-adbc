@@ -13,6 +13,12 @@ Release notes for bigquery-adbc. The project is experimental and releases may br
 
 - Building from source requires Rust 1.101.0.
 
+### Changed
+
+- Closing a connection, or turning autocommit on, no longer waits for BigQuery to end the session of
+  its transactions. It still waits for the commit, or for the rollback of a transaction that ran more
+  than `SELECT` statements.
+
 ### Fixed
 
 - If someone else cancels the job of a query, the error has the `failed` verdict of other failed jobs,
@@ -34,12 +40,8 @@ Release notes for bigquery-adbc. The project is experimental and releases may br
   IDs. The IDs could be the same, and BigQuery then ran only the first of two equal statements.
 - A dbt seed no longer fails after one temporary error from BigQuery or one broken connection during
   its upload. The driver sends the file again with the same job ID.
-
-### Changed
-
-- Closing a connection, or turning autocommit on, no longer waits for BigQuery to end the session of
-  its transactions. It still waits for the commit, or for the rollback of a transaction that ran more
-  than `SELECT` statements.
+- If BigQuery cannot reach a location, `GetObjects` and `GetStatistics` lack the datasets there. The
+  log now names the location. The driver used to say nothing.
 
 ## [0.10.0] - 2026-12-22
 

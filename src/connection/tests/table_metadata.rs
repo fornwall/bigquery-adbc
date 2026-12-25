@@ -151,7 +151,8 @@ fn an_unknown_table_type_is_reported_as_table() {
 }
 
 /// Both walks keep every page's rows, send the previous page's token, and stop only at an empty
-/// token. Every dataset page sends `all=true`, so hidden datasets reach GetObjects too.
+/// token. Every dataset page sends `all=true`, so hidden datasets reach GetObjects too, and asks for
+/// the locations that BigQuery left out. The test of `diag.rs` looks for the one warning about them.
 #[test]
 fn listings_follow_every_page_token() {
     for (depth, db_schema, expected, path, fields) in [
@@ -160,7 +161,7 @@ fn listings_follow_every_page_token() {
             None,
             "test-project[_hidden, alpha, gamma]",
             "test-project/datasets?maxResults=1000&",
-            "fields=datasets%28datasetReference%28datasetId%29%29%2CnextPageToken&all=true",
+            "fields=datasets%28datasetReference%28datasetId%29%29%2CnextPageToken%2Cunreachable&all=true",
         ),
         (
             ObjectDepth::Tables,
@@ -170,10 +171,19 @@ fn listings_follow_every_page_token() {
             "fields=nextPageToken%2Ctables%28tableReference%28datasetId%2CtableId%29%2Ctype%29",
         ),
     ] {
-        let page = |name, next| {
-            ok(json!({"datasets": [dataset(name)], "tables": [listed_table(name)], "nextPageToken": next}))
+        let page = |name, next, unreachable: &[&str]| {
+            ok(json!({
+                "datasets": [dataset(name)],
+                "tables": [listed_table(name)],
+                "nextPageToken": next,
+                "unreachable": unreachable
+            }))
         };
-        let pages = vec![page("alpha", "page-2"), page("_hidden", "page-3"), page("gamma", "")];
+        let pages = vec![
+            page("alpha", "page-2", &["europe-west5"]),
+            page("_hidden", "page-3", &["asia-south2", "europe-west5"]),
+            page("gamma", "", &[]),
+        ];
         let (listed, paths) = answering(pages, |c| listing(c, Some(depth), None, db_schema, None));
         assert_eq!(listed, expected);
         assert_eq!(

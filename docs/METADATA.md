@@ -39,8 +39,10 @@ depth you ask for.
   nullable. A view whose SQL no longer compiles is listed without columns.
 
 Objects that disappear during the listing, or that you may not read, are left out. Other refusals,
-such as an exceeded quota, fail the call. In a dataset created as case-insensitive, an exact name
-finds the object whatever its case, and the result has BigQuery's spelling.
+such as an exceeded quota, fail the call. If BigQuery cannot reach a location, the datasets there are
+missing, and the [log](ERRORS.md#logging) names the location. An exact dataset name is looked up
+directly, not in the list. In a dataset created as case-insensitive, an exact name finds the object
+whatever its case, and the result has BigQuery's spelling.
 
 ### Hidden datasets
 

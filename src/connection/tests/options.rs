@@ -10,8 +10,8 @@ const CATALOG: OptionConnection = OptionConnection::CurrentCatalog;
 const SCHEMA: OptionConnection = OptionConnection::CurrentSchema;
 
 /// The requests that tell whether `other-project` and its `dataset` exist.
-const CATALOG_PROBE: &str =
-    "other-project/datasets?maxResults=1&fields=datasets%28datasetReference%28datasetId%29%29%2CnextPageToken&all=true";
+const CATALOG_PROBE: &str = "other-project/datasets?maxResults=1&\
+     fields=datasets%28datasetReference%28datasetId%29%29%2CnextPageToken%2Cunreachable&all=true";
 const SCHEMA_PROBE: &str = "other-project/datasets/dataset?fields=datasetReference%28datasetId%29";
 
 #[test]

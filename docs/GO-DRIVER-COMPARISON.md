@@ -150,6 +150,7 @@ temporary file or to a custom logger.
 | `disable_wildcards` | Supported, as in the fork | Not supported |
 | Parallel table requests | 16 | 8 |
 | Objects deleted or denied during a listing | Skipped. Other refusals fail the call. | An unexplained 403 for a table fails the call. The fork skips every 403 for a table, but fails if a dataset is deleted while its tables are listed. |
+| Locations that BigQuery cannot reach during a listing | Their datasets are missing, and the log names the locations | Their datasets are missing without a trace |
 | View without a usable schema | `GetTableSchema` returns an error | Returns an empty schema |
 | Column types | GoogleSQL names. Repeated columns are not nullable, and XDBC fields that do not apply are null. | REST names. Repeated columns are nullable, and XDBC fields have placeholders. |
 | Spelling of table types | `MATERIALIZED VIEW`. Filters also accept `MATERIALIZED_VIEW`, and `BASE TABLE` for `TABLE`. | The same, except in the fork, which uses `MATERIALIZED_VIEW` and accepts no other spelling |

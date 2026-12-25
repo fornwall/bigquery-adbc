@@ -181,7 +181,7 @@ impl RestClient {
             escape_url_component(project_id)
         );
         append_parameter(&mut url, "pageToken", page_token);
-        url = response_fields(url, "datasets(datasetReference(datasetId)),nextPageToken");
+        url = response_fields(url, "datasets(datasetReference(datasetId)),nextPageToken,unreachable");
         // ADBC metadata includes hidden datasets unless `bigquery.skip_hidden_datasets` is set.
         // INFORMATION_SCHEMA cannot describe them, but `get_objects` and `get_statistics` use the
         // table metadata API, which can.
