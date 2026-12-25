@@ -21,7 +21,7 @@ use crate::test_support::http::{
 /// Rows of one column that counts up from zero.
 fn rows(count: usize) -> Vec<RestRows> {
     let rows = (0..count).map(|value| json!({"f": [{"v": value.to_string()}]}));
-    read_rows(&serde_json::to_vec(&rows.collect::<Vec<_>>()).unwrap()).unwrap()
+    read_rows(serde_json::to_vec(&rows.collect::<Vec<_>>()).unwrap()).unwrap()
 }
 
 /// The integers of the pager's next batch.

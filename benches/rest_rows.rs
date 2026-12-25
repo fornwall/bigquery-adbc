@@ -3,6 +3,7 @@
 mod support;
 
 use adbc_driver_bigquery::internals::{rest_convert_rows, rest_decode_rows, rest_schema};
+use bytes::Bytes;
 use serde_json::{Value, json};
 
 use support::{print_header, run_case};
@@ -84,9 +85,9 @@ fn run_page(name: &str, row_count: usize, columns: &[Column]) {
     let schema = json!({"fields": fields}).to_string();
     let schema = rest_schema(schema.as_bytes()).expect("the benchmark schema converts");
     let cells: Vec<_> = columns.iter().map(|(_, _, cell)| json!({"v": cell})).collect();
-    let page = Value::from(vec![json!({"f": cells}); row_count]).to_string();
+    let page = Bytes::from(Value::from(vec![json!({"f": cells}); row_count]).to_string());
 
-    let decode = || rest_decode_rows(page.as_bytes()).expect("the benchmark page decodes");
+    let decode = || rest_decode_rows(page.clone()).expect("the benchmark page decodes");
     // Production runs the two stages on different threads, so they are timed separately.
     run_case(&format!("{name}/decode"), row_count, || (), |()| decode());
     run_case(&format!("{name}/convert"), row_count, decode, |rows| {

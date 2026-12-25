@@ -4,10 +4,14 @@ use super::*;
 use crate::test_support::errors::assert_message_omits;
 use serde_json::json;
 
+fn decode(body: impl Into<Bytes>) -> Result<QueryResponse> {
+    QueryResponse::decode(&body.into(), "query response")
+}
+
 #[test]
 fn a_poll_keeps_what_it_omits() {
-    let mut complete = QueryResponse::decode(
-        br#"{
+    let mut complete = decode(
+        r#"{
             "jobComplete": false,
             "errors": [{"reason": "stopped"}],
             "pageToken": "stale",
@@ -18,18 +22,16 @@ fn a_poll_keeps_what_it_omits() {
             "totalSlotMs": "12",
             "sessionInfo": {"sessionId":"session"}
         }"#,
-        "initial response",
     )
     .unwrap();
-    let poll = QueryResponse::decode(
-        br#"{
+    let poll = decode(
+        r#"{
             "jobComplete": true,
             "totalRows": "1",
             "totalBytesProcessed": "10",
             "schema": {"fields":[]},
             "rows": []
         }"#,
-        "poll response",
     )
     .unwrap();
     complete.rows_exceed_rest = true;
@@ -90,7 +92,7 @@ fn malformed_response_fields_do_not_echo_values() {
         format!(r#"{{"jobReference":"{secret}"}}"#),
         format!(r#"{{"rows":[{{"f":"{secret}"}}]}}"#),
     ] {
-        let failure = QueryResponse::decode(body.as_bytes(), "query response").unwrap_err();
+        let failure = decode(body).unwrap_err();
         assert_eq!(failure.status, Status::InvalidData);
         assert!(
             failure.message.starts_with("failed to decode query response: "),
@@ -141,10 +143,7 @@ fn terminal_errors_lead_with_the_error_result() {
 #[test]
 fn a_poll_keeps_the_jobs_location_and_id() {
     let expected = JobReference::new("p", Some("EU"), "j".to_owned());
-    let confirm = |body: &str| {
-        let poll = QueryResponse::decode(body.as_bytes(), "poll").unwrap();
-        poll.confirm_polled_job(&expected)
-    };
+    let confirm = |body: &'static str| decode(body).unwrap().confirm_polled_job(&expected);
     assert_eq!(
         confirm(r#"{"jobReference":{"projectId":"p","jobId":"j"}}"#).unwrap(),
         expected

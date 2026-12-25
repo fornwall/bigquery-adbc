@@ -18,10 +18,25 @@ fn value(rows: &RestRows, cell: Cell) -> Value {
     }
 }
 
+/// The JSON of every row, as [`value`] shows it.
+fn values(batches: &[RestRows]) -> Vec<Value> {
+    let rows = |batch: &RestRows| {
+        let width = batch.table.len() / batch.len();
+        let row = |row| {
+            batch.table[row * width..][..width]
+                .iter()
+                .map(|&cell| value(batch, cell))
+        };
+        (0..batch.len())
+            .map(|index| json!({ "f": row(index).collect::<Vec<_>>() }))
+            .collect::<Vec<_>>()
+    };
+    batches.iter().flat_map(rows).collect()
+}
+
 fn read(json: &str) -> std::result::Result<Vec<Value>, String> {
-    let batches = read_rows(json.as_bytes()).map_err(|malformed| malformed.to_string())?;
-    let rows = |batch: &RestRows| batch.rows.iter().map(|&row| value(batch, row)).collect::<Vec<_>>();
-    Ok(batches.iter().flat_map(rows).collect())
+    let batches = read_rows(json.to_owned()).map_err(|malformed| malformed.to_string())?;
+    Ok(values(&batches))
 }
 
 #[test]
@@ -94,6 +109,10 @@ fn malformed_rows_are_refused_without_their_values() {
         ),
         (r#"[{"f":[{"v":"1"}]"#, "a comma or the end of an object at byte 17"),
         (r#"[{"f":[]},]"#, "an object at byte 10"),
+        (
+            r#"[{"f":[{"v":"1"}]},{"f":[]}]"#,
+            "as many cells as in the row before at byte 27",
+        ),
         (r#"[{"f":[]}"#, "a comma or the end of the rows at byte 9"),
     ] {
         assert_eq!(read(json).unwrap_err(), format!("expected {expected}"), "{json}");
@@ -112,24 +131,25 @@ fn takes_the_rows_out_of_a_response() {
         let rows: Vec<_> = (0..count)
             .map(|index| json!({"f": [{"v": index.to_string()}]}))
             .collect();
-        let body = json!({"kind": {"rows": [1]}, "rows": rows, "totalRows": "7"}).to_string();
-        let (batches, rest) = take_rows(body.as_bytes()).unwrap();
+        let body = json!({"kind": {"rows": [1]}, "rows": rows, "totalRows": "7"})
+            .to_string()
+            .into();
+        let (batches, rest) = take_rows(&body).unwrap();
         assert!(batches.iter().rev().skip(1).all(|batch| batch.len() == BATCH_SIZE));
         assert!(batches.iter().all(|batch| (1..=BATCH_SIZE).contains(&batch.len())));
-        let values = batches
-            .iter()
-            .flat_map(|batch| batch.rows.iter().map(|&row| value(batch, row)));
-        assert!(values.eq((0..count).map(|index| json!({ "f": [index.to_string()] }))));
+        let sent: Vec<_> = (0..count).map(|index| json!({ "f": [index.to_string()] })).collect();
+        assert_eq!(values(&batches), sent);
         let expected = json!({"kind": {"rows": [1]}, "rows": null, "totalRows": "7"});
         assert_eq!(serde_json::from_slice::<Value>(&rest).unwrap(), expected);
     }
     for body in ["{}", r#"{"jobComplete":true}"#] {
-        let (rows, rest) = take_rows(body.as_bytes()).unwrap();
-        assert!(rows.is_empty() && rest == body.as_bytes(), "{body}");
+        let body = Bytes::from_static(body.as_bytes());
+        let (rows, rest) = take_rows(&body).unwrap();
+        assert!(rows.is_empty() && *rest == *body, "{body:?}");
     }
     // serde_json accepts the last one, whose rows must not go missing.
     for body in ["", "[]", r#"{"a":"#, r#"{"a":"\ud800","rows":[{"f":[]}]}"#] {
-        take_rows(body.as_bytes()).unwrap_err();
+        take_rows(&Bytes::from_static(body.as_bytes())).unwrap_err();
     }
 
     let body = format!(
@@ -137,7 +157,8 @@ fn takes_the_rows_out_of_a_response() {
         "x".repeat(WIDE),
         r#",{"f":[{"v":null}]}"#.repeat(2 * BATCH_SIZE - 1),
     );
-    let (batches, _) = take_rows(body.as_bytes()).unwrap();
+    let body = body.into();
+    let (batches, _) = take_rows(&body).unwrap();
     let charges: Vec<_> = batches.iter().map(RestRows::allocated_bytes).collect();
     assert!(charges[0] > WIDE && charges[1] < WIDE / 16, "{charges:?}");
 }

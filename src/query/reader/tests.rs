@@ -51,7 +51,7 @@ fn answer(fields: Value) -> QueryResponse {
     });
     let mut body = with(body, fields);
     body.as_object_mut().unwrap().retain(|_, value| !value.is_null());
-    QueryResponse::decode(body.to_string().as_bytes(), "query response").unwrap()
+    QueryResponse::decode(&body.to_string().into(), "query response").unwrap()
 }
 
 /// The finished job of [`answer`], with `fields`.

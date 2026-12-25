@@ -101,7 +101,7 @@ fn both_routes_use_the_reference_bigquery_returns() {
 fn a_query_answer_must_name_the_requested_project() {
     let confirm = |reference: serde_json::Value, location| {
         let (_, body) = ok(json!({"jobComplete": false, "jobReference": reference}));
-        let mut response = QueryResponse::decode(body.to_string().as_bytes(), "response").unwrap();
+        let mut response = QueryResponse::decode(&body.to_string().into(), "response").unwrap();
         response.confirm_submitted_job("project", location)?;
         Ok::<_, Error>(response.job_reference.unwrap().location)
     };

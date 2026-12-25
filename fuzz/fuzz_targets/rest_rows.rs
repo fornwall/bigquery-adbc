@@ -452,7 +452,7 @@ fuzz_target!(|data: &[u8]| {
     };
 
     let batches = rest_schema(schema.as_bytes()).and_then(|schema| {
-        let rows = rest_decode_rows(page)?;
+        let rows = rest_decode_rows(page.to_vec())?;
         rest_convert_rows(&rows, &schema).map_err(|failure| failure.to_string())
     });
     match batches {

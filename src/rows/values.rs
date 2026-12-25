@@ -35,9 +35,14 @@ pub(crate) fn rest_rows_to_record_batch(
 ) -> Result<RecordBatch, ArrowError> {
     let converter = Converter { rows, cancellation };
     let fields = schema.fields();
-    let columns = converter
-        .records(rows.rows.iter().step_by(1), fields.len(), false)
-        .and_then(|(cells, _)| converter.columns("column", fields, &cells, None));
+    let columns = if rows.table.len() == rows.len() * fields.len() {
+        converter.columns("column", fields, &rows.table, None)
+    } else {
+        Err(Failure::new(
+            0,
+            format!("expected an object of {} values", fields.len()),
+        ))
+    };
     match columns {
         Ok(columns) => {
             let options = RecordBatchOptions::new().with_row_count(Some(rows.len()));

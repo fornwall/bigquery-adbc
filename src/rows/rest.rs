@@ -7,15 +7,25 @@
 use std::borrow::Cow;
 use std::fmt;
 
+use bytes::Bytes;
+
 use crate::pipeline::BATCH_SIZE;
 
-/// At most [`BATCH_SIZE`] rows of a response, whose values share three allocations.
+/// At most [`BATCH_SIZE`] rows of a response.
 #[derive(Debug, Default)]
 pub(crate) struct RestRows {
-    /// One [`Cell::Record`] for each row.
-    pub(super) rows: Vec<Cell>,
-    cells: Vec<Cell>,
-    text: Vec<u8>,
+    rows: usize,
+    /// The cells of the rows, one row after the other, each with as many. While a row is read, the
+    /// cells of its arrays and records that are still open follow, the innermost last.
+    pub(super) table: Vec<Cell>,
+    /// The cells of the arrays and records.
+    nested: Vec<Cell>,
+    /// The whole response, which holds the text of the cells.
+    response: Bytes,
+    /// Text that the response escapes. Its spans continue after the end of the response.
+    unescaped: Vec<u8>,
+    /// How many bytes of the response are these rows.
+    size: usize,
 }
 
 /// A value without its envelope. Its text or cells are in the [`RestRows`] that holds it.
@@ -35,21 +45,35 @@ pub(super) struct Span {
 }
 
 impl RestRows {
+    fn of(response: &Bytes) -> Self {
+        Self {
+            response: response.clone(),
+            ..Self::default()
+        }
+    }
+
     pub(crate) fn len(&self) -> usize {
-        self.rows.len()
+        self.rows
     }
 
     pub(super) fn cells(&self, span: Span) -> &[Cell] {
-        self.cells.get(span.start..span.end).unwrap_or_default()
+        self.nested.get(span.start..span.end).unwrap_or_default()
     }
 
+    #[inline]
     pub(super) fn text(&self, span: Span) -> &[u8] {
-        self.text.get(span.start..span.end).unwrap_or_default()
+        let sent = self.response.len();
+        let text = if span.start < sent {
+            self.response.get(span.start..span.end)
+        } else {
+            self.unescaped.get(span.start - sent..span.end - sent)
+        };
+        text.unwrap_or_default()
     }
 
-    /// The heap memory the rows hold.
+    /// The heap memory the rows hold, with their part of the response.
     pub(crate) fn allocated_bytes(&self) -> usize {
-        (self.rows.capacity() + self.cells.capacity()) * size_of::<Cell>() + self.text.capacity()
+        (self.table.capacity() + self.nested.capacity()) * size_of::<Cell>() + self.unescaped.capacity() + self.size
     }
 }
 
@@ -72,35 +96,29 @@ type Result<T> = std::result::Result<T, MalformedRows>;
 ///
 /// Whatever keeps this from finding the rows is an error: serde_json might accept the response, and
 /// its rows would be lost.
-pub(crate) fn take_rows(response: &[u8]) -> Result<(Vec<RestRows>, Cow<'_, [u8]>)> {
+pub(crate) fn take_rows(response: &Bytes) -> Result<(Vec<RestRows>, Cow<'_, [u8]>)> {
     let mut reader = Reader::new(response);
     if !reader.enter(b"rows")? {
-        return Ok((Vec::new(), response.into()));
+        return Ok((Vec::new(), Cow::Borrowed(response)));
     }
-    let start = reader.at;
+    let before = response.get(..reader.at()).unwrap_or_default();
     let rows = reader.rows()?;
-    let (before, after) = (response.get(..start), response.get(reader.at..));
-    Ok((
-        rows,
-        [before.unwrap_or_default(), b"null", after.unwrap_or_default()]
-            .concat()
-            .into(),
-    ))
+    Ok((rows, [before, b"null", reader.rest].concat().into()))
 }
 
 /// Reads a JSON array of rows.
 #[cfg(any(test, feature = "internals"))]
-pub(crate) fn read_rows(json: &[u8]) -> Result<Vec<RestRows>> {
-    Reader::new(json).rows()
+pub(crate) fn read_rows(json: impl Into<Bytes>) -> Result<Vec<RestRows>> {
+    Reader::new(&json.into()).rows()
 }
 
 struct Reader<'a> {
-    json: &'a [u8],
-    at: usize,
+    response: &'a Bytes,
+    /// What follows the cursor.
+    rest: &'a [u8],
     /// The rows read since the last full batch.
     batch: RestRows,
-    /// The cells of the arrays and records that are still open, the innermost last.
-    open: Vec<Cell>,
+    /// How many arrays and records are open.
     depth: usize,
 }
 
@@ -108,14 +126,18 @@ struct Reader<'a> {
 const MAX_DEPTH: usize = 128;
 
 impl<'a> Reader<'a> {
-    fn new(json: &'a [u8]) -> Self {
+    fn new(response: &'a Bytes) -> Self {
         Self {
-            json,
-            at: 0,
-            batch: RestRows::default(),
-            open: Vec::new(),
+            response,
+            rest: response,
+            batch: RestRows::of(response),
             depth: 0,
         }
+    }
+
+    /// The position of the cursor.
+    fn at(&self) -> usize {
+        self.response.len() - self.rest.len()
     }
 
     fn rows(&mut self) -> Result<Vec<RestRows>> {
@@ -124,12 +146,19 @@ impl<'a> Reader<'a> {
         if self.accept(b']') {
             return Ok(batches);
         }
+        let mut start = self.at();
         loop {
-            let row = self.record()?;
-            self.batch.rows.push(row);
+            let width = self.envelope(b'f', Self::cells)?;
+            self.batch.rows += 1;
+            if width * self.batch.rows != self.batch.table.len() {
+                return self.fail("as many cells as in the row before");
+            }
             let last = !self.accept(b',');
-            if last || self.batch.len() == BATCH_SIZE {
-                batches.push(std::mem::take(&mut self.batch));
+            if last || self.batch.rows == BATCH_SIZE {
+                let end = self.at();
+                self.batch.size = end - start;
+                start = end;
+                batches.push(std::mem::replace(&mut self.batch, RestRows::of(self.response)));
             }
             if last {
                 self.expect(b']', "a comma or the end of the rows")?;
@@ -138,31 +167,22 @@ impl<'a> Reader<'a> {
         }
     }
 
-    fn record(&mut self) -> Result<Cell> {
-        self.envelope(b'f', Self::cells).map(Cell::Record)
-    }
-
-    fn cell(&mut self) -> Result<Cell> {
-        self.envelope(b'v', |reader| match reader.peek() {
-            Some(b'"') => reader.string().map(Cell::Text),
-            Some(b'[') => reader.cells().map(Cell::Array),
-            Some(b'{') => reader.record(),
-            _ => reader.literal(),
-        })
-    }
-
-    /// Reads an array of cells.
-    fn cells(&mut self) -> Result<Span> {
+    /// Reads an array of cells into the table, and returns their number.
+    #[optimize(speed)]
+    fn cells(&mut self) -> Result<usize> {
         self.expect(b'[', "an array of cells")?;
         if self.depth == MAX_DEPTH {
             return self.fail("less nesting");
         }
         self.depth += 1;
-        let first = self.open.len();
+        let first = self.batch.table.len();
         if !self.accept(b']') {
             loop {
-                let cell = self.cell()?;
-                self.open.push(cell);
+                let cell = match self.simple_cell() {
+                    Some(cell) => cell,
+                    None => self.cell()?,
+                };
+                self.batch.table.push(cell);
                 if !self.accept(b',') {
                     break;
                 }
@@ -170,19 +190,54 @@ impl<'a> Reader<'a> {
             self.expect(b']', "a comma or the end of the cells")?;
         }
         self.depth -= 1;
-        let start = self.batch.cells.len();
-        let cells = self.open.get(first..).unwrap_or_default();
-        self.batch.cells.extend_from_slice(cells);
-        self.open.truncate(first);
-        let end = self.batch.cells.len();
-        Ok(Span { start, end })
+        Ok(self.batch.table.len() - first)
+    }
+
+    /// Reads the cells of an array or a record.
+    fn nested(&mut self) -> Result<Span> {
+        let length = self.cells()?;
+        let RestRows { table, nested, .. } = &mut self.batch;
+        let start = nested.len();
+        nested.extend(table.drain(table.len() - length..));
+        Ok(Span {
+            start,
+            end: nested.len(),
+        })
+    }
+
+    /// Reads a cell in one of the two forms that BigQuery sends most: a string without escape
+    /// sequences and a NULL.
+    #[inline]
+    fn simple_cell(&mut self) -> Option<Cell> {
+        let Some(string) = self.rest.strip_prefix(br#"{"v":""#) else {
+            self.rest = self.rest.strip_prefix(br#"{"v":null}"#)?;
+            return Some(Cell::Null);
+        };
+        let length = plain_length(string);
+        self.rest = string.get(length..)?.strip_prefix(br#""}"#)?;
+        let start = self.response.len() - string.len();
+        Some(Cell::Text(Span {
+            start,
+            end: start + length,
+        }))
+    }
+
+    fn cell(&mut self) -> Result<Cell> {
+        self.envelope(b'v', |reader| match reader.peek() {
+            Some(b'"') => reader.string().map(Cell::Text),
+            Some(b'[') => reader.nested().map(Cell::Array),
+            Some(b'{') => reader.envelope(b'f', Self::nested).map(Cell::Record),
+            _ => reader.literal(),
+        })
     }
 
     /// Reads an object for its member `name`.
     fn envelope<T>(&mut self, name: u8, value: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
         // How BigQuery sends every envelope.
-        if self.rest().first_chunk() == Some(&[b'{', b'"', name, b'"', b':']) {
-            self.at += 5;
+        if let [b'{', b'"', found, b'"', b':', rest @ ..] = self.rest
+            && *found == name
+        {
+            self.rest = rest;
         } else if !self.enter(&[name])? {
             return self.fail("an object with a member `f` or `v`");
         }
@@ -218,16 +273,17 @@ impl<'a> Reader<'a> {
         if self.peek() != Some(b'"') {
             return self.fail("a member's name");
         }
-        let start = self.batch.text.len();
-        self.string()?;
-        let name = self.batch.text.split_off(start);
+        let kept = self.batch.unescaped.len();
+        let name = self.string()?;
+        let name = self.batch.text(name).to_vec();
+        self.batch.unescaped.truncate(kept);
         self.expect(b':', "a colon")?;
         Ok(name)
     }
 
     /// Skips a value, without checking more than its strings and that its brackets are balanced.
     fn skip(&mut self) -> Result<()> {
-        let kept = self.batch.text.len();
+        let kept = self.batch.unescaped.len();
         let mut depth = 0_usize;
         loop {
             match self.peek() {
@@ -236,18 +292,18 @@ impl<'a> Reader<'a> {
                 }
                 Some(b'{' | b'[') => {
                     depth += 1;
-                    self.at += 1;
+                    self.advance(1);
                 }
                 Some(b'}' | b']') if depth > 0 => {
                     depth -= 1;
-                    self.at += 1;
+                    self.advance(1);
                 }
-                Some(b',' | b':') if depth > 0 => self.at += 1,
+                Some(b',' | b':') if depth > 0 => self.advance(1),
                 _ => {
                     self.literal()?;
                 }
             }
-            self.batch.text.truncate(kept);
+            self.batch.unescaped.truncate(kept);
             if depth == 0 {
                 return Ok(());
             }
@@ -256,51 +312,56 @@ impl<'a> Reader<'a> {
 
     /// Reads a `null`, a number or a boolean. BigQuery sends all values except NULL as strings.
     fn literal(&mut self) -> Result<Cell> {
-        let rest = self.rest();
-        let length = rest
+        let length = self
+            .rest
             .iter()
             .position(|byte| !matches!(byte, b'0'..=b'9' | b'+' | b'-' | b'.' | b'a'..=b'z' | b'E'))
-            .unwrap_or(rest.len());
-        let literal = rest.get(..length).unwrap_or_default();
-        let cell = match literal {
+            .unwrap_or(self.rest.len());
+        let start = self.at();
+        let cell = match self.rest.get(..length).unwrap_or_default() {
             b"null" => Cell::Null,
-            b"true" | b"false" | [b'-' | b'0'..=b'9', ..] => {
-                let start = self.batch.text.len();
-                self.batch.text.extend_from_slice(literal);
-                let end = self.batch.text.len();
-                Cell::Text(Span { start, end })
-            }
+            b"true" | b"false" | [b'-' | b'0'..=b'9', ..] => Cell::Text(Span {
+                start,
+                end: start + length,
+            }),
             _ => return self.fail("a JSON value"),
         };
-        self.at += length;
+        self.advance(length);
         Ok(cell)
     }
 
     /// Reads the string at the cursor.
     fn string(&mut self) -> Result<Span> {
-        let start = self.batch.text.len();
-        self.at += 1;
+        self.advance(1);
+        let (start, length) = (self.at(), plain_length(self.rest));
+        if self.rest.get(length) == Some(&b'"') {
+            self.advance(length + 1);
+            return Ok(Span {
+                start,
+                end: start + length,
+            });
+        }
+        let start = self.response.len() + self.batch.unescaped.len();
         loop {
-            let rest = self.rest();
-            let (plain, rest) = rest.split_at(plain_length(rest));
-            self.batch.text.extend_from_slice(plain);
-            self.at += plain.len();
+            let (plain, rest) = self.rest.split_at(plain_length(self.rest));
+            self.batch.unescaped.extend_from_slice(plain);
+            self.rest = rest;
             match rest.first() {
-                Some(b'"') => {
-                    self.at += 1;
-                    let end = self.batch.text.len();
-                    return Ok(Span { start, end });
-                }
+                Some(b'"') => break,
                 Some(_) => self.escape()?,
                 None => return self.fail("the end of a string"),
             }
         }
+        self.advance(1);
+        Ok(Span {
+            start,
+            end: self.response.len() + self.batch.unescaped.len(),
+        })
     }
 
     /// Reads the escape sequence at the cursor into the text.
     fn escape(&mut self) -> Result<()> {
-        let sequence = self.rest();
-        let (character, length) = match sequence {
+        let (character, length) = match self.rest {
             [_, b'u', ..] => match self.utf16_escape() {
                 Some(escape) => escape,
                 None => return self.fail("a Unicode escape"),
@@ -315,9 +376,9 @@ impl<'a> Reader<'a> {
         };
         let mut encoded = [0; 4];
         self.batch
-            .text
+            .unescaped
             .extend_from_slice(character.encode_utf8(&mut encoded).as_bytes());
-        self.at += length;
+        self.advance(length);
         Ok(())
     }
 
@@ -329,32 +390,33 @@ impl<'a> Reader<'a> {
             }),
             _ => None,
         };
-        let escapes = self.rest();
-        let first = unit(escapes)?;
+        let first = unit(self.rest)?;
         if let Some(character) = char::from_u32(first.into()) {
             return Some((character, 6));
         }
-        let pair = [first, unit(escapes.get(6..)?)?];
+        let pair = [first, unit(self.rest.get(6..)?)?];
         Some((char::decode_utf16(pair).next()?.ok()?, 12))
     }
 
-    fn rest(&self) -> &'a [u8] {
-        self.json.get(self.at..).unwrap_or_default()
+    fn advance(&mut self, length: usize) {
+        self.rest = self.rest.get(length..).unwrap_or_default();
     }
 
     /// The next byte that is not whitespace, which this skips.
+    #[inline]
     fn peek(&mut self) -> Option<u8> {
-        loop {
-            match self.json.get(self.at) {
-                Some(b' ' | b'\n' | b'\r' | b'\t') => self.at += 1,
-                byte => return byte.copied(),
-            }
+        while let [b' ' | b'\n' | b'\r' | b'\t', rest @ ..] = self.rest {
+            self.rest = rest;
         }
+        self.rest.first().copied()
     }
 
+    #[inline]
     fn accept(&mut self, byte: u8) -> bool {
         let accepted = self.peek() == Some(byte);
-        self.at += usize::from(accepted);
+        if accepted {
+            self.advance(1);
+        }
         accepted
     }
 
@@ -364,11 +426,15 @@ impl<'a> Reader<'a> {
 
     #[cold]
     fn fail<T>(&self, expected: &'static str) -> Result<T> {
-        Err(MalformedRows { expected, at: self.at })
+        Err(MalformedRows {
+            expected,
+            at: self.at(),
+        })
     }
 }
 
 /// How many bytes come before the first quote or backslash.
+#[inline]
 fn plain_length(text: &[u8]) -> usize {
     const ONES: u64 = u64::from_ne_bytes([1; 8]);
     let (words, tail) = text.as_chunks::<8>();

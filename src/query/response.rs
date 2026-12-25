@@ -61,7 +61,7 @@ messages! {
 }
 
 impl QueryResponse {
-    pub(super) fn decode(body: &[u8], what: &str) -> Result<Self> {
+    pub(super) fn decode(body: &Bytes, what: &str) -> Result<Self> {
         let (rows, rest) =
             take_rows(body).map_err(|malformed| invalid_data(format!("failed to decode {what}: {malformed}")))?;
         // A failure is reported at its position in the whole response.

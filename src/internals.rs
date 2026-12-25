@@ -6,6 +6,7 @@
 use arrow_array::RecordBatch;
 use arrow_buffer::Buffer;
 use arrow_schema::{ArrowError, SchemaRef};
+use bytes::Bytes;
 
 use crate::arrow_ipc_bigquery::{decompress_buffer, reader, writer};
 use crate::cancellation::CancelFlag;
@@ -48,7 +49,7 @@ pub fn rest_schema(schema: &[u8]) -> Result<SchemaRef, String> {
 pub struct DecodedRows(Vec<RestRows>);
 
 /// Decodes the JSON `rows` of a REST result page.
-pub fn rest_decode_rows(rows: &[u8]) -> Result<DecodedRows, String> {
+pub fn rest_decode_rows(rows: impl Into<Bytes>) -> Result<DecodedRows, String> {
     read_rows(rows).map(DecodedRows).map_err(|source| source.to_string())
 }
 

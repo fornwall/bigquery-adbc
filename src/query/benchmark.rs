@@ -173,6 +173,7 @@ impl QueryResultFixture {
 
 /// Decodes `body` as the answer to a query and as its job. Returns whether it is the job.
 pub(crate) fn decode_job(body: &[u8]) -> bool {
-    let _ = QueryResponse::decode(body, "the answer").and_then(|answer| answer.described_schema());
+    let _ =
+        QueryResponse::decode(&Bytes::copy_from_slice(body), "the answer").and_then(|answer| answer.described_schema());
     decode_message::<JobResponse>(body, "the job").is_ok()
 }

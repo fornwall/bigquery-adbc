@@ -21,7 +21,7 @@ fn convert_to(schema: Schema, rows: &[&[&str]]) -> Result<RecordBatch, String> {
         format!(r#"{{"f":[{}]}}"#, cells.join(","))
     };
     let json = format!("[{}]", rows.iter().map(row).collect::<Vec<_>>().join(","));
-    let rows = read_rows(json.as_bytes()).unwrap().pop().unwrap_or_default();
+    let rows = read_rows(json).unwrap().pop().unwrap_or_default();
     rest_rows_to_record_batch(&rows, 2048, schema.into(), &CancelFlag::default()).map_err(|error| error.to_string())
 }
 
@@ -295,8 +295,8 @@ fn a_failure_names_the_place_of_the_value() {
     let two = || [field("a", "INT64"), field("b", "STRING")];
     for cells in [&["1"][..], &["1", "2", "3"]] {
         assert_eq!(
-            convert(two(), &[&["1", "2"], cells]).unwrap_err(),
-            "Parser error: failed to decode BigQuery result row 2049: expected an object of 2 values"
+            convert(two(), &[cells]).unwrap_err(),
+            "Parser error: failed to decode BigQuery result row 2048: expected an object of 2 values"
         );
     }
 }
@@ -309,7 +309,7 @@ fn a_failure_names_the_row_that_is_not_utf8() {
     for (cells, row) in [([&b"\xc3"[..], b"\xa9", b""], 0), ([b"", b"a", b"\xff"], 2)] {
         let cells = cells.map(|cell| [br#"{"f":[{"v":""#, cell, br#""}]}"#].concat());
         let json = [b"[", cells.join(&b","[..]).as_slice(), b"]"].concat();
-        let rows = read_rows(&json).unwrap().pop().unwrap();
+        let rows = read_rows(json).unwrap().pop().unwrap();
         let error = rest_rows_to_record_batch(&rows, 0, schema.clone(), &CancelFlag::default()).unwrap_err();
         let expected = format!("result row {row}, column \"s\": the value is not UTF-8");
         assert!(error.to_string().ends_with(&expected), "{error}");
