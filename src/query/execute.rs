@@ -213,13 +213,14 @@ impl<'a> Execution<'a> {
     /// its SQL.
     ///
     /// `ExecutePartitions` ran the job to completion before returning the descriptor, so the reader,
-    /// possibly another principal's, has nothing to register for cancellation.
+    /// possibly another principal's, has nothing to register for cancellation, and giving up cancels
+    /// nothing.
     pub(super) fn attach(self, reference: JobReference) -> Result<QueryResponse> {
         self.operation.check()?;
         let mut complete = QueryResponse::naming(reference);
         self.context
             .runtime
-            .block_on(self.wait(ResultMode::Rows, &mut complete))
+            .block_on(self.wait(ResultMode::Rows, &mut complete, false))
             .map_err(|failure| failure.into_error(self.what))?;
         Ok(complete)
     }
@@ -286,7 +287,7 @@ impl<'a> Execution<'a> {
         if complete.job_complete {
             self.progress.complete(complete.total_bytes_processed);
         } else {
-            self.wait(plan.results, &mut complete).await?;
+            self.wait(plan.results, &mut complete, true).await?;
         }
         Ok(complete)
     }
@@ -374,7 +375,7 @@ impl<'a> Execution<'a> {
                     "a BigQuery dry-run jobs.insert response is missing a completed status",
                 )));
             }
-            results => self.wait(results, &mut complete).await?,
+            results => self.wait(results, &mut complete, true).await?,
         }
         Ok(complete)
     }

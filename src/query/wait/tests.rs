@@ -29,7 +29,7 @@ type Outcome = std::result::Result<(), QueryFailure>;
 /// Polls [`JOB`] to completion.
 fn poll_through(execution: Execution<'_>, results: ResultMode) -> (Outcome, QueryResponse) {
     let mut complete = QueryResponse::naming(reference());
-    let wait = execution.wait(results, &mut complete);
+    let wait = execution.wait(results, &mut complete, true);
     (execution.context.runtime.block_on(wait), complete)
 }
 
@@ -321,6 +321,37 @@ fn a_wait_outlasts_failed_requests() {
             requests.iter().all(|request| !request.path().contains("/cancel")),
             "{what} cancelled the job"
         );
+    }
+}
+
+/// The reader of a partition only has the name of a job, which has ended. If neither its results nor
+/// the job can be read, BigQuery is out of reach, and the reader says so after its retries. Once the
+/// job has been read, failing reads of its results are an outage as in any other wait.
+#[test]
+fn a_partition_reader_outlasts_an_outage_only_of_a_job_it_has_read() {
+    let unreachable = vec![unavailable(); 2 * READS];
+    let mut interrupted = after_rejected_reads(job_in("DONE"));
+    interrupted.extend(unreachable.clone());
+    interrupted.push(about(JOB, json!({"jobComplete": true, "rows": [{"f": [{"v": "7"}]}]})));
+    for (responses, succeeds) in [(unreachable, false), (interrupted, true)] {
+        let staged = responses.len();
+        let (endpoint, server) = capture_requests(responses);
+        let context = ExecutionContext::for_test(&endpoint);
+        let mut client = RestClient::for_test(&endpoint);
+        client.timing.outage = Duration::from_secs(600);
+        let progress = ExecutionProgress::default();
+        let execution = Execution {
+            client: &client,
+            ..Execution::new(&context, &UNCANCELLABLE, &progress, "test").unwrap()
+        };
+        match execution.attach(reference()) {
+            Ok(complete) => assert!(succeeds && complete.rows.len() == 1),
+            Err(failure) => {
+                assert!(!succeeds && failure.status == Status::IO, "{failure}");
+                assert!(!failure.message.contains("check the job"), "{failure}");
+            }
+        }
+        assert_eq!(server.stop().len(), staged);
     }
 }
 

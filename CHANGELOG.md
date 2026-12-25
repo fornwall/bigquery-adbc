@@ -52,6 +52,8 @@ Release notes for bigquery-adbc. The project is experimental and releases may br
   slept, returns an error. The driver used to send it again, which could run it twice.
 - If a finished query comes with errors or warnings and the driver cannot check whether the query
   failed, the message says so. It used to say that the query failed.
+- Reading a partition fails after a few retries if BigQuery cannot be reached. The driver used to try
+  for ten minutes.
 - If the driver cannot find out how a query, dbt seed or table copy that BigQuery accepted ended, the
   error says to check the job before running it again.
 - If BigQuery accepted the statement with which a `replace` ingest empties or replaces its table, but

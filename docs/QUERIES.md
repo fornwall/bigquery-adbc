@@ -135,6 +135,7 @@ object. Call `connection.adbc_cancel()` from another thread.
 - While waiting for a job, the driver gives up after ten minutes in which every poll failed. The
   job, which the error names, may still be running. See
   [when the outcome is unknown](ERRORS.md#when-the-outcome-is-unknown) before running it again.
+  Reading a partition fails after the usual retries if BigQuery cannot be reached.
 
 Individual requests have fixed limits: 30 seconds to connect, 60 seconds for an ordinary request,
 and for a result download 60 seconds for the headers and 60 seconds between pieces of the body. A

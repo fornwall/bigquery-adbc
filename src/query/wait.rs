@@ -31,10 +31,14 @@ const MINIMUM_POLL_INTERVAL: Duration = Duration::from_secs(1);
 impl Execution<'_> {
     /// Polls the results of the job `complete` names until it completes, adding what the polls
     /// report and the first page of rows.
+    ///
+    /// The job is `known` if BigQuery has accepted it or told something about it. Only then does the
+    /// wait outlast an outage. Before that, BigQuery is more likely out of reach.
     pub(super) async fn wait(
         self,
         results: ResultMode,
         complete: &mut QueryResponse,
+        mut known: bool,
     ) -> std::result::Result<(), QueryFailure> {
         let mut reference = complete.job_reference.clone().ok_or_else(|| {
             let failure = "an incomplete BigQuery jobs.query response has no job reference to poll";
@@ -81,8 +85,10 @@ impl Execution<'_> {
                                 false
                             }
                             JobOutcome::Running => true,
+                            JobOutcome::Unverified if !known => return Err(failure.into()),
                             JobOutcome::Unverified => false,
                         };
+                        known = true;
                         // Waiting cannot fix a denial, a malformed request or a missing job.
                         if !retryable_failure(failure.status) {
                             return Err(undecided(failure).into());
@@ -97,6 +103,7 @@ impl Execution<'_> {
                         continue;
                     }
                 };
+                known = true;
                 outage.end();
                 let mut response = decode_response(
                     &self.context.runtime.result_conversion_permits,
