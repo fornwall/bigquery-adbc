@@ -10,7 +10,7 @@ use adbc_core::error::{AdbcStatusCode, Error, Result};
 use adbc_ffi::FFI_AdbcError;
 
 use super::error::export_error;
-use crate::error::{driver_defect, invalid_argument};
+use crate::error::{driver_defect, invalid_argument, panic_error};
 
 /// Defines C entry points. Each runs its block, which is in an unsafe context, through [`entry`],
 /// and has a last parameter that is not listed: the `AdbcError` to report to.
@@ -58,7 +58,7 @@ pub(super) fn catch<T>(f: impl FnOnce() -> Result<T>) -> Result<T> {
 
 #[cold]
 fn caught_panic(cause: &(dyn Any + Send)) -> Error {
-    driver_defect(format_args!(
+    panic_error(format_args!(
         "uncaught panic in the BigQuery driver: {}",
         panic_message(cause)
     ))

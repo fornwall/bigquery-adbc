@@ -14,7 +14,7 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc};
 use tokio::task::JoinHandle;
 
 use crate::cancellation::Operation;
-use crate::error::{driver_defect, stream_error};
+use crate::error::{panic_error, stream_error};
 use crate::runtime::{SharedRuntime, block_in_place};
 
 /// Result delivery options shared by REST and Storage Read.
@@ -123,7 +123,7 @@ pub(crate) async fn conversion_permit(
 /// a live reader. Aborted tasks are never awaited, so this is never cancellation.
 #[cold]
 pub(crate) fn task_failure(what: &str, source: &tokio::task::JoinError) -> ArrowError {
-    stream_error(driver_defect(format_args!("BigQuery {what} failed: {source}")))
+    stream_error(panic_error(format_args!("BigQuery {what} failed: {source}")))
 }
 
 /// A spawned result producer, boxed so the REST and Storage Read producers share one

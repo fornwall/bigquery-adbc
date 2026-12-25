@@ -18,6 +18,28 @@ fn a_panic_is_an_internal_error() {
     }
 }
 
+/// Tokio panics then, in a call or in one of the driver's tasks. No system has room for this stack.
+#[test]
+#[cfg_attr(miri, ignore = "Miri starts threads with any stack")]
+fn a_thread_that_the_system_refuses_is_no_driver_defect() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .thread_stack_size(1 << 60)
+        .build()
+        .unwrap();
+    let work = || async { drop(tokio::task::spawn_blocking(|| ())) };
+    let in_call = catch(|| {
+        runtime.block_on(work());
+        Ok(())
+    })
+    .unwrap_err();
+    let in_task = runtime.block_on(runtime.spawn(work())).unwrap_err();
+    let in_task = crate::pipeline::task_failure("result producer", &in_task);
+    for message in [in_call.message, in_task.to_string()] {
+        assert!(message.contains("the system refused to start a thread"), "{message}");
+        assert!(!message.contains(crate::error::DRIVER_DEFECT), "{message}");
+    }
+}
+
 /// adbc.h lets a caller offer any buffer, and learn the size it needs from `length`.
 #[test]
 fn an_option_value_is_written_whole_or_only_measured() {

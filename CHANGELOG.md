@@ -67,6 +67,8 @@ Release notes for bigquery-adbc. The project is experimental and releases may br
   log now names the location. The driver used to say nothing.
 - Opening a database returns an error if the system does not let the driver start all of its threads,
   for example at the limit of a container. It used to hang.
+- If the system refuses a thread later, for example while the driver reads a large result, the error
+  says so. It used to call this a defect of the driver.
 - On Linux, a C or C++ program no longer dies of `SIGPIPE` when a server closes a connection to which
   the driver is still writing, for example because it refuses a long query early.
 - A bulk ingest whose rows BigQuery has stopped taking no longer blocks the other ingests on its

@@ -148,10 +148,7 @@ fn uninitialized(kind: &str) -> Error {
 #[cold]
 fn poisoned(kind: &str) -> Error {
     Error::with_message_and_status(
-        format!(
-            "{kind} is unusable after an earlier panic in the driver; release it, create a new one, \
-             and report the panic"
-        ),
+        format!("{kind} is unusable after an earlier panic in the driver; release it and create a new one"),
         Status::Internal,
     )
 }

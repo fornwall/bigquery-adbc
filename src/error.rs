@@ -43,6 +43,23 @@ pub(crate) fn driver_defect(what: std::fmt::Arguments<'_>) -> Error {
     error(format!("{what}; {DRIVER_DEFECT}"), Status::Internal)
 }
 
+/// The error for a panic that was caught, whose text `what` ends with. Tokio panics if the system
+/// refuses to start a thread, which is no defect of the driver.
+#[cold]
+pub(crate) fn panic_error(what: std::fmt::Arguments<'_>) -> Error {
+    let text = what.to_string();
+    let Some((_, reason)) = text.split_once("OS can't spawn worker thread: ") else {
+        return driver_defect(what);
+    };
+    let message = format!(
+        "the system refused to start a thread for the BigQuery driver: {}; check the limits on threads, \
+         processes and memory",
+        // The error of a task quotes the text.
+        reason.trim_end_matches('"')
+    );
+    error(message, Status::Internal)
+}
+
 /// `failure` as a result stream reports it.
 pub(crate) fn stream_error(failure: Error) -> ArrowError {
     ArrowError::ExternalError(Box::new(failure))
