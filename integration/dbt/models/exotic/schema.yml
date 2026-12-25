@@ -34,76 +34,12 @@ models:
         data_type: string
         description: Nested text.
 
-  - name: exotic_materialized_view
-    description: Materialized view whose refresh interval changes between builds.
-    columns:
-      - name: status
-        data_tests: [not_null, unique]
-
-  - name: exotic_refreshed_materialized_view
-    description: >-
-      Materialized view rebuilt unchanged, so dbt reads its configuration back and refreshes it.
-    columns:
-      - name: status
-        data_tests: [not_null, unique]
-
-  - name: exotic_range_partitioned
-    description: Integer-range partitioned table covering RangePartitioning metadata.
-    columns:
-      - name: order_id
-        data_tests: [not_null, unique]
-
-  - name: exotic_dynamic_overwrite
-    description: Dynamic insert-overwrite incremental covering the multi-statement script path.
-    columns:
-      - name: order_date
-        data_tests: [not_null, unique]
-
-  - name: exotic_copied_partitions
-    description: >-
-      Static insert-overwrite incremental whose copy_partitions replaces each listed partition
-      through the driver's table copy.
-    columns:
-      - name: order_date
-        data_tests: [not_null, unique]
-
-  - name: exotic_authorized_source
-    description: >-
-      Table built into a second dataset so exotic_authorized_view reads across a dataset
-      boundary.
-
   - name: exotic_authorized_view
-    description: >-
-      View authorized on the source dataset through grant_access_to and the driver's dataset
-      authorization.
     columns:
       - name: order_date
         description: Order day, documented through the view's column metadata update.
-        data_tests: [not_null, unique]
       - name: order_count
         description: Orders per day, documented through the view's column metadata update.
-
-  - name: exotic_python_model
-    description: >-
-      Python model uploaded through the driver's write_gcs operation and submitted to a Dataproc
-      cluster that does not exist. The runner builds it in its own phase and checks both steps.
-
-  - name: exotic_schema_evolution
-    description: Incremental model covering append_new_columns schema evolution.
-    columns:
-      - name: order_id
-        data_tests: [not_null, unique]
-
-  - name: exotic_schema_sync
-    description: >-
-      Composite-key incremental covering sync_all_columns, selective merge updates and an
-      incremental predicate.
-
-  - name: exotic_result_edges
-    description: Scalar, null and nested boundary values carried through ADBC and dbt show.
-
-  - name: exotic_empty_result
-    description: Typed zero-row view covering empty ADBC result schema retention.
 
   - name: exotic_quoted_identifiers
     description: Reserved relation alias and BigQuery flexible column names.

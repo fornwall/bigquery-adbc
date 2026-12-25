@@ -1,14 +1,10 @@
 {{ config(
     alias='select',
     materialized='table',
-    persist_docs={'relation': true, 'columns': true},
-    labels={'component': 'adbc_integration', 'coverage': 'quoted_identifiers'}
+    persist_docs={'relation': true, 'columns': true}
 ) }}
 
-{#
-  A reserved-keyword alias and columns mixing a keyword with BigQuery flexible names: every
-  SQL and metadata reference must keep the display name and quote it.
-#}
+{# A keyword as the name of the table and of a column, and BigQuery's flexible column names. #}
 select
     1 as `order`,
     'mixed case' as `Mixed Case`,

@@ -7,8 +7,6 @@
     tags=['snapshot']
 ) }}
 
-select customer_id, customer_name, updated_at
-from {{ ref('customers_for_snapshot') }}
+select * from {{ ref('customers_for_snapshot') }}
 
 {% endsnapshot %}
-

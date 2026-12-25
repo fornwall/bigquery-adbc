@@ -15,15 +15,6 @@ query-comment:
   comment: "bigquery-adbc integration: {{ node.unique_id }}"
   job-label: true
 
-models:
-  bigquery_adbc_integration:
-    staging:
-      +materialized: view
-    intermediate:
-      +materialized: ephemeral
-    marts:
-      +materialized: table
-
 seeds:
   bigquery_adbc_integration:
     +quote_columns: false

@@ -6,34 +6,13 @@
 ) }}
 
 select
-    orders.order_id,
-    orders.customer_id,
-    orders.ordered_at,
-    orders.order_date,
-    orders.status,
-    orders.revenue_state,
-    orders.shipping_amount,
-    count(*) as item_count,
-    sum(items.gross_amount) as gross_amount,
-    sum(items.discount_amount) as discount_amount,
-    sum(items.net_amount) as item_net_amount,
-    sum(items.net_amount) + orders.shipping_amount as order_total,
-    array_agg(
-        struct(
-            items.line_number as line_number,
-            items.sku as sku,
-            items.quantity as quantity,
-            items.net_amount as net_amount
-        ) order by items.line_number
-    ) as line_items
-from {{ ref('stg_orders') }} as orders
-inner join {{ ref('int_order_items') }} as items using (order_id)
-group by
-    orders.order_id,
-    orders.customer_id,
-    orders.ordered_at,
-    orders.order_date,
-    orders.status,
-    orders.revenue_state,
-    orders.shipping_amount
-
+    order_id,
+    customer_id,
+    ordered_at,
+    date(ordered_at) as order_date,
+    status,
+    shipping_amount + sum(quantity * unit_price - discount_amount) as order_total,
+    array_agg(struct(sku as sku, quantity as quantity) order by line_number) as line_items
+from {{ ref('orders') }}
+inner join {{ ref('order_items') }} using (order_id)
+group by order_id, customer_id, ordered_at, status, shipping_amount

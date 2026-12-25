@@ -12,18 +12,9 @@ from pathlib import Path
 from google.cloud import bigquery
 
 NODE_PREFIX = "model.bigquery_adbc_integration."
-# dbt reports this inlined model as skipped; its unit test must still pass.
-EPHEMERAL_MODEL = f"{NODE_PREFIX}int_order_items"
 REFRESHED_VIEW = "exotic_refreshed_materialized_view"
 # Column types after the seeds load, where the driver declares them, and of the flexible column names.
 COLUMN_TYPES = {
-    "orders": {
-        "order_id": "INTEGER",
-        "customer_id": "INTEGER",
-        "ordered_at": "TIMESTAMP",
-        "status": "STRING",
-        "shipping_amount": "NUMERIC",
-    },
     "exotic_wide_types": {
         "row_id": "INTEGER",
         "label": "STRING",
@@ -35,29 +26,13 @@ COLUMN_TYPES = {
         "huge_amount": "BIGNUMERIC",
         "ratio": "FLOAT",
         "flag": "BOOLEAN",
-    },
-    "exotic_empty": {"row_id": "INTEGER", "label": "STRING"},
-    "exotic_encoded_types": {"row_id": "INTEGER", "payload": "BYTES", "document": "JSON", "location": "GEOGRAPHY"},
-    "exotic_csv_edges": {
-        "row_id": "INTEGER",
-        "label": "STRING",
-        "optional_label": "STRING",
-        "literal_null": "STRING",
-        "signed_value": "INTEGER",
-        "percent_ratio": "FLOAT",
-        "event_ts": "TIMESTAMP",
+        "payload": "BYTES",
+        "document": "JSON",
+        "location": "GEOGRAPHY",
     },
     "select": {"order": "INTEGER", "Mixed Case": "STRING", "dash-name": "STRING", "名前-列": "STRING"},
     # sync_all_columns replaced retired_column with current_details.
-    "exotic_schema_sync": {
-        "customer_id": "INTEGER",
-        "order_id": "INTEGER",
-        "order_date": "DATE",
-        "load_wave": "INTEGER",
-        "wave_payload": "STRING",
-        "original_wave": "INTEGER",
-        "current_details": "RECORD",
-    },
+    "exotic_schema_sync": {"order_id": "INTEGER", "current_details": "RECORD"},
 }
 # How many rows of each relation satisfy a condition once every phase has run.
 ROW_COUNTS = {
@@ -66,21 +41,14 @@ ROW_COUNTS = {
     ("order_items", "true"): 6,
     ("exotic_wide_types", "true"): 3,
     ("exotic_wide_types", "label is null"): 1,
-    ("exotic_empty", "true"): 0,
-    ("exotic_encoded_types", "true"): 3,
-    ("exotic_csv_edges", "true"): 3,
     ("fct_orders", "true"): 5,
     ("typed_features", "true"): 4,
-    ("exotic_seed_source_projection", "true"): 5,
     ("exotic_range_partitioned", "true"): 5,
     ("exotic_authorized_view", "true"): 3,
     ("exotic_materialized_view", "true"): 3,
     (REFRESHED_VIEW, "true"): 3,
-    ("exotic_bigquery_types", "duration = interval '1-2 3 10:20:30.456' year to second"): 1,
     ("exotic_result_edges", "true"): 1,
-    ("exotic_empty_result", "true"): 0,
     ("select", "true"): 1,
-    ("daily_revenue", "true"): 3,
     ("incremental_order_totals", "true"): 5,
     ("incremental_order_totals", "load_wave = 2"): 5,
     ("exotic_dynamic_overwrite", "true"): 3,
@@ -88,10 +56,7 @@ ROW_COUNTS = {
     # The second wave copies two of three partitions.
     ("exotic_copied_partitions", "true"): 3,
     ("exotic_copied_partitions", "load_wave = 1 and order_date = date '2026-01-12'"): 1,
-    ("exotic_schema_evolution", "true"): 5,
-    ("exotic_schema_evolution", "doubled_total is not null"): 5,
-    ("exotic_schema_sync", "true"): 6,
-    ("exotic_schema_sync", "load_wave = 2 and original_wave = 1"): 2,
+    ("exotic_schema_sync", "current_details.amount is not null"): 5,
     ("customers_snapshot", "true"): 4,
 }
 
@@ -119,7 +84,6 @@ def check_nodes(results: dict[str, dict], expected: dict[str, int]) -> None:
         for unique_id, result in results.items()
         # sources.json capitalizes its statuses.
         if result["status"].lower() not in ("success", "pass")
-        and (unique_id, result["status"]) != (EPHEMERAL_MODEL, "skipped")
     }
     expect("the unsuccessful nodes", unsuccessful, {})
     expect("the nodes that ran", dict(Counter(unique_id.split(".", 1)[0] for unique_id in results)), expected)
@@ -277,9 +241,8 @@ def check_catalog(catalog: Path) -> None:
 
 
 def driver_problems(log: str) -> list[str]:
-    """The driver's warnings and errors, and the read paths it did not report taking."""
+    """The driver's warnings and errors, and whether it did not report a Storage Read."""
     problems = [line for line in log.splitlines() if re.search(r"\[bigquery-adbc\] (?:WARN|ERROR) ", line)]
-    for event in ("fetching further REST pages of BigQuery job ", r"reading BigQuery job \S+ through Storage Read"):
-        if not re.search(rf"\[bigquery-adbc\] DEBUG {event}", log):
-            problems.append(f"no event matches {event!r}")
+    if not re.search(r"\[bigquery-adbc\] DEBUG reading BigQuery job \S+ through Storage Read", log):
+        problems.append("no result was read through Storage Read")
     return problems

@@ -12,5 +12,4 @@ select
     timestamp(signup_date) as recorded_at,
     [customer_id, customer_id + 1] as ids,
     struct(customer_id as key, customer_name as name) as label
-from {{ ref('stg_customers') }}
-
+from {{ ref('customers') }}

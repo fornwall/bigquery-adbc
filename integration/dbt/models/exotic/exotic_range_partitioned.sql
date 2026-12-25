@@ -6,8 +6,7 @@
       'range': {'start': 0, 'end': 100, 'interval': 10}
     },
     cluster_by=['parity'],
-    hours_to_expiration=48,
-    labels={'component': 'adbc_integration', 'coverage': 'range_partition'}
+    hours_to_expiration=48
 ) }}
 
 select

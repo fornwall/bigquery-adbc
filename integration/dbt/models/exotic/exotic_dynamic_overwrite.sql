@@ -2,8 +2,7 @@
     materialized='incremental',
     incremental_strategy='insert_overwrite',
     partition_by={'field': 'order_date', 'data_type': 'date'},
-    tags=['incremental'],
-    labels={'component': 'adbc_integration', 'coverage': 'dynamic_overwrite'}
+    tags=['incremental']
 ) }}
 
 select

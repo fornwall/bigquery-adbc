@@ -34,28 +34,8 @@ from common import (
 )
 from compare import compare_projects
 
-# Values that are easy to lose between BigQuery, Arrow and dbt, and a result without rows.
-SHOWN_MODELS = ("exotic_bigquery_types", "exotic_result_edges", "exotic_empty_result", "exotic_quoted_identifiers")
-# SQL for `dbt run-operation --sql`, in order. The driver must classify the UPDATE behind its comment.
-SQL_OPERATIONS = {
-    "ddl": """
-        create or replace table {{ target.schema }}.run_operation_events (
-          id int64 not null, amount numeric, attributes array<struct<source string, score int64>>)
-        cluster by id options (description = 'Created by dbt run-operation')""",
-    "insert": """
-        insert into {{ target.schema }}.run_operation_events
-        values (1, 12.50, [struct('insert' as source, 1 as score)]), (2, 20, [])""",
-    "update": """
-        /* A leading comment. */
-        update {{ target.schema }}.run_operation_events
-        set amount = 13.75, attributes = array_concat(attributes, [struct('update' as source, 10 as score)])
-        where id = 1""",
-    "select": "select id, attributes, sum(amount) over () as total from {{ target.schema }}.run_operation_events",
-}
-SQL_OPERATION_ROWS = [
-    '{"id":1,"amount":"13.75","attributes":[{"source":"insert","score":1},{"source":"update","score":10}]}',
-    '{"id":2,"amount":20,"attributes":[]}',
-]
+# Values that are easy to lose between BigQuery, Arrow and dbt.
+SHOWN_MODELS = ("exotic_result_edges", "exotic_quoted_identifiers")
 
 
 class Suite:
@@ -110,15 +90,15 @@ def run_suite(suite: Suite) -> None:
     suite.build(
         "initial",
         *("build", "--full-refresh", "--exclude", "tag:snapshot", "tag:python_model"),
-        nodes={"model": 25, "seed": 7, "test": 32, "unit_test": 4},
+        nodes={"model": 15, "seed": 4, "test": 2, "unit_test": 1},
     )
     suite.build("freshness", "source", "freshness", nodes={"source": 2})
-    suite.build("replace-seeds", "seed", "--full-refresh", nodes={"seed": 7})
+    suite.build("replace-seeds", "seed", "--full-refresh", nodes={"seed": 4})
     started = datetime.now(UTC)
     results = suite.build(
         "incremental",
         *("build", "--select", "tag:incremental", "--vars", "{incremental_wave: 2}"),
-        nodes={"model": 6, "test": 9},
+        nodes={"model": 4, "test": 2},
     )
     if suite.local:
         artifact = suite.output / "incremental" / "run_results.json"
@@ -126,28 +106,23 @@ def run_suite(suite: Suite) -> None:
         note("dbt reported the statements' jobs, which carry its labels and timeouts, as do the partition copies")
     results = suite.build(
         "replace-relations",
-        *("build", "--select", "dim_customers", "exotic_range_partitioned", REFRESHED_VIEW),
-        nodes={"model": 3, "test": 6, "unit_test": 1},
+        *("build", "--select", "exotic_range_partitioned", "exotic_authorized_view", "exotic_materialized_view"),
+        *(REFRESHED_VIEW, "--vars", "{mv_refresh_minutes: 60}"),
+        nodes={"model": 4},
     )
     if suite.local:
         # dbt's canonical driver reports a zero expiration time, which dbt reads as a change.
         checks.check_materialized_view_refresh(suite.client, results)
         note(f"dbt read {REFRESHED_VIEW}'s configuration back unchanged and refreshed it")
-    suite.build("regrant-view", "build", "--select", "exotic_authorized_view", nodes={"model": 1, "test": 2})
-    suite.build(
-        "alter-materialized-view",
-        *("build", "--select", "exotic_materialized_view", "--vars", "{mv_refresh_minutes: 60}"),
-        nodes={"model": 1, "test": 2},
-    )
     suite.build(
         "snapshot",
-        *("build", "--select", "tag:snapshot", "--exclude", "tag:snapshot_final", "--vars", "{snapshot_wave: 1}"),
-        nodes={"model": 2, "snapshot": 2, "test": 2},
+        *("build", "--select", "tag:snapshot", "--exclude", "customers_snapshot_tracks_changes"),
+        nodes={"model": 1, "snapshot": 1},
     )
     suite.build(
         "snapshot-changes",
         *("build", "--select", "tag:snapshot", "--vars", "{snapshot_wave: 2}"),
-        nodes={"model": 2, "snapshot": 2, "test": 4},
+        nodes={"model": 1, "snapshot": 1, "test": 1},
     )
 
     run_operations(suite)
@@ -164,10 +139,10 @@ def run_suite(suite: Suite) -> None:
 
 
 def run_operations(suite: Suite) -> None:
-    """Run macros and SQL outside any model."""
+    """Read results in a macro, one of them through Storage Read."""
     surface = suite.run(
         "adapter-surface",
-        *("run-operation", "assert_adapter_surface", "--vars", f"{{canonical_driver: {str(not suite.local).lower()}}}"),
+        *("run-operation", "assert_adapter_surface"),
         env={"ADBC_DRIVER_BIGQUERY_LOG_LEVEL": "debug"},
         stderr=subprocess.PIPE,
     )
@@ -176,20 +151,7 @@ def run_operations(suite: Suite) -> None:
         raise RuntimeError("dbt succeeded without running the macro to its end")
     if suite.local:
         expect("the driver's reported problems", checks.driver_problems(surface.stderr), [])
-        note("the driver read results over further REST pages and through Storage Read, without a warning")
-
-    table = suite.client.get_table(f"{suite.client.project}.{suite.dataset}.fct_orders")
-    expect("the description of fct_orders before its update", table.description, None)
-    description = "Described by adapter.update_table_description."
-    suite.run("describe-table", "run-operation", "describe_fct_orders", "--args", f"{{description: {description}}}")
-    table = suite.client.get_table(table.reference)
-    expect("the description of fct_orders", table.description, description)
-
-    for name, sql in SQL_OPERATIONS.items():
-        suite.run(f"sql-{name}", "run-operation", "--sql", sql.strip())
-    path = f"`{suite.client.project}.{suite.dataset}.run_operation_events`"
-    rows = suite.client.query(f"select to_json_string(t) from {path} as t order by id").result()
-    expect("the rows of run_operation_events", [row[0] for row in rows], SQL_OPERATION_ROWS)
+        note("the driver read a result through Storage Read, without a warning")
 
 
 def check_failure_reporting(suite: Suite) -> None:

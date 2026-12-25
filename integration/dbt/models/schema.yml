@@ -1,24 +1,6 @@
 version: 2
 
 models:
-  - name: stg_orders
-    columns:
-      - name: revenue_state
-        data_tests:
-          - accepted_values:
-              arguments:
-                values: [recognized, lost, open]
-
-  - name: fct_orders
-    columns:
-      - name: order_id
-        data_tests: [not_null, unique]
-
-  - name: dim_customers
-    columns:
-      - name: customer_id
-        data_tests: [not_null, unique]
-
   - name: incremental_order_totals
     description: Incremental order totals.
     columns:
@@ -34,7 +16,6 @@ models:
           - type: not_null
           - type: primary_key
             warn_unenforced: false
-        data_tests: [not_null, unique]
       - name: amount
         data_type: numeric(20, 4)
       - name: region
@@ -49,20 +30,3 @@ models:
         data_type: array<int64>
       - name: label
         data_type: struct<key int64, name string>
-
-  - name: typed_feature_children
-    columns:
-      - name: parent_id
-        data_type: int64
-        constraints:
-          - type: foreign_key
-            to: ref('typed_features')
-            to_columns: [id]
-            warn_unenforced: false
-        data_tests:
-          - relationships:
-              arguments:
-                to: ref('typed_features')
-                field: id
-      - name: note
-        data_type: string

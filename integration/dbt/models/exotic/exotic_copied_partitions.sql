@@ -11,17 +11,13 @@
       "date '2026-01-11'"
     ],
     tags=['incremental'],
-    labels={'component': 'adbc_integration', 'coverage': 'copied_partitions'},
     job_execution_timeout_seconds=900
 ) }}
 
 {#
-  copy_partitions replaces each listed partition through adapter.copy_table
-  (adbc.bigquery.copy_table.*). The unlisted 2026-01-12 partition must keep its first-wave
-  rows, which distinguishes a per-partition copy from a full overwrite.
-
-  The model's job timeout overrides the profile's 300 seconds. The runner requires each copy job
-  to carry it and dbt's job labels, which the driver takes from the statement's query options.
+  dbt replaces each listed partition with a copy job. The partition 2026-01-12 is not listed and must
+  keep the rows of the first wave. The runner requires the copy jobs to carry this model's timeout,
+  which overrides the profile's 300 seconds.
 #}
 select
     order_date,

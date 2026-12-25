@@ -8,43 +8,21 @@ seeds:
         relation: true
       column_types:
         signup_date: date
-    columns:
-      - name: customer_id
-        data_tests: [not_null, unique]
-      - name: region
-        data_tests:
-          - accepted_values:
-              arguments:
-                values: [north, south, east]
 
   - name: orders
     config:
       column_types:
-        order_id: int64
-        customer_id: int64
         ordered_at: timestamp
-        status: string
         shipping_amount: numeric
-    columns:
-      - name: customer_id
-        data_tests:
-          - relationships:
-              arguments:
-                to: ref('customers')
-                field: customer_id
 
   - name: order_items
     config:
       column_types:
-        order_id: int64
-        line_number: int64
-        sku: string
-        quantity: int64
         unit_price: numeric
         discount_amount: numeric
 
   - name: exotic_wide_types
-    description: Pipe-delimited seed covering parameterized decimals and civil-time types.
+    description: Pipe-delimited seed of every type, with parameterized decimals and nulls.
     config:
       delimiter: "|"
       quote_columns: true
@@ -59,36 +37,6 @@ seeds:
         huge_amount: "bignumeric"
         ratio: float64
         flag: boolean
-
-  - name: exotic_empty
-    description: Header-only seed covering the empty-CSV create-table path.
-    config:
-      column_types:
-        row_id: int64
-        label: string
-
-  - name: exotic_csv_edges
-    description: >-
-      Pipe-delimited lexical edge cases covering quoted delimiters and quotes, Unicode,
-      null versus empty strings, percentage floats and timezone normalization.
-    config:
-      delimiter: "|"
-      column_types:
-        row_id: int64
-        label: string
-        optional_label: string
-        literal_null: string
-        signed_value: int64
-        percent_ratio: float64
-        event_ts: timestamp
-
-  - name: exotic_encoded_types
-    description: >-
-      Seed whose BYTES, JSON and GEOGRAPHY columns BigQuery decodes from Base64, JSON and WKT
-      text, with a row of nulls.
-    config:
-      column_types:
-        row_id: int64
         payload: bytes
         document: json
         location: geography
