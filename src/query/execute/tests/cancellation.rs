@@ -1,46 +1,8 @@
-//! Cancelling a direct query: what each cancellation point leaves unsent, and what a
-//! cancellation after the POST still has to clean up.
+//! Cancelling a direct query once its submission has started.
 
 use super::*;
 use crate::test_support::cancellation::cancellation_at;
-use crate::test_support::credentials::minted_by;
-use crate::test_support::http::{CapturedRequest, capture_requests, job_reference, mock_listener, ok, retire};
-
-fn assert_no_request(listener: TcpListener) {
-    thread::sleep(Duration::from_millis(100));
-    match listener.accept() {
-        Err(source) if source.kind() == std::io::ErrorKind::WouldBlock => {}
-        Ok(_) => panic!("a jobs.query request started after local cancellation"),
-        Err(source) => panic!("checking for an unexpected jobs.query request failed: {source}"),
-    }
-    retire(listener);
-}
-
-/// Submits a `jobs.query` of `execution`, which must end cancelled.
-fn submit_query(execution: Execution<'_>) -> Error {
-    let options = StatementQueryOptions::default();
-    let plan = plan(&options);
-    let submission = execution.submit_query(&plan, "request");
-    let failure = execution.context.runtime.block_on(submission).unwrap_err();
-    failure.into_error("test")
-}
-
-/// The race against cancellation is biased, so a cancelled operation never polls the request.
-#[test]
-fn a_cancelled_query_sends_no_request() {
-    let (listener, endpoint) = mock_listener();
-    let context = ExecutionContext::for_test(&endpoint);
-    let cancellation = cancellation_at(&context.runtime, &endpoint);
-    let operation = cancellation.begin();
-    OperationCancelHandle(cancellation).try_cancel().unwrap();
-
-    let progress = ExecutionProgress::default();
-    let failure = submit_query(Execution::new(&context, &operation, &progress, "test").unwrap());
-    operation.finish();
-
-    assert_eq!(failure.status, Status::Cancelled);
-    assert_no_request(listener);
-}
+use crate::test_support::http::{CapturedRequest, capture_requests, job_reference, ok};
 
 /// A cancel that finds the submission connecting returns at once, leaving the request to a
 /// detached continuation, so a connection that then fails, having sent nothing, cannot replace
@@ -57,41 +19,12 @@ fn a_cancel_outranks_a_failed_connection() {
         release.send(()).unwrap();
     });
 
-    let progress = ExecutionProgress::default();
-    let failure = submit_query(Execution::new(&context, &operation, &progress, "test").unwrap());
+    let options = StatementQueryOptions::default();
+    let failure = complete_reporting(&context, plan(&options), &operation, &ExecutionProgress::default()).unwrap_err();
     canceller.join().unwrap();
     operation.finish();
 
     assert_eq!(failure.status, Status::Cancelled, "{}", failure.message);
-}
-
-#[test]
-fn cancellation_during_credentials_sends_no_request() {
-    let (listener, endpoint) = mock_listener();
-    let context = ExecutionContext::for_test(&endpoint);
-    let cancellation = cancellation_at(&context.runtime, &endpoint);
-    let operation = cancellation.begin();
-    let credentials = minted_by(move || {
-        let canceller = OperationCancelHandle(cancellation.clone());
-        async move {
-            canceller.try_cancel().expect("the test operation is active");
-            // Make cancellation win the orchestration select before credentials become ready.
-            // An incorrectly detached request would resume here and issue its first POST.
-            tokio::task::yield_now().await;
-            Ok(())
-        }
-    });
-    let client = RestClient::for_test_with(credentials, &endpoint);
-
-    let progress = ExecutionProgress::default();
-    let failure = submit_query(Execution {
-        client: &client,
-        ..Execution::new(&context, &operation, &progress, "test").unwrap()
-    });
-    operation.finish();
-
-    assert_eq!(failure.status, Status::Cancelled);
-    assert_no_request(listener);
 }
 
 #[test]

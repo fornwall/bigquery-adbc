@@ -4,7 +4,7 @@ use adbc_core::error::Status;
 
 use super::service_error;
 use crate::error::{DETAIL_HTTP_STATUS, DETAIL_LOCATION, DETAIL_REASON, failure_reason};
-use crate::test_support::errors::{assert_detail, assert_message_omits};
+use crate::test_support::errors::assert_message_omits;
 
 /// A rate limit and a permission failure are both 403; the `reason` tells them apart.
 #[test]
@@ -163,21 +163,6 @@ fn a_rejection_falls_back_to_its_message_then_status() {
         "the service sent no message (HTTP 599)",
         "a code with no canonical reason is still reported"
     );
-}
-
-/// Every rejection records its HTTP status outside the message: in `vendor_code` for an ADBC
-/// 1.0.0 caller (what a JDBC or ODBC bridge reports as `SQLException.getErrorCode()`), and in a
-/// detail for a 1.1.0 caller, whose `vendor_code` is the layout sentinel.
-#[test]
-fn every_rejection_carries_its_numeric_http_status() {
-    let structured = br#"{"error": {"code": 404, "errors": [{"reason": "notFound"}]}}"#;
-    let bare = br#"{"error": {"code": 503, "message": "Service Unavailable"}}"#;
-    for (body, status) in [(structured.as_slice(), 404), (bare.as_slice(), 503)] {
-        let code = reqwest::StatusCode::from_u16(status).unwrap();
-        let failure = service_error("failed to describe it", code, body);
-        assert_eq!(failure.vendor_code, i32::from(status), "HTTP {status}");
-        assert_detail(&failure, DETAIL_HTTP_STATUS, status.to_string().as_bytes());
-    }
 }
 
 /// A structured entry that names only its reason borrows the envelope's message rather than

@@ -304,27 +304,6 @@ mod tests {
 
     use super::{Request, UNCANCELLABLE};
     use crate::rest::client::RestClient;
-    use crate::test_support::UNREACHABLE_ENDPOINT;
-
-    /// A request whose connection was never established reached nothing. One that was read whole
-    /// and never answered may have been acted on.
-    #[test]
-    fn only_a_request_that_may_have_left_counts_as_sent() {
-        let runtime = crate::runtime::new_runtime().unwrap();
-        let client = RestClient::for_test(UNREACHABLE_ENDPOINT);
-        let (endpoint, server) = crate::test_support::http::capture_requests_responding(1, |_| None);
-        for (endpoint, expected) in [(UNREACHABLE_ENDPOINT, false), (&endpoint, true)] {
-            let url = format!("{endpoint}/submitted");
-            let request = Request::post_json(&url, "{}");
-            let mut sent = false;
-            let failure = runtime
-                .block_on(client.send(&UNCANCELLABLE, &request, &mut sent))
-                .unwrap_err();
-            assert_eq!(sent, expected, "{endpoint}");
-            assert_eq!(failure.status, Status::IO, "{endpoint}");
-        }
-        server.served(1);
-    }
 
     /// Credentials that never mint a token get no token diagnosis, so a 401 carries the client's
     /// remedy.

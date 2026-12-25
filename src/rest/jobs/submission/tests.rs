@@ -686,8 +686,9 @@ fn a_job_submitted_while_cancelling_is_cancelled() {
 /// it there: no job exists to look for or cancel.
 #[test]
 fn a_cancelled_submission_is_not_sent() {
-    for location in [Some("EU"), None] {
-        for (cancelled_at, steps) in [(0, vec![]), (1, vec![(1, "POST", limited())])] {
+    const QUERY: &str = "POST /bigquery/v2/projects/p/queries";
+    for (route, location) in [("POST", Some("EU")), ("POST", None), (QUERY, None)] {
+        for (cancelled_at, steps) in [(0, vec![]), (1, vec![(1, route, limited())])] {
             let script = Script::new(steps);
             let (runtime, _) = job_client(&script.endpoint);
             let (cancellation, operation) = operation_at(&runtime, &script.endpoint);
@@ -700,10 +701,16 @@ fn a_cancelled_submission_is_not_sent() {
                 Ok(())
             });
             for _ in 0..2 {
-                let failure = runtime
-                    .block_on(client.insert_job(&operation, request(location), "query"))
-                    .unwrap_err();
-                assert_eq!(failure.status, Status::Cancelled);
+                let submitted = runtime.block_on(async {
+                    match route {
+                        QUERY => client.query(&operation, "p", Bytes::from_static(b"{}")).await.map(drop),
+                        _ => client
+                            .insert_job(&operation, request(location), "query")
+                            .await
+                            .map(drop),
+                    }
+                });
+                assert_eq!(submitted.unwrap_err().status, Status::Cancelled, "{route}");
             }
             assert_eq!(mints.load(Ordering::Relaxed), cancelled_at + 1);
             script.played();

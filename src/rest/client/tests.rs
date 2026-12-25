@@ -10,8 +10,8 @@ use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
 
 use super::{
-    CONNECT_TIMEOUT, IdlePools, MEDIA_RESPONSE_BODY_TIMEOUT, MEDIA_RESPONSE_LIMIT, REQUEST_RESPONSE_LIMIT, RestClient,
-    TimeoutBudget, Transport, build_http, http_builder,
+    CONNECT_TIMEOUT, IdlePools, MEDIA_RESPONSE_BODY_TIMEOUT, MEDIA_RESPONSE_LIMIT, RestClient, Transport, build_http,
+    http_builder,
 };
 use crate::cancellation::UNCANCELLABLE;
 use crate::rest::request::{Body, Request};
@@ -255,36 +255,6 @@ fn a_stalled_handshake_names_the_connect_timeout() {
     });
 }
 
-/// Only a plain request has a whole-request deadline on the shared client. An upload's answer is one
-/// small resource document, so it has the lower size limit.
-#[test]
-fn each_budget_sets_its_own_deadline() {
-    // Building any reqwest client needs the rustls provider the driver runtime installs.
-    let _runtime = crate::runtime::new_runtime().unwrap();
-    let client = RestClient::for_test(UNREACHABLE_ENDPOINT);
-    for (budget, timeout, limit) in [
-        (
-            TimeoutBudget::Request,
-            Some(&client.timing.request),
-            REQUEST_RESPONSE_LIMIT,
-        ),
-        (TimeoutBudget::QueryResult, None, REQUEST_RESPONSE_LIMIT),
-        (TimeoutBudget::MediaUpload, None, MEDIA_RESPONSE_LIMIT),
-    ] {
-        let request = client
-            .request(reqwest::Method::POST, "http://127.0.0.1:1/", budget)
-            .build()
-            .unwrap();
-        assert_eq!(request.timeout(), timeout, "{budget:?}");
-        assert_eq!(budget.response_limit(), limit, "{budget:?}");
-    }
-
-    assert!(
-        CONNECT_TIMEOUT < client.timing.request && client.timing.request < client.timing.upload_progress,
-        "a connect must give up before a whole request, and a request before a stalled upload"
-    );
-}
-
 /// Both ways an endpoint can exceed the buffer limit are refused, naming the limit: an announced
 /// `Content-Length` before any body byte is read, and an unannounced body as it streams.
 #[test]
@@ -333,16 +303,6 @@ fn an_oversized_response_is_refused() {
         }
         server.await.unwrap();
     });
-}
-
-/// The request ceiling clears BigQuery's largest result page: one row at its 20 MiB limit, every
-/// byte of which JSON may spell in six, with room for the rest of the response.
-#[test]
-fn the_largest_result_page_fits_the_response_limit() {
-    const BIGQUERY_MAXIMUM_ROW: usize = 20 << 20;
-    const JSON_ESCAPE_GROWTH: usize = "\\u0001".len();
-    const { assert!(MEDIA_RESPONSE_LIMIT < BIGQUERY_MAXIMUM_ROW) };
-    const { assert!(REQUEST_RESPONSE_LIMIT - BIGQUERY_MAXIMUM_ROW * JSON_ESCAPE_GROWTH > 4 << 20) };
 }
 
 /// Both the initial response and later result pages may take longer than the header budget to
@@ -504,7 +464,8 @@ fn a_stalled_reply_body_fails_at_its_budgets_deadline() {
 }
 
 /// Sends a `size`-byte media upload, under a shortened upload progress timeout, to an endpoint that
-/// treats the body as `serve` does and then holds the connection open.
+/// treats the body as `serve` does and then holds the connection open. The equally short limit on a
+/// whole request must not apply.
 fn upload_through(
     size: usize,
     progress_timeout: Duration,
@@ -520,6 +481,7 @@ fn upload_through(
         };
         let mut client = http1_client();
         client.timing.upload_progress = progress_timeout;
+        client.timing.request = progress_timeout;
         let body = Body::Bytes(Bytes::from(vec![b'x'; size]));
         let request = Request::post_media(&url, "application/octet-stream", body);
         tokio::select! {

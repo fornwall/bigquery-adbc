@@ -281,8 +281,10 @@ pub(crate) const DETAIL_RPC_CODE: &str = "bigquery.error.rpc_code";
 /// Record the numeric status a failure arrived with, as `vendor_code` and as the detail `key`:
 /// [`DETAIL_HTTP_STATUS`] or [`DETAIL_RPC_CODE`].
 ///
-/// 1.1.0 callers see only the detail, because their `vendor_code` holds the layout sentinel. HTTP
-/// statuses (three digits) and `google.rpc.Code` numbers (0..=16) cannot collide.
+/// ADBC 1.0.0 callers read the `vendor_code`, which a JDBC or ODBC bridge reports as the
+/// `SQLException.getErrorCode()`. 1.1.0 callers see only the detail, because their `vendor_code`
+/// holds the layout sentinel. HTTP statuses (three digits) and `google.rpc.Code` numbers (0..=16)
+/// cannot collide.
 pub(crate) fn record_code(failure: &mut Error, key: &str, code: i32) {
     failure.vendor_code = code;
     add_detail(failure, key, code.to_string());
