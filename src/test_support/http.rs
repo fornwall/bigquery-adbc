@@ -54,7 +54,7 @@ impl CapturedRequest {
         self.body["query"]
             .as_str()
             .or_else(|| self.body["configuration"]["query"]["query"].as_str())
-            .expect("captured BigQuery request has SQL")
+            .unwrap_or_else(|| panic!("no SQL in the captured request {}", self.line))
     }
 
     /// The `connectionProperties` a `jobs.query` or `jobs.insert` request carries.
@@ -91,6 +91,10 @@ pub(crate) fn read_captured_request(stream: &mut TcpStream) -> Option<CapturedRe
             assert_eq!(headers, "", "HTTP request ended before its headers");
             return None;
         }
+    }
+    // A gRPC client of another program can still call a port that belonged to its server before.
+    if headers.starts_with("PRI ") {
+        return None;
     }
     let mut raw_body = vec![0; header(&headers, "content-length").map_or(0, |length| length.parse().unwrap())];
     reader
@@ -137,7 +141,7 @@ pub(crate) fn accept(listener: &TcpListener, stop: Option<&mpsc::Receiver<()>>) 
                     Instant::now() < deadline,
                     "timed out waiting for captured BigQuery request"
                 );
-                thread::sleep(Duration::from_millis(10));
+                thread::sleep(Duration::from_millis(1));
             }
             Err(source) => panic!("accepting captured BigQuery request failed: {source}"),
         }
