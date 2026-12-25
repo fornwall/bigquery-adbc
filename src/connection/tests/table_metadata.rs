@@ -2,24 +2,24 @@
 //! and how a listing reports a metadata error.
 
 use super::*;
-use crate::test_support::errors::assert_message_omits;
 
 /// Cancellation reaches a resent table request that BigQuery does not answer.
 #[test]
-fn discovery_can_be_cancelled_while_it_retries() {
+fn metadata_calls_can_be_cancelled_while_they_retry() {
     use crate::test_support::http::capture_requests_responding;
     use std::sync::mpsc;
     use std::time::Duration;
 
-    for exact in [false, true] {
+    let calls: [fn(&crate::BigQueryConnection) -> Option<adbc_core::error::Error>; 3] = [
+        |c| discover_metadata(c, Some(ObjectDepth::Tables), None, Some("dataset"), None).err(),
+        |c| discover_metadata(c, Some(ObjectDepth::Tables), None, Some("dataset"), Some("events")).err(),
+        |c| c.get_table_schema(None, Some("dataset"), "events").err(),
+    ];
+    for call in calls {
         let (seen, received) = mpsc::channel();
         let (release, released) = mpsc::channel();
-        let count = 2;
         let mut attempts = 0;
-        let (endpoint, requests) = capture_requests_responding(count, move |request| {
-            if !request.path().contains("/tables") {
-                return Some((200, json!({})));
-            }
+        let (endpoint, requests) = capture_requests_responding(2, move |_| {
             attempts += 1;
             if attempts == 1 {
                 return Some((503, json!({"error": {"message": "backend failure"}})));
@@ -31,104 +31,16 @@ fn discovery_can_be_cancelled_while_it_retries() {
         let connection = anonymous_connection_at(&endpoint);
         let cancel = connection.get_cancel_handle();
         let (finished, result) = mpsc::channel();
-        let worker = thread::spawn(move || {
-            let failure = connection
-                .get_objects(
-                    ObjectDepth::Tables,
-                    None,
-                    Some("dataset"),
-                    exact.then_some("events"),
-                    None,
-                    None,
-                )
-                .err()
-                .expect("discovery must be cancelled");
-            finished.send(failure).unwrap();
-        });
+        let worker = thread::spawn(move || finished.send(call(&connection)).unwrap());
         received.recv_timeout(Duration::from_secs(30)).unwrap();
         cancel.try_cancel().unwrap();
         let result = result.recv_timeout(Duration::from_secs(30));
         release.send(()).unwrap();
-        let failure = result.unwrap();
+        let failure = result.unwrap().expect("the call must be cancelled");
         worker.join().unwrap();
-        assert_eq!(requests.join().unwrap().len(), count);
+        requests.served(2);
         assert_eq!(failure.status, Status::Cancelled);
     }
-}
-
-/// dbt 2.0 classifies a missing relation by the literal `404 Not Found:` substring in
-/// the message (`is_bigquery_not_found_error`), ignoring the ADBC status, so both
-/// missing-table shapes must contain that exact spelling.
-#[test]
-fn missing_table_errors_say_404_not_found() {
-    const TABLE: TableId<'_> = TableId {
-        project_id: "p",
-        dataset_id: "d",
-        table_id: "t",
-    };
-    // A missing table, and a table or dataset ID BigQuery rejects, which ADBC GetTableSchema
-    // also reports as missing. All keep the rejection's structured details.
-    for (status, body, reason, message) in [
-        (
-            reqwest::StatusCode::NOT_FOUND,
-            br#"{"error": {"errors": [{"reason": "notFound", "message": "Not found: Table p:d.t"}], "message": "Not found: Table p:d.t"}}"#.as_slice(),
-            "notFound",
-            "failed to get BigQuery table metadata for p.d.t: 404 Not Found: notFound: Not found: \
-             Table p:d.t (HTTP 404)",
-        ),
-        (
-            reqwest::StatusCode::BAD_REQUEST,
-            br#"{"error": {"errors": [{"reason": "invalid", "message": "Invalid table ID"}], "message": "Invalid table ID"}}"#.as_slice(),
-            "invalid",
-            "failed to get BigQuery table metadata for p.d.t: 404 Not Found: BigQuery rejected the \
-             dataset or table ID: invalid: Invalid table ID (HTTP 400)",
-        ),
-        (
-            reqwest::StatusCode::BAD_REQUEST,
-            br#"{"error": {"errors": [{"reason": "invalid", "message": "Invalid dataset ID \"d\""}], "message": "Invalid dataset ID \"d\""}}"#.as_slice(),
-            "invalid",
-            "failed to get BigQuery table metadata for p.d.t: 404 Not Found: BigQuery rejected the \
-             dataset or table ID: invalid: Invalid dataset ID \"d\" (HTTP 400)",
-        ),
-    ] {
-        let source = RequestFailure::rejected(status, bytes::Bytes::from_static(body));
-        let converted = table_metadata_error(TABLE, source);
-        assert_eq!(converted.status, Status::NotFound);
-        assert_eq!(converted.message, message);
-        assert_eq!(
-            converted.details,
-            Some(vec![
-                (
-                    crate::error::DETAIL_REASON.to_owned(),
-                    reason.as_bytes().to_vec()
-                ),
-                (
-                    crate::error::DETAIL_HTTP_STATUS.to_owned(),
-                    status.as_u16().to_string().into_bytes()
-                ),
-            ])
-        );
-    }
-
-    let source = RequestFailure::rejected(
-        reqwest::StatusCode::FORBIDDEN,
-        bytes::Bytes::from_static(br#"{"error": {"message": "Access Denied"}}"#),
-    );
-    let converted = table_metadata_error(TABLE, source);
-    assert_eq!(converted.status, Status::Unauthorized);
-    assert_message_omits(&converted, &["404 Not Found:"]);
-
-    // A failure that never reached the service keeps its status, reported under the caller's
-    // own account of the operation that was running.
-    let converted = table_metadata_error(
-        TABLE,
-        RequestFailure::from(crate::error::error("the statement was cancelled", Status::Cancelled)),
-    );
-    assert_eq!(converted.status, Status::Cancelled);
-    assert_eq!(
-        converted.message,
-        "failed to get BigQuery table metadata for p.d.t: the statement was cancelled"
-    );
 }
 
 /// dbt 2.0 panics on an unknown BigQuery table type, so a type the REST API might grow, an omitted one

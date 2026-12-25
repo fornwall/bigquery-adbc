@@ -35,21 +35,33 @@ fn a_query_has_the_fields_of_its_table() {
     });
 }
 
-/// dbt 2.0 matches the `404 Not Found:` of a missing table. Only BigQuery's `invalid` reason says that
-/// a name cannot be a table ID (see `missing_table_errors_say_404_not_found`). Any other 400 is a
-/// request the driver got wrong, which must not read as a missing table.
+/// dbt 2.0 tells a missing table by the text `404 Not Found:`, not by the status. Only BigQuery's
+/// `invalid` reason says that a name cannot be a table ID. Any other 400 is a request the driver got
+/// wrong, which must not read as a missing table.
 #[test]
 fn only_a_missing_table_is_not_found() {
-    for (code, reason, status) in [
-        (404, "notFound", Status::NotFound),
-        (400, "invalidParameter", Status::InvalidArguments),
+    for (code, reason, status, explanation) in [
+        (404, "notFound", Status::NotFound, "404 Not Found: notFound"),
+        (
+            400,
+            "invalid",
+            Status::NotFound,
+            "404 Not Found: BigQuery rejected the dataset or table ID: invalid",
+        ),
+        (400, "invalidParameter", Status::InvalidArguments, "invalidParameter"),
+        (403, "accessDenied", Status::Unauthorized, "accessDenied"),
     ] {
         let (described, _) = answering(vec![(code, error_body(reason, "refused"))], |connection| {
             connection.get_table_schema(None, Some("dataset"), "events")
         });
-        let error = described.unwrap_err();
-        assert_eq!(error.status, status, "{}", error.message);
-        assert_eq!(error.message.contains("404 Not Found"), code == 404, "{error}");
+        let failure = described.unwrap_err();
+        let context = "failed to get BigQuery table metadata for test-project.dataset.events";
+        assert_eq!(
+            failure.message,
+            format!("{context}: {explanation}: refused (HTTP {code})")
+        );
+        assert_eq!(failure.status, status);
+        assert_eq!(crate::error::failure_reason(&failure), Some(reason));
     }
 }
 

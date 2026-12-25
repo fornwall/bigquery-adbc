@@ -11,12 +11,11 @@ use arrow_array::{Array, Int64Array, RecordBatchReader};
 use serde_json::json;
 
 use super::table_metadata::{ScannedCatalog, ScannedSchema, ScannedTable, reported_table_type};
-use super::{table_metadata_error, table_schema_metadata};
+use super::table_schema_metadata;
 use crate::BigQueryDriver;
 use crate::options::{AuthenticationType, BigQueryDatabaseOption};
 use crate::rest::json::decode_message;
-use crate::rest::metadata::{Table, TableId};
-use crate::rest::retry::RequestFailure;
+use crate::rest::metadata::Table;
 use crate::test_support::arrow::{child_structs, list, strings, typed};
 use crate::test_support::driver::test_connection_at;
 use crate::test_support::errors::{assert_failure, assert_message};
