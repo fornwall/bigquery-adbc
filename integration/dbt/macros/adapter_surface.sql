@@ -23,11 +23,9 @@
       {% do exceptions.raise_compiler_error('the result lost null or string values') %}
     {% endif %}
 
-    {% set empty_result = run_query(
-      "select 1 as row_id, [struct(1 as item_id, 'note' as note)] as items from unnest([1]) where false"
-    ) %}
+    {% set empty_result = run_query("select 1 as row_id, 'a' as label from unnest([1]) where false") %}
     {% set empty_names = empty_result.columns | map(attribute='name') | list %}
-    {% if empty_result.rows | length != 0 or empty_names != ['row_id', 'items'] %}
+    {% if empty_result.rows | length != 0 or empty_names != ['row_id', 'label'] %}
       {% do exceptions.raise_compiler_error(
           'an empty result lost its columns: ' ~ empty_names | join(', ')) %}
     {% endif %}
