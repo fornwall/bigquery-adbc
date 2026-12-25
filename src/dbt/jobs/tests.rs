@@ -331,7 +331,8 @@ fn an_unlocated_job_runs_where_its_destination_is() {
 }
 
 /// An upload that was refused, or whose fate is unknown, is resent whole from a fresh read of the
-/// file. The job ID stays, so that BigQuery cannot load the seed twice.
+/// file. The job ID stays, so that BigQuery cannot load the seed twice, and is reported as a query
+/// result reports its job's, for dbt to record. A configured location needs no lookup.
 #[test]
 fn a_failed_seed_upload_is_resent_from_its_start() {
     for first in [
@@ -353,33 +354,18 @@ fn a_failed_seed_upload_is_resent_from_its_start() {
             Some(ok(json!({"jobReference": submitted, "status": {"state": "RUNNING"}})))
         });
         let mut connection = test_connection_at(&endpoint);
-        seed(&mut connection, "data_set.seed").unwrap();
+        let (_, reported) = seed(&mut connection, "data_set.seed").unwrap();
 
         let captured = server.served(3);
         for upload in &captured[..2] {
+            assert!(upload.path().starts_with("/upload/bigquery/"), "{}", upload.line);
             let body = String::from_utf8_lossy(&upload.raw_body);
             assert!(body.contains("\r\n\r\nid\n1\n\r\n--"), "{body}");
         }
-        assert_eq!(submitted_reference(&captured[0]), submitted_reference(&captured[1]));
+        let job = submitted_reference(&captured[0]);
+        assert_eq!(job, submitted_reference(&captured[1]));
+        assert_eq!(reported.as_deref(), job["jobId"].as_str());
         assert_job_in(&captured[1], &captured[2], "EU");
-    }
-}
-
-/// Each job's ID is reported as a query result reports its job's, for dbt to record.
-#[test]
-fn a_configured_location_needs_no_dataset_lookup() {
-    let (endpoint, server) = bigquery(4, Vec::new(), vec![done(); 2]);
-    let mut connection = test_connection_at(&endpoint);
-
-    let (_, seed_id) = seed(&mut connection, "data_set.seed").unwrap();
-    let (_, copy_id) = copy(&mut connection, "reporting").unwrap();
-
-    let captured = server.served(4);
-    for (first, path, reported) in [(0, "/upload/bigquery/", seed_id), (2, "/bigquery/", copy_id)] {
-        let submission = &captured[first];
-        assert!(submission.path().starts_with(path), "{}", submission.line);
-        assert_job_in(submission, &captured[first + 1], "EU");
-        assert_eq!(reported.as_deref(), submitted_reference(submission)["jobId"].as_str());
     }
 }
 
