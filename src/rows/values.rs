@@ -4,14 +4,14 @@
 //! schema is not consulted again.
 
 use std::fmt::Display;
-use std::iter::StepBy;
 use std::sync::Arc;
 
-use arrow_array::types::{BinaryType, ByteArrayType, Utf8Type};
 use arrow_array::{
-    Array as _, ArrayRef, GenericByteArray, ListArray, RecordBatch, RecordBatchOptions, StructArray, make_array,
+    Array as _, ArrayRef, ListArray, RecordBatch, RecordBatchOptions, StringArray, StructArray, make_array,
 };
-use arrow_buffer::{ArrowNativeType, BooleanBufferBuilder, Buffer, NullBuffer, NullBufferBuilder, OffsetBuffer};
+use arrow_buffer::{
+    ArrowNativeType as _, BooleanBuffer, Buffer, MutableBuffer, NullBuffer, OffsetBuffer, ToByteSlice as _,
+};
 use arrow_data::ArrayData;
 use arrow_schema::{ArrowError, DataType, Field, Fields, SchemaRef};
 use base64::Engine as _;
@@ -59,8 +59,22 @@ pub(crate) fn rest_rows_to_record_batch(
     }
 }
 
-/// The cells of one column, a row apart in a table.
-type Cells<'a> = StepBy<std::slice::Iter<'a, Cell>>;
+/// The cells of one column: the one at `index` in each row of a table.
+#[derive(Clone, Copy)]
+struct Cells<'a> {
+    table: &'a [Cell],
+    /// How many cells a row has.
+    width: usize,
+    index: usize,
+}
+
+impl<'a> Cells<'a> {
+    #[inline]
+    fn iter(self) -> impl ExactSizeIterator<Item = &'a Cell> {
+        let rows = self.table.chunks_exact(self.width);
+        rows.map(move |row| row.get(self.index).unwrap_or(&Cell::Null))
+    }
+}
 
 /// Why a value cannot be converted. `row` is its index in the column being converted, and `path`
 /// leads from there to the value.
@@ -106,13 +120,17 @@ impl Converter<'_> {
         parents: Option<&NullBuffer>,
     ) -> Result<Vec<ArrayRef>, Failure> {
         let convert = |(index, field): (usize, &Arc<Field>)| {
-            let cells = cells.get(index..).unwrap_or_default().iter().step_by(fields.len());
-            let array = self.column(field, cells.clone())?;
+            let cells = Cells {
+                table: cells,
+                width: fields.len(),
+                index,
+            };
+            let array = self.column(field, cells)?;
             if !field.is_nullable() && array.null_count() > parents.map_or(0, NullBuffer::null_count) {
                 let is_missing = |(row, cell): (usize, &Cell)| {
                     matches!(cell, Cell::Null) && parents.is_none_or(|parents| parents.is_valid(row))
                 };
-                let row = cells.enumerate().position(is_missing).unwrap_or_default();
+                let row = cells.iter().enumerate().position(is_missing).unwrap_or_default();
                 return Err(Failure::new(row, "BigQuery returned a NULL for a REQUIRED field"));
             }
             Ok(array)
@@ -135,7 +153,7 @@ impl Converter<'_> {
             return Err(Failure::default());
         }
         let data_type = field.data_type();
-        let length = cells.len();
+        let length = cells.iter().len();
         match data_type {
             DataType::List(item) => return self.list(item, cells),
             DataType::Struct(fields) => {
@@ -151,33 +169,21 @@ impl Converter<'_> {
             return Err(Failure::new(0, format!("no REST decoder for Arrow type {data_type}")));
         };
         let (buffers, nulls) = match kind {
-            BigQueryType::Int64 => self.primitive(kind, cells, parse_integer),
-            BigQueryType::Float64 => self.primitive(kind, cells, parse_float),
-            BigQueryType::Date => self.primitive(kind, cells, parse_date),
-            BigQueryType::Time => self.primitive(kind, cells, parse_time),
-            BigQueryType::DateTime => self.primitive(kind, cells, parse_datetime),
-            BigQueryType::Timestamp => self.primitive(kind, cells, parse_timestamp),
-            BigQueryType::Numeric => self.primitive(kind, cells, parse_numeric),
-            BigQueryType::BigNumeric => self.primitive(kind, cells, parse_bignumeric),
-            BigQueryType::Interval => self.primitive(kind, cells, parse_interval),
-            BigQueryType::Bool => {
-                let mut bits = BooleanBufferBuilder::new(length);
-                let nulls = self.read(kind, cells, |text| {
-                    bits.append(text.map_or(Some(false), parse_boolean)?);
-                    Some(())
-                })?;
-                Ok((vec![bits.finish().into_inner()], nulls))
-            }
+            BigQueryType::String => return self.strings(cells),
             BigQueryType::Bytes => {
-                return self.bytes::<BinaryType>(kind, &cells, |text, data| BASE64.decode_vec(text, data).ok());
+                let (buffers, nulls) = self.bytes(kind, cells)?;
+                (buffers.into(), nulls)
+            }
+            BigQueryType::Bool => {
+                let (values, nulls) = self.fixed_width(kind, cells, 1)?;
+                let bits = BooleanBuffer::collect_bool(length, |row| values.get(row) == Some(&1));
+                (vec![bits.into_inner()], nulls)
             }
             _ => {
-                return self.bytes::<Utf8Type>(kind, &cells, |text, data| {
-                    data.extend_from_slice(text);
-                    Some(())
-                });
+                let (values, nulls) = self.fixed_width(kind, cells, data_type.primitive_width().unwrap_or(1))?;
+                (vec![values], nulls)
             }
-        }?;
+        };
         ArrayData::builder(data_type.clone())
             .len(length)
             .buffers(buffers)
@@ -187,81 +193,86 @@ impl Converter<'_> {
             .map_err(|source| Failure::new(0, source.to_string()))
     }
 
-    /// Calls `read` with the text of each cell, `None` for a NULL, and returns which are NULL.
-    fn read(
-        &self,
-        kind: BigQueryType,
-        cells: Cells<'_>,
-        mut read: impl FnMut(Option<&[u8]>) -> Option<()>,
-    ) -> Result<Option<NullBuffer>, Failure> {
-        let mut nulls = NullBufferBuilder::new(cells.len());
-        for (row, cell) in cells.enumerate() {
-            let text = match cell {
-                Cell::Null => None,
-                Cell::Text(span) => Some(self.rows.text(*span)),
-                Cell::Array(_) | Cell::Record(_) => {
-                    let reason = format!("expected the text of a {}, not an array or object", kind.sql());
-                    return Err(Failure::new(row, reason));
-                }
-            };
-            nulls.append(text.is_some());
-            if read(text).is_none() {
-                return Err(Failure::new(row, invalid(kind)));
-            }
-        }
-        Ok(nulls.finish())
-    }
-
-    fn primitive<N: ArrowNativeType>(
-        &self,
-        kind: BigQueryType,
-        cells: Cells<'_>,
-        parse: fn(&[u8]) -> Option<N>,
-    ) -> Result<(Vec<Buffer>, Option<NullBuffer>), Failure> {
-        let mut values = Vec::with_capacity(cells.len());
-        let nulls = self.read(kind, cells, |text| {
-            values.push(text.map_or_else(|| Some(N::default()), parse)?);
-            Some(())
-        })?;
-        Ok((vec![Buffer::from_vec(values)], nulls))
-    }
-
-    fn bytes<T: ByteArrayType<Offset = i32>>(
-        &self,
-        kind: BigQueryType,
-        cells: &Cells<'_>,
-        append: fn(&[u8], &mut Vec<u8>) -> Option<()>,
-    ) -> Result<ArrayRef, Failure> {
-        let text_length = |cell: &Cell| match cell {
-            Cell::Text(span) => span.end - span.start,
-            _ => 0,
-        };
-        let mut data = Vec::with_capacity(cells.clone().map(text_length).sum());
-        let mut offsets = Vec::with_capacity(cells.len() + 1);
-        offsets.push(0_i32);
-        let nulls = self.read(kind, cells.clone(), |text| {
-            append(text.unwrap_or_default(), &mut data)?;
-            offsets.push(i32::try_from(data.len()).ok()?);
-            Some(())
-        })?;
-        GenericByteArray::<T>::try_new(OffsetBuffer::new(offsets.into()), data.into(), nulls)
+    fn strings(&self, cells: Cells<'_>) -> Result<ArrayRef, Failure> {
+        let ([offsets, data], nulls) = self.bytes(BigQueryType::String, cells)?;
+        StringArray::try_new(OffsetBuffer::new(offsets.into()), data, nulls)
             .map(|array| Arc::new(array) as ArrayRef)
             .map_err(|_| {
                 // What Arrow checks of these buffers, and nothing has yet, is a string's UTF-8.
                 let is_invalid =
                     |cell: &Cell| matches!(cell, Cell::Text(span) if str::from_utf8(self.rows.text(*span)).is_err());
                 Failure::new(
-                    cells.clone().position(is_invalid).unwrap_or_default(),
+                    cells.iter().position(is_invalid).unwrap_or_default(),
                     "the value is not UTF-8",
                 )
             })
     }
 
+    /// Reads values of `width` bytes, which are zero for a NULL.
+    // Inlined, it would be compiled for size like its caller, and so would the functions below.
+    #[inline(never)]
+    #[optimize(speed)]
+    fn fixed_width(
+        &self,
+        kind: BigQueryType,
+        cells: Cells<'_>,
+        width: usize,
+    ) -> Result<(Buffer, Option<NullBuffer>), Failure> {
+        let mut values = MutableBuffer::from_len_zeroed(cells.iter().len() * width);
+        let mut has_nulls = false;
+        for (row, (cell, value)) in cells.iter().zip(values.chunks_exact_mut(width)).enumerate() {
+            match self.text(kind, row, cell)? {
+                None => has_nulls = true,
+                Some(text) => parse(kind, text, value).ok_or_else(|| Failure::new(row, invalid(kind)))?,
+            }
+        }
+        Ok((values.into(), has_nulls.then(|| validity(cells))))
+    }
+
+    /// Reads strings or bytes into the two buffers of an array, the offsets and the data.
+    #[inline(never)]
+    #[optimize(speed)]
+    fn bytes(&self, kind: BigQueryType, cells: Cells<'_>) -> Result<([Buffer; 2], Option<NullBuffer>), Failure> {
+        let text_length = |cell: &Cell| match cell {
+            Cell::Text(span) => span.end - span.start,
+            _ => 0,
+        };
+        let mut data = Vec::with_capacity(cells.iter().map(text_length).sum());
+        let mut offsets = Vec::with_capacity(cells.iter().len() + 1);
+        offsets.push(0_i32);
+        let mut has_nulls = false;
+        for (row, cell) in cells.iter().enumerate() {
+            match self.text(kind, row, cell)? {
+                None => has_nulls = true,
+                Some(text) if kind == BigQueryType::Bytes => {
+                    decode_base64(text, &mut data).ok_or_else(|| Failure::new(row, invalid(kind)))?;
+                }
+                Some(text) => data.extend_from_slice(text),
+            }
+            // It fits: the data is not longer than the response, of which the client takes 128 MiB.
+            offsets.push(i32::usize_as(data.len()));
+        }
+        Ok(([offsets.into(), data.into()], has_nulls.then(|| validity(cells))))
+    }
+
+    /// The text of a cell, `None` for a NULL.
+    #[inline]
+    fn text(&self, kind: BigQueryType, row: usize, cell: &Cell) -> Result<Option<&[u8]>, Failure> {
+        match cell {
+            Cell::Null => Ok(None),
+            Cell::Text(span) => Ok(Some(self.rows.text(*span))),
+            Cell::Array(_) | Cell::Record(_) => {
+                let reason = format!("expected the text of a {}, not an array or object", kind.sql());
+                Err(Failure::new(row, reason))
+            }
+        }
+    }
+
     fn list(&self, item: &Arc<Field>, cells: Cells<'_>) -> Result<ArrayRef, Failure> {
         let mut elements = Vec::new();
-        let mut offsets = Vec::with_capacity(cells.len() + 1);
+        let mut offsets = Vec::with_capacity(cells.iter().len() + 1);
         offsets.push(0_i32);
-        for (row, cell) in cells.enumerate() {
+        for (row, cell) in cells.iter().enumerate() {
             match cell {
                 // BigQuery has no NULL arrays and sends an empty one instead.
                 Cell::Null => {}
@@ -270,7 +281,12 @@ impl Converter<'_> {
             }
             offsets.push(i32::try_from(elements.len()).map_err(|_| Failure::new(row, "too many array elements"))?);
         }
-        let values = self.column(item, elements.iter().step_by(1)).map_err(|failure| {
+        let cells = Cells {
+            table: &elements,
+            width: 1,
+            index: 0,
+        };
+        let values = self.column(item, cells).map_err(|failure| {
             let row = offsets
                 .partition_point(|offset| offset.as_usize() <= failure.row)
                 .saturating_sub(1);
@@ -291,12 +307,13 @@ impl Converter<'_> {
         width: usize,
         is_range: bool,
     ) -> Result<(Vec<Cell>, Option<NullBuffer>), Failure> {
-        let mut cells = Vec::with_capacity(values.len() * width);
-        let mut nulls = NullBufferBuilder::new(values.len());
-        for (row, value) in values.enumerate() {
+        let mut cells = Vec::with_capacity(values.iter().len() * width);
+        let mut has_nulls = false;
+        for (row, value) in values.iter().enumerate() {
             let fits = match value {
                 Cell::Null => {
                     cells.extend(std::iter::repeat_n(Cell::Null, width));
+                    has_nulls = true;
                     true
                 }
                 Cell::Text(span) if is_range => {
@@ -315,9 +332,8 @@ impl Converter<'_> {
                 let expected = if is_range { "a RANGE" } else { "an object" };
                 return Err(Failure::new(row, format!("expected {expected} of {width} values")));
             }
-            nulls.append(!matches!(value, Cell::Null));
         }
-        Ok((cells, nulls.finish()))
+        Ok((cells, has_nulls.then(|| validity(values))))
     }
 
     /// The bounds of a `[start, end)` literal. One that is `UNBOUNDED` or empty is NULL.
@@ -338,6 +354,40 @@ impl Converter<'_> {
         };
         Some([bound(bounds.get(..comma)?)?, bound(bounds.get(comma + 1..)?)?])
     }
+}
+
+/// Which of the cells are not NULL.
+#[inline(never)]
+#[optimize(speed)]
+fn validity(cells: Cells<'_>) -> NullBuffer {
+    let mut cells = cells.iter();
+    BooleanBuffer::collect_bool(cells.len(), |_| !matches!(cells.next(), Some(Cell::Null))).into()
+}
+
+/// Inlined, this would slow down the reading of strings.
+#[inline(never)]
+fn decode_base64(text: &[u8], data: &mut Vec<u8>) -> Option<()> {
+    BASE64.decode_vec(text, data).ok()
+}
+
+/// Reads a text into the bytes of a value of `kind`. A BOOL takes one.
+#[inline]
+fn parse(kind: BigQueryType, text: &[u8], value: &mut [u8]) -> Option<()> {
+    let mut store = |bytes: &[u8]| value.copy_from_slice(bytes);
+    match kind {
+        BigQueryType::Int64 => store(parse_integer(text)?.to_byte_slice()),
+        BigQueryType::Float64 => store(parse_float(text)?.to_byte_slice()),
+        BigQueryType::Bool => store(&[parse_boolean(text)?.into()]),
+        BigQueryType::Date => store(parse_date(text)?.to_byte_slice()),
+        BigQueryType::Time => store(parse_time(text)?.to_byte_slice()),
+        BigQueryType::DateTime => store(parse_datetime(text)?.to_byte_slice()),
+        BigQueryType::Timestamp => store(parse_timestamp(text)?.to_byte_slice()),
+        BigQueryType::Numeric => store(parse_numeric(text)?.to_byte_slice()),
+        BigQueryType::BigNumeric => store(parse_bignumeric(text)?.to_byte_slice()),
+        BigQueryType::Interval => store(parse_interval(text)?.to_byte_slice()),
+        _ => return None,
+    }
+    Some(())
 }
 
 #[cold]

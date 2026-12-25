@@ -91,7 +91,16 @@ fn parse_digits(text: &[u8]) -> Option<i64> {
 #[optimize(speed)]
 pub(super) fn parse_integer(text: &[u8]) -> Option<i64> {
     let (negative, digits) = split_sign(text);
-    let (chunk, rest) = digits.split_at(digits.len().min(CHUNK));
+    match digits.split_at_checked(CHUNK) {
+        Some((chunk, rest)) if !rest.is_empty() => parse_long_integer(negative, chunk, rest),
+        _ => Some(with_sign(negative, parse_digits(digits)?)),
+    }
+}
+
+/// Parses more digits than a [`CHUNK`]. Inlined, it would slow down the shorter numbers.
+#[inline(never)]
+#[optimize(speed)]
+fn parse_long_integer(negative: bool, chunk: &[u8], rest: &[u8]) -> Option<i64> {
     // The rest is added below zero, where `i64` reaches one further than above it.
     let mut number = -parse_digits(chunk)?;
     for byte in rest {
