@@ -187,11 +187,18 @@ pub(crate) struct QueryParameterValue {
     pub(crate) value: Option<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(crate) array_values: Vec<Self>,
-    /// The members of a `STRUCT`, keyed by member name.
-    #[serde(skip_serializing_if = "std::collections::HashMap::is_empty")]
-    pub(crate) struct_values: std::collections::HashMap<String, Self>,
+    /// The members of a `STRUCT` and their names.
+    #[serde(serialize_with = "serialize_members", skip_serializing_if = "Vec::is_empty")]
+    pub(crate) struct_values: Vec<(String, Self)>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) range_value: Option<Box<RangeValue>>,
+}
+
+fn serialize_members<S: serde::Serializer>(
+    members: &[(String, QueryParameterValue)],
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    serializer.collect_map(members.iter().map(|(name, value)| (name, value)))
 }
 
 /// The two bounds of a `RANGE` parameter value; an absent bound is unbounded.
