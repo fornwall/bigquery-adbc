@@ -81,21 +81,31 @@ The release profile in [Cargo.toml](../Cargo.toml) uses `opt-level = "z"`. It ke
 the C interface needs to contain panics, and overflow checks where Arrow's arithmetic leads to
 unsafe indexing.
 
+The busiest functions for [REST rows](../src/rows) and the one that decodes
+[LZ4 blocks](../src/arrow_ipc_bigquery/compression.rs) have the attribute `#[optimize(speed)]`. It
+applies to a function and to what is inlined into it. A function that is itself inlined into a
+caller without the attribute loses it, so most of these are also `#[inline(never)]`.
+
 | Level | Bytes | Instructions for REST, 16 columns | Instructions for Arrow IPC, nested with LZ4 |
 | --- | ---: | ---: | ---: |
-| `"z"` | 5,546,080 | 100% | 100% |
-| `"s"` | 5,997,616 | 75% | 82% |
-| `3` | 8,244,872 | 61% | 55% |
+| `"z"` | 5,350,736 | 100% | 100% |
+| `"z"`, without the attributes | 5,346,352 | 199% | 121% |
+| `"s"` | 5,780,416 | 108% | 99% |
+| `3` | 7,829,704 | 95% | 67% |
 
-These figures are from a build on top of commit `789290f0`. The cases are `wide/convert` and
-`deep/decode-lz4`. With `"z"`, they take about 0.9 ms and less than 0.1 ms of CPU time for a batch.
-To build another level, set `CARGO_PROFILE_RELEASE_OPT_LEVEL`.
+These figures are from builds with Rust 1.101.0 on top of commit `7dbc3dfb`. The cases are
+`wide/decode` with `wide/convert`, and `deep/decode-lz4`. With `"z"`, they take about 0.3 ms and
+0.1 ms of CPU time for a batch. To build another level, set `CARGO_PROFILE_RELEASE_OPT_LEVEL`.
+
+Compare the cases with LZ4 by instructions, not by cycles. Their data is nearly constant, so most of
+the time goes to one short loop of `lz4_flex`. If the linker places it across a 64-byte line, they
+take 25% to 50% more cycles.
 
 No crate has a level of its own. `arrow-data` at `"s"` would add 45,888 bytes, and only validate the
 data of an ingest faster: 1,024 rows of a number and a string take 66,000 instructions instead of
-115,000. The other hot crates did not gain when tried on commit `b239b019`. `lz4_flex` compiles to
-the same inner loop. `serde_json` is no faster at `"s"` and slower at `3`, as much of it is generic
-code that is compiled with the driver.
+115,000. A level for `lz4_flex` has no effect, as its decoder is inlined into the driver's code. The
+other hot crates did not gain when tried on commit `b239b019`. `serde_json` is no faster at `"s"`
+and slower at `3`, as much of it is generic code that is compiled with the driver.
 
 ## Choices in the code
 

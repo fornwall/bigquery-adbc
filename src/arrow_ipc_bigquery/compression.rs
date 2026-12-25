@@ -6,6 +6,7 @@
 
 use arrow_buffer::{Buffer, MutableBuffer};
 use arrow_schema::ArrowError;
+use lz4_flex::block::DecompressError;
 use twox_hash::XxHash32;
 
 use super::ipc_error;
@@ -106,8 +107,7 @@ fn decode_frame(mut input: &[u8], output: &mut MutableBuffer, length: usize) -> 
             } else {
                 &[]
             };
-            lz4_flex::block::decompress_into_with_dict(block, target, window)
-                .map_err(|error| invalid(&error.to_string()))?
+            decompress_block(block, target, window).map_err(|error| invalid(&error.to_string()))?
         };
     }
     if flags & CONTENT_CHECKSUM != 0
@@ -119,6 +119,18 @@ fn decode_frame(mut input: &[u8], output: &mut MutableBuffer, length: usize) -> 
         return Err(invalid("not the declared length"));
     }
     Ok(())
+}
+
+/// Decodes a compressed block, whose matches may reach into the `window` before it.
+// `lz4_flex` is inlined here, and would be compiled for size in the caller.
+#[inline(never)]
+#[optimize(speed)]
+fn decompress_block(block: &[u8], target: &mut [u8], window: &[u8]) -> Result<usize, DecompressError> {
+    if window.is_empty() {
+        lz4_flex::block::decompress_into(block, target)
+    } else {
+        lz4_flex::block::decompress_into_with_dict(block, target, window)
+    }
 }
 
 fn take<const N: usize>(input: &mut &[u8]) -> Result<[u8; N], ArrowError> {
