@@ -1,8 +1,8 @@
 # Binary size
 
 This page is for maintainers. It records what keeps the shared library small, what that costs, and
-how to measure it. The figures are for x86-64 Linux and Rust 1.100.1. Unless noted, sizes are those
-of commit `b116c5eb`.
+how to measure it. The figures are for x86-64 Linux and Rust 1.101.0. Unless noted, sizes are those
+of commit `7e6c7d7f`.
 
 ## Measuring
 
@@ -13,7 +13,8 @@ stat -c %s target/release/libadbc_driver_bigquery.so
 
 Build only the `cdylib`, as above: Cargo skips link-time optimization if it builds other crate types
 too. To see what a library contains, build it with `CARGO_PROFILE_RELEASE_STRIP=none` and run
-`nm -CS --size-sort` on it.
+`nm -CS --size-sort` on it. Do not compare the sizes of builds with different profiles: stripped
+afterwards, such a library is 5,224 bytes smaller than one that the build strips.
 
 To compare speed, count the cycles of one benchmark case, alternating between the builds:
 
@@ -24,9 +25,7 @@ BENCH_COUNT=deep/decode/1024 perf stat -e cycles:u taskset -c 8 path/to/ipc
 BENCH_COUNT=none perf stat -e cycles:u taskset -c 8 path/to/ipc
 ```
 
-The speeds below are medians and ranges of at least 15 runs on top of commit `4b1516bc`, for batches
-of 1,024 rows. Decoding IPC is so fast that `COUNTED_ITERATIONS` was raised to 5,000 for `deep` and
-50,000 for `scalar`.
+The speeds below are for batches of 1,024 rows.
 
 ## Build options
 
@@ -38,18 +37,18 @@ distribution leaves the file out, because other linkers refuse the flags.
 
 | Library | Bytes | Difference |
 | --- | ---: | ---: |
-| With all options | 5,499,904 | |
-| Merging identical functions, but not constants | 5,552,160 | +52,256 |
-| Merging neither | 5,599,648 | +99,744 |
-| Without frame pointers | 5,639,648 | +139,744 |
-| With AWS-LC's code for CPUs with ADX | 5,742,368 | +242,464 |
-| With that code and unwind tables for AWS-LC's C code | 5,813,216 | +313,312 |
-| Without any of the options | 6,159,968 | +660,064 |
+| With all options | 4,689,288 | |
+| Merging identical functions, but not constants | 4,722,216 | +32,928 |
+| Merging neither | 4,762,280 | +72,992 |
+| Without frame pointers | 4,797,256 | +107,968 |
+| With AWS-LC's code for CPUs with ADX | 4,931,752 | +242,464 |
+| With that code and unwind tables for AWS-LC's C code | 4,999,464 | +310,176 |
+| Without any of the options | 5,307,128 | +617,840 |
 
 On AArch64 Linux, only AWS-LC's C code is built without unwind tables. GNU ld, the default linker
-there, cannot merge, and frame pointers would make the library larger. Cross-built on top of commit
-`a4a57ea6`, the library is 5,510,400 bytes instead of 5,575,936. The unwind data shrinks by 79,760
-bytes, but the file only in steps of 64 KiB, the alignment of its segments.
+there, cannot merge, and frame pointers would make the library larger. Cross-built, the library is
+4,461,696 bytes instead of 4,527,232. The unwind data shrinks by 76,576 bytes, but the file only in
+steps of 64 KiB, the alignment of its segments.
 
 **Merging** gives functions, or constants, with the same content the same address. That matters only
 to code that tells them apart by address. No code compares the merged constants this way. `bytes` and
@@ -59,8 +58,8 @@ same. The driver recognizes its own streams by the address of their release func
 `-- -Clink-arg=-Wl,--print-icf-sections` to the build command.
 
 **Frame pointers** shorten the unwind tables, which are needed to turn panics into ADBC errors.
-Reading REST results takes 9% to 14% fewer CPU cycles with them, depending on the columns. Decoding
-Arrow IPC takes up to 2% more, which is less than the variation between runs.
+With them, reading REST results takes between 1% fewer and 6% more CPU cycles, depending on the
+columns, and decoding Arrow IPC up to 7% fewer. These figures compare the fastest of 30 runs.
 
 **AWS-LC** has a second implementation of X25519 and RSA for CPUs with ADX. Leaving it out does not
 affect AES-GCM, which encrypts the data. On a Ryzen 9 7950X3D, the client's part of a TLS 1.3
@@ -81,29 +80,30 @@ The release profile in [Cargo.toml](../Cargo.toml) uses `opt-level = "z"`. It ke
 the C interface needs to contain panics, and overflow checks where Arrow's arithmetic leads to
 unsafe indexing.
 
-The busiest functions for [REST rows](../src/rows) and the one that decodes
-[LZ4 blocks](../src/arrow_ipc_bigquery/compression.rs) have the attribute `#[optimize(speed)]`. It
-applies to a function and to what is inlined into it. A function that is itself inlined into a
-caller without the attribute loses it, so most of these are also `#[inline(never)]`.
+The busiest functions have the attribute `#[optimize(speed)]`: those that read
+[REST rows](../src/rows), decode [LZ4 blocks](../src/arrow_ipc_bigquery/compression.rs) and
+[copy rows](../src/ingest/normalize/gather.rs) for an ingest. It applies to a function and to what
+is inlined into it. A function that is itself inlined into a caller without the attribute loses it,
+so most of these are also `#[inline(never)]`.
 
 | Level | Bytes | Instructions for REST, 16 columns | Instructions for Arrow IPC, nested with LZ4 |
 | --- | ---: | ---: | ---: |
-| `"z"` | 5,350,736 | 100% | 100% |
-| `"z"`, without the attributes | 5,346,352 | 199% | 121% |
-| `"s"` | 5,780,416 | 108% | 99% |
-| `3` | 7,829,704 | 95% | 67% |
+| `"z"` | 4,689,288 | 100% | 100% |
+| `"z"`, without the attributes | 4,675,048 | 197% | 121% |
+| `"s"` | 5,002,712 | 108% | 99% |
+| `3` | 6,797,888 | 94% | 67% |
 
-These figures are from builds with Rust 1.101.0 on top of commit `7dbc3dfb`. The cases are
-`wide/decode` with `wide/convert`, and `deep/decode-lz4`. With `"z"`, they take about 0.3 ms and
-0.1 ms of CPU time for a batch. To build another level, set `CARGO_PROFILE_RELEASE_OPT_LEVEL`.
+The cases are `wide/convert`, whose count includes the decoding, and `deep/decode-lz4`. With `"z"`,
+they take about 0.3 ms and 0.1 ms of CPU time for a batch. To build another level, set
+`CARGO_PROFILE_RELEASE_OPT_LEVEL`.
 
 Compare the cases with LZ4 by instructions, not by cycles. Their data is nearly constant, so most of
 the time goes to one short loop of `lz4_flex`. If the linker places it across a 64-byte line, they
 take 25% to 50% more cycles.
 
-No crate has a level of its own. `arrow-data` at `"s"` would add 45,888 bytes, and only validate the
-data of an ingest faster: 1,024 rows of a number and a string take 66,000 instructions instead of
-115,000. A level for `lz4_flex` has no effect, as its decoder is inlined into the driver's code. The
+No crate has a level of its own. `arrow-data` at `"s"` would add 13,664 bytes, and only validate the
+data of an ingest faster: 1,024 rows of a number and a string take 48,000 instructions instead of
+107,000. A level for `lz4_flex` has no effect, as its decoder is inlined into the driver's code. The
 other hot crates did not gain when tried on commit `b239b019`. `serde_json` is no faster at `"s"`
 and slower at `3`, as much of it is generic code that is compiled with the driver.
 
