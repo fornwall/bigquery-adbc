@@ -144,11 +144,29 @@ fn a_rejected_read_is_decided_by_its_job() {
                 }
                 Err(QueryFailure::Request(failure)) => {
                     assert_eq!(expected, "rejected", "{case}");
-                    assert_message(&failure, &[&format!("{reason}: read denied")]);
+                    assert_message(
+                        &failure,
+                        &[&format!("{reason}: read denied"), "check the job before running"],
+                    );
                 }
                 Err(failure @ QueryFailure::Rejected(_)) => panic!("{failure:?}"),
             }
         }
+    }
+}
+
+/// An answer that cannot be read, or that is about another job, says nothing about this one.
+#[test]
+fn an_unreadable_answer_leaves_the_outcome_open() {
+    for (answer, problem) in [
+        (ok(json!([])), "failed to decode"),
+        (about("other-job", json!({"jobComplete": true})), "other-job"),
+    ] {
+        let (outcome, ..) = poll(ResultMode::Rows, vec![answer]);
+        let Err(QueryFailure::Request(failure)) = outcome else {
+            panic!("unexpected {outcome:?}");
+        };
+        assert_message(&failure, &[problem, "; check the job before running it again (Query: "]);
     }
 }
 

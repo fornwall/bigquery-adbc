@@ -35,6 +35,8 @@ Release notes for bigquery-adbc. The project is experimental and releases may br
   slept, returns an error. The driver used to send it again, which could run it twice.
 - If a finished query comes with errors or warnings and the driver cannot check whether the query
   failed, the message says so. It used to say that the query failed.
+- If the driver cannot read the results of a query that BigQuery accepted, the error says to check the
+  job before running the query again.
 - A new query on a statement, or a Python cursor, no longer runs once for each row that a refused
   ingest, a dry run or `ExecuteSchema` left bound. An `INSERT` could write its rows many times.
 - When BigQuery refuses the call that commits a bulk ingest, the error says that no rows were written.

@@ -7,7 +7,7 @@
 
 use std::time::Duration;
 
-use adbc_core::error::{Result, Status};
+use adbc_core::error::{Error, Result, Status};
 use tokio::time::Instant;
 
 use crate::diag::diag;
@@ -85,7 +85,7 @@ impl Execution<'_> {
                         };
                         // Waiting cannot fix a denial, a malformed request or a missing job.
                         if !retryable_failure(failure.status) {
-                            return Err(failure.into());
+                            return Err(undecided(failure));
                         }
                         if running {
                             // The job's end bounds this wait.
@@ -105,8 +105,9 @@ impl Execution<'_> {
                     "the BigQuery jobs.getQueryResults response",
                     self.operation,
                 )
-                .await?;
-                let canonical = response.confirm_polled_job(&reference)?;
+                .await
+                .map_err(undecided)?;
+                let canonical = response.confirm_polled_job(&reference).map_err(undecided)?;
                 response.job_reference = Some(canonical.clone());
                 let processed = response.total_bytes_processed;
                 complete.absorb(response);
@@ -157,8 +158,7 @@ impl Execution<'_> {
             JobOutcome::Succeeded(_) => Ok(()),
             JobOutcome::Running | JobOutcome::Unverified => {
                 let what = "BigQuery reported errors, but not whether the query failed";
-                let failure = query_error(what, Some(reference), &response.errors);
-                Err(with_remedy(failure, "check the job before running it again").into())
+                Err(undecided(query_error(what, Some(reference), &response.errors)))
             }
         }
     }
@@ -227,6 +227,11 @@ impl Execution<'_> {
         job.job_reference = Some(reference);
         Ok(job)
     }
+}
+
+/// `failure` ended the wait for a job that BigQuery accepted, and says nothing about what the job did.
+fn undecided(failure: Error) -> QueryFailure {
+    with_remedy(failure, "check the job before running it again").into()
 }
 
 /// Whether reading the results of a job proven successful could add nothing the caller needs, so
