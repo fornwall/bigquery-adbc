@@ -55,7 +55,7 @@ jobs:
       # and install it through cibuildwheel's before-all command in pyproject.toml.
       - name: Install the pinned Rust toolchain on the host
         if: runner.os != 'Linux'
-        run: rustup toolchain install
+        run: rustup toolchain install --no-self-update
 
       - name: Build, repair, and test the wheel
         uses: pypa/cibuildwheel@c00fd09edf27d24e38c7ca523f71e198115bee93 # v4.4.0
@@ -324,7 +324,7 @@ jobs:
       - *checkout
 
       - name: Install the pinned Rust toolchain
-        run: rustup toolchain install
+        run: rustup toolchain install --no-self-update
 
       # The token lasts 30 minutes, and the action revokes it when the job ends.
       - uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6

@@ -138,10 +138,11 @@ cp "$root/rust-toolchain.toml" "$source_dir/rust-toolchain.toml"
 dbt_date=$(git -C "$source_dir" show --no-patch --format=%cs HEAD)
 identifier="(modified with bigquery-adbc $driver_version) ${DBT_COMMIT:0:10} $dbt_date"
 
-# rustup selects the toolchain from the directory it runs in.
+# rustup selects the toolchain from the directory it runs in. By default it would also replace itself, and
+# fail without a network even if it has the toolchain.
 (
   cd "$source_dir"
-  rustup toolchain install
+  rustup toolchain install --no-self-update
   # The default work directory is inside this repository, so Cargo also reads the .cargo/config.toml
   # of the driver. Its options are chosen for the driver alone, and these variables override them.
   RUSTFLAGS='' AWS_LC_SYS_CFLAGS_aarch64_unknown_linux_gnu='' \
