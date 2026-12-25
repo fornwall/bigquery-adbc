@@ -4,6 +4,8 @@ Release notes for bigquery-adbc. The project is experimental and releases may br
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-12-25
+
 ### Breaking changes
 
 - The URL that exchanges the token of an external account must be on a host of Google's Security Token
@@ -14,8 +16,8 @@ Release notes for bigquery-adbc. The project is experimental and releases may br
 - The option `adbc.bigquery.notebook_execute_job.service_account` is gone. No version of dbt sets
   it. A notebook still runs as the service account that the credentials name.
 - `adbc.bigquery.create_batch.batch_yml` takes only the
-  [form of YAML that dbt writes](docs/DBT.md#python-models). It used to take any YAML, for which the
-  library contained a general parser.
+  [form of YAML that dbt writes](https://github.com/fornwall/bigquery-adbc/blob/main/docs/DBT.md#python-models).
+  It used to take any YAML, for which the library contained a general parser.
 - `adbc.bigquery.dataproc.pooling_timeout` refuses an empty string with `INVALID_ARGUMENT`. It used
   to count as zero. dbt sends a number.
 
@@ -380,7 +382,8 @@ Release notes for bigquery-adbc. The project is experimental and releases may br
 - First public release. Python wheels cover Linux x86-64 and AArch64, macOS x86-64 and arm64, and
   Windows x86-64.
 
-[Unreleased]: https://github.com/fornwall/bigquery-adbc/compare/v0.10.0...HEAD
+[Unreleased]: https://github.com/fornwall/bigquery-adbc/compare/v0.11.0...HEAD
+[0.11.0]: https://github.com/fornwall/bigquery-adbc/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/fornwall/bigquery-adbc/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/fornwall/bigquery-adbc/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/fornwall/bigquery-adbc/compare/v0.7.0...v0.8.0
