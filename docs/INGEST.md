@@ -125,6 +125,7 @@ Arrow maps have no BigQuery type. Ingest them as a list of key and value structs
 - **Arrays** cannot contain NULL, and a NULL array is stored as an empty one.
 - **`RANGE` values** need a start before their end at microsecond precision. A NULL bound is
   unbounded. For `RANGE<DATETIME>`, bounds after `3600-12-31 23:59:59.999999` are rejected.
+- **Durations** over about 292 years return `INVALID_DATA`, although an `INTERVAL` can be longer.
 - **A NULL struct** can have nullable scalar fields. If it has required or repeated fields at any
   level, Storage Write may reject it.
 - **`ARRAY<TIMESTAMP>`** cannot be written and returns `NOT_IMPLEMENTED`. An append can leave such a
