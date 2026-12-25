@@ -102,6 +102,7 @@ classifies the failure.
 | Seeds, table copies, Python models and other dbt operations | [dbt](../src/dbt.rs). [statement/operations.rs](../src/statement/operations.rs) decides which one a statement runs. |
 | C handles, locking and `fork` | [ffi/handle.rs](../src/ffi/handle.rs) |
 | Checks on Arrow data from C | [ffi/import.rs](../src/ffi/import.rs) |
+| `SIGPIPE`, which must not end the host | [ffi/signals.rs](../src/ffi/signals.rs) |
 | Logging | [diag.rs](../src/diag.rs) |
 
 ## Rules the code keeps

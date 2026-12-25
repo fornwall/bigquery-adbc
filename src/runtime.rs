@@ -12,6 +12,9 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio::task::JoinError;
 
 use crate::error::error;
+// Hosts without the C interface are Rust programs, which ignore SIGPIPE. Miri has no signals.
+#[cfg(all(feature = "ffi", target_os = "linux", not(miri)))]
+use crate::ffi::signals;
 
 pub(crate) type SharedRuntime = Arc<DriverRuntime>;
 
@@ -58,8 +61,24 @@ impl DriverRuntime {
     fn block_on_erased(&self, future: Pin<&mut dyn Future<Output = ()>>) {
         assert!(!self.orphaned(), "{INHERITED_ACROSS_FORK}");
         let runtime: &Runtime = self;
-        block_in_place(|| runtime.block_on(future));
+        block_in_place(|| {
+            // Inside `block_in_place`, which can start a thread of the host that would inherit this.
+            #[cfg(all(feature = "ffi", target_os = "linux", not(miri)))]
+            let _sigpipe = signals::Blocked::new();
+            runtime.block_on(future);
+        });
     }
+}
+
+/// Unblocks SIGPIPE on the calling thread, for a new thread that will start a command. The thread
+/// inherited that the driver blocks the signal, and the command would inherit it too.
+#[allow(
+    dead_code,
+    reason = "the thread that runs the command of a credential will call this"
+)]
+pub(crate) fn unblock_sigpipe() {
+    #[cfg(all(feature = "ffi", target_os = "linux", not(miri)))]
+    signals::set_blocked(false);
 }
 
 /// Hands a multithreaded Tokio worker back to its host before blocking. Ordinary threads run
@@ -138,6 +157,8 @@ pub(crate) fn new_runtime() -> Result<SharedRuntime> {
         .enable_all()
         .thread_name("bigquery-adbc")
         .on_thread_start(move || {
+            #[cfg(all(feature = "ffi", target_os = "linux", not(miri)))]
+            signals::set_blocked(true);
             // Later threads run blocking work, which needs no randomness.
             if on_start.load(Ordering::Relaxed) < workers {
                 draw_randomness();

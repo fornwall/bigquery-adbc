@@ -10,8 +10,9 @@
 //!   translation onto the driver's own types.
 //! * [`import`], [`stream`]: bound Arrow input checked before import, and result streams
 //!   exported with panics contained.
+//! * `signals`: keeps SIGPIPE from ending the host, on Linux, for the driver's runtime.
 //!
-//! Nothing outside this module knows the driver is exported over C.
+//! Nothing else outside this module knows the driver is exported over C.
 //!
 //! `adbc_ffi` supplies the C struct definitions, but not the exporter, as its `export_driver!`:
 //!
@@ -51,6 +52,8 @@ mod options;
 #[cfg(test)]
 #[cfg(not(miri))]
 mod roundtrip;
+#[cfg(all(target_os = "linux", not(miri)))]
+pub(crate) mod signals;
 mod statement;
 mod stream;
 #[cfg(test)]

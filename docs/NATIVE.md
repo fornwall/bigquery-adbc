@@ -75,6 +75,13 @@ A child process created with `fork` cannot use the parent's databases, connectio
 Open a new database in the child. Calls on inherited handles return `INVALID_STATE`. Releasing one
 in the child is safe, but does not free its memory.
 
+## Signals
+
+The driver does not end the program with `SIGPIPE` when a server closes a connection. It installs no
+signal handlers and does not change what your program does about a signal. On Linux it blocks
+`SIGPIPE` on the calling thread during a call, so the callbacks of a stream that you bind, and threads
+that they start, can run with the signal blocked.
+
 ## Passing Arrow data to the driver
 
 Data that you bind must follow the Arrow C data interface, with valid memory behind every pointer
