@@ -143,15 +143,14 @@ flatbuffers = { version = "26.12.11", default-features = false }
 lz4_flex = { version = "0.14.2", default-features = false }
 # LZ4 frame header, block and content checksums.
 twox-hash = { version = "2.1.5", default-features = false, features = ["xxhash32"] }
-# gRPC status details, which arrive in a base64 header.
+# BYTES in JSON, the details of a gRPC status, and signed tokens.
 base64 = { version = "0.23.1", default-features = false, features = ["alloc"] }
 # Reference-counted request bodies avoid copying on retries.
 bytes = { version = "1.12.2", default-features = false }
 # The Storage API's messages.
 prost = { version = "0.14.6", default-features = false, features = ["derive", "std"] }
-# Stream trait for CSV upload bodies.
-futures-core = { version = "0.3.34", default-features = false }
-# Bounded concurrent streams for metadata listings; hyper-util links the crate already.
+# The bodies of CSV uploads, and bounded concurrency for metadata listings; hyper-util links the crate
+# already.
 futures-util = { version = "0.3.34", default-features = false, features = ["alloc"] }
 
 # Header types for credentials and gRPC metadata.
@@ -193,7 +192,7 @@ tokio = { version = "1.55.0", default-features = false, features = [
 # ReaderStream bounds asynchronous CSV upload reads to one chunk at a time.
 tokio-util = { version = "0.7.20", default-features = false, features = ["io"] }
 # Listed for the `ffi` feature to cap.
-tracing = { version = "0.1.45", default-features = false, features = ["std"] }
+tracing = { version = "0.1.45", default-features = false }
 
 [dev-dependencies]
 adbc_driver_manager = "0.25.0"

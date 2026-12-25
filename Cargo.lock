@@ -231,7 +231,6 @@ dependencies = [
  "bytes",
  "flatbuffers 25.12.19",
  "flatbuffers 26.12.11",
- "futures-core",
  "futures-util",
  "h2",
  "http",

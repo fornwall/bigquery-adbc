@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, ready};
 use std::time::Duration;
 
-use futures_core::Stream as _;
+use futures_util::Stream as _;
 use tokio::io::AsyncReadExt as _;
 use tokio::time::Instant;
 use tokio_util::io::ReaderStream;

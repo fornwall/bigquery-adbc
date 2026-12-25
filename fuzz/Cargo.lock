@@ -153,7 +153,6 @@ dependencies = [
  "base64",
  "bytes",
  "flatbuffers",
- "futures-core",
  "futures-util",
  "http",
  "http-body",
