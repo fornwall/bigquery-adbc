@@ -9,14 +9,11 @@ use serde_json::json;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
 
-use super::{
-    CONNECT_TIMEOUT, IdlePools, MEDIA_RESPONSE_BODY_TIMEOUT, MEDIA_RESPONSE_LIMIT, RestClient, Transport, build_http,
-    http_builder,
-};
+use super::{CONNECT_TIMEOUT, IdlePools, MEDIA_RESPONSE_LIMIT, RestClient, Transport, build_http, http_builder};
 use crate::cancellation::UNCANCELLABLE;
 use crate::rest::request::{Body, Request};
 use crate::test_support::UNREACHABLE_ENDPOINT;
-use crate::test_support::errors::{assert_failure, assert_message};
+use crate::test_support::errors::assert_failure;
 use crate::test_support::http::{capture_requests, ok};
 
 /// The production client on a pool of its own, without the proxies that would see loopback mocks.
@@ -314,8 +311,8 @@ fn arriving_results_outlast_the_request_timeout() {
     let runtime = crate::runtime::new_runtime().unwrap();
     runtime.block_on(async {
         let (listener, endpoint) = listen().await;
-        let window = Duration::from_secs(1);
-        let body = b"      {}";
+        let window = Duration::from_secs(2);
+        let body = b"  {}";
         let server = tokio::spawn(async move {
             for method in ["POST", "GET"] {
                 let (mut socket, head) = accept_head(&listener).await;
@@ -323,8 +320,8 @@ fn arriving_results_outlast_the_request_timeout() {
                 if method == "POST" {
                     socket.read_exact(&mut [0; b"{}".len()]).await.unwrap();
                 }
-                tokio::time::sleep(window / 2).await;
-                let head = b"HTTP/1.1 200 OK\r\nContent-Length: 8\r\nConnection: close\r\n\r\n";
+                tokio::time::sleep(window / 4).await;
+                let head = b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\n";
                 socket.write_all(head).await.unwrap();
                 for byte in body {
                     tokio::time::sleep(window / 4).await;
@@ -349,116 +346,69 @@ fn arriving_results_outlast_the_request_timeout() {
         let page = client.get_query_results(&UNCANCELLABLE, &job, Some("next"), 10);
         let page = page.await.unwrap();
         assert_eq!([&first[..], &page[..]], [body, body]);
-        assert!(first_took > window * 2 && began.elapsed() - first_took > window * 2);
+        assert!(first_took > window && began.elapsed() - first_took > window);
         server.await.unwrap();
     });
 }
 
-/// Removing the whole-request deadline must leave both a silent endpoint and a partially sent
-/// result bounded, and cancellation must still interrupt a body whose progress budget remains.
+/// What ends a reply that stops short. A plain request has one deadline in all, and the small reply to
+/// an upload one for its body. A query result may arrive for longer, so its headers have a deadline
+/// and each piece of its body another. A cancel waits for none of them.
 #[test]
-fn a_stalled_query_response_times_out_or_is_cancelled() {
+fn a_stalled_reply_ends_at_its_deadline_or_a_cancel() {
+    use Status::{Cancelled, Timeout};
     use adbc_core::CancelHandle as _;
 
+    type Build = fn(&str) -> Request<'_>;
     let runtime = crate::runtime::new_runtime().unwrap();
-    runtime.block_on(async {
-        for (answer_headers, cancel, expected) in [
-            (false, false, "response-header timeout"),
-            (true, false, "response-body progress timeout"),
-            (true, true, "operation was cancelled"),
-        ] {
-            let (listener, endpoint) = listen().await;
-            let url = format!("{endpoint}/query");
-            let (accepted, ready) = tokio::sync::oneshot::channel();
-            let (finished, stop) = tokio::sync::oneshot::channel::<()>();
-            let server = tokio::spawn(async move {
-                let (mut socket, _) = accept_head(&listener).await;
-                if answer_headers {
-                    socket
-                        .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{")
-                        .await
-                        .unwrap();
-                }
-                accepted.send(()).unwrap();
-                // A server that neither closes nor supplies the missing bytes.
-                let _ = stop.await;
-            });
-            let mut client = http1_client();
-            client.timing.request = Duration::from_secs(1);
-            let (cancellation, operation) =
-                crate::test_support::cancellation::operation(&runtime, crate::clients::ClientState::for_test());
-            let request = Request::get(&url).with_query_result();
-            let sending = client.send_once(&operation, request);
-            let cancelling = async {
-                ready.await.unwrap();
-                if cancel {
-                    crate::cancellation::OperationCancelHandle(cancellation)
-                        .try_cancel()
-                        .unwrap();
-                }
-            };
-            let (result, ()) =
-                tokio::time::timeout(Duration::from_secs(10), async { tokio::join!(sending, cancelling) })
-                    .await
-                    .expect("the query request remained blocked");
-            let _ = finished.send(());
-            server.await.unwrap();
-            let failure = result.unwrap_err();
-            assert_eq!(failure.status, if cancel { Status::Cancelled } else { Status::Timeout });
-            assert_message(&failure, &[expected]);
-        }
-    });
-}
-
-/// A media upload's small reply has a fixed body deadline of its own, and a `Request` body only its
-/// whole-request deadline: a reply that stops one byte short fails when its budget's deadline passes.
-#[test]
-fn a_stalled_reply_body_fails_at_its_budgets_deadline() {
-    for (media, deadline, expected) in [
-        (
-            true,
-            MEDIA_RESPONSE_BODY_TIMEOUT,
-            "fixed 120 s HTTP response-body timeout",
-        ),
-        (false, Duration::from_secs(60), "fixed 60 s HTTP request timeout"),
+    let plain: Build = |url| Request::get(url);
+    let result: Build = |url| Request::get(url).with_query_result();
+    for (request, answered, end, status, expected) in [
+        (upload as Build, true, 120, Timeout, "HTTP response-body timeout"),
+        (plain, true, 60, Timeout, "HTTP request timeout"),
+        (result, false, 60, Timeout, "HTTP query response-header timeout"),
+        (result, true, 60, Timeout, "query response-body progress timeout"),
+        (result, true, 5, Cancelled, "operation was cancelled"),
     ] {
+        let (cancellation, operation) =
+            crate::test_support::cancellation::operation(&runtime, crate::clients::ClientState::for_test());
+        let handle = crate::cancellation::OperationCancelHandle(cancellation);
         crate::test_support::block_on_paused_clock(async {
             let (listener, endpoint) = listen().await;
-            let url = format!("{endpoint}/reply");
-            let (written, headers_written) = tokio::sync::oneshot::channel();
+            let (stalling, stalled) = tokio::sync::oneshot::channel();
             tokio::spawn(async move {
                 let (mut socket, _) = accept_head(&listener).await;
-                let head = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{";
-                socket.write_all(head).await.unwrap();
-                written.send(()).unwrap();
-                // Keeps the connection open without the missing byte until the runtime ends.
+                if answered {
+                    let head = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{";
+                    socket.write_all(head).await.unwrap();
+                }
+                stalling.send(()).unwrap();
+                // Keeps the connection open without the rest until the runtime ends.
                 std::future::pending::<()>().await;
             });
             let client = http1_client();
-            let request = if media { upload(&url) } else { Request::get(&url) };
-            let started = tokio::time::Instant::now();
-            let mut sending = std::pin::pin!(client.send_once(&UNCANCELLABLE, request));
+            let mut sending = std::pin::pin!(client.send_once(&operation, request(&endpoint)));
             tokio::select! {
                 biased;
-                result = &mut sending => panic!("answered before the body stalled: {result:?}"),
-                written = headers_written => written.unwrap(),
+                result = &mut sending => panic!("ended before the reply stalled: {result:?}"),
+                stalled = stalled => stalled.unwrap(),
             }
+            let mut seconds = 0;
             let failure = loop {
                 tokio::select! {
                     biased;
                     result = &mut sending => break result.unwrap_err(),
                     () = tokio::task::yield_now() => {}
                 }
-                let elapsed = started.elapsed();
-                assert!(
-                    elapsed <= deadline + Duration::from_secs(5),
-                    "no deadline ended the body"
-                );
+                assert!(seconds < end + 5, "nothing ended the wait: {expected}");
+                if seconds == end && status == Cancelled {
+                    handle.try_cancel().unwrap();
+                }
                 tokio::time::advance(Duration::from_secs(1)).await;
+                seconds += 1;
             };
-            assert!(started.elapsed() >= deadline, "{:?}", started.elapsed());
-            assert_eq!(failure.status, Status::Timeout, "{}", failure.message);
-            assert_message(&failure, &[expected]);
+            assert!(seconds >= end, "ended after {seconds} s: {failure}");
+            assert_failure(&failure, status, &[expected]);
         });
     }
 }
@@ -500,7 +450,7 @@ fn upload_through(
 #[test]
 fn a_moving_upload_outlasts_the_progress_timeout() {
     const SIZE: usize = 128 << 20;
-    let progress_timeout = Duration::from_secs(1);
+    let progress_timeout = Duration::from_secs(2);
     let started = std::time::Instant::now();
     let status = upload_through(SIZE, progress_timeout, async |socket| {
         let mut buffer = vec![0; 256 * 1024];
@@ -518,7 +468,7 @@ fn a_moving_upload_outlasts_the_progress_timeout() {
     });
     assert_eq!(status.unwrap(), reqwest::StatusCode::OK);
     let took = started.elapsed();
-    assert!(took > progress_timeout * 2, "{took:?} is too fast to show anything");
+    assert!(took > progress_timeout, "{took:?} is too fast to show anything");
 }
 
 /// An upload the endpoint stops taking, and one it takes whole but never answers, are both

@@ -17,7 +17,7 @@ use crate::rest::rejection::service_error;
 use crate::rest::request::{Body, Request};
 use crate::test_support::UNREACHABLE_ENDPOINT;
 use crate::test_support::cancellation::{job_client, operation_at};
-use crate::test_support::http::{capture_requests, capture_requests_responding, error_body};
+use crate::test_support::http::{capture_requests, capture_requests_gated, capture_requests_responding, error_body};
 
 fn rejection(status: u16, body: &str) -> Error {
     service_error("", StatusCode::from_u16(status).unwrap(), body.as_bytes())
@@ -270,7 +270,9 @@ fn a_cancel_ends_a_request_in_flight() {
 #[test]
 fn a_cancel_ends_the_wait_between_attempts() {
     for run_to_answer in [false, true] {
-        let (endpoint, server) = capture_requests(vec![(503, error_body("backendError", "later"))]);
+        let (answering, answered) = tokio::sync::oneshot::channel();
+        let unavailable = vec![(503, error_body("backendError", "later"))];
+        let (endpoint, server) = capture_requests_gated(unavailable, move || answering.send(()).is_ok());
         let (runtime, client) = job_client(&endpoint);
         let (cancellation, operation) = operation_at(&runtime, &endpoint);
         let hour = Duration::from_secs(3600);
@@ -278,6 +280,8 @@ fn a_cancel_ends_the_wait_between_attempts() {
         request.run_to_answer = run_to_answer;
         let sending = client.call(&operation, &request, RetryDelays::uniform(Schedule::new(hour, hour, 2)));
         let cancelling = async {
+            answered.await.unwrap();
+            // Lets the answer arrive. A cancel that overtakes it ends the request alike.
             tokio::time::sleep(Duration::from_millis(100)).await;
             OperationCancelHandle(cancellation).try_cancel().unwrap();
         };
