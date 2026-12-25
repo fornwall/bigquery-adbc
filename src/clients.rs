@@ -2,7 +2,8 @@
 
 use std::borrow::Cow;
 use std::collections::{HashSet, VecDeque};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+use std::time::{Duration, SystemTime};
 
 use adbc_core::error::Result;
 
@@ -25,6 +26,8 @@ pub(crate) struct ClientState {
     configuration: OnceLock<ClientConfiguration>,
     rest: OnceLock<RestClient>,
     write: OnceLock<StorageClient>,
+    /// Connections whose result was read to its end, and when that was.
+    idle_storage: Mutex<Vec<(StorageClient, SystemTime)>>,
     /// The driver's idle REST connection pools, of which the REST transport takes one and to
     /// which it returns; `None` where no database owns the state.
     idle_pools: Option<Arc<IdlePools>>,
@@ -40,6 +43,13 @@ pub(crate) struct ClientState {
 /// A dataset's project and dataset IDs.
 pub(crate) type DatasetKey = (ProjectIdentifier, Arc<str>);
 
+/// For how long a result may use the connection of an earlier one. A call on a connection that died
+/// unnoticed waits 55 s, until the pings find out.
+const STORAGE_IDLE_TIME: Duration = Duration::from_secs(30);
+
+/// Enough for a few workers that each read one result after another.
+const STORAGE_IDLE_CLIENTS: usize = 4;
+
 /// FIFO eviction bounds retained state; lookups scan at most 32 entries.
 const DATASET_LOCATION_CACHE_ENTRIES: usize = 32;
 
@@ -51,6 +61,7 @@ impl ClientState {
             configuration: OnceLock::new(),
             rest: OnceLock::new(),
             write: OnceLock::new(),
+            idle_storage: Mutex::default(),
             idle_pools,
             storage_read_disabled: Mutex::default(),
             dataset_locations: Mutex::default(),
@@ -88,17 +99,20 @@ impl ClientState {
         if let Some(client) = self.write.get() {
             return Ok(client.clone());
         }
-        let client = self.read_client(runtime).await?;
+        let client = self.storage_client(runtime).await?;
         Ok(self.write.get_or_init(|| client).clone())
     }
 
-    /// A connection owned by one result, including its session creation and resumed streams.
-    /// Sharing one HTTP/2 connection would let paused results exhaust its receive window and
-    /// prevent unrelated results or new sessions from progressing. Credentials remain shared.
+    /// A connection that one result has to itself, from the creation of its session on. If results
+    /// shared one, the unread rows of a paused result could fill its receive window and hold back
+    /// the others. A result that has read all its rows gives it to [`Self::keep_storage_client`].
     ///
     /// The default endpoint must not see the token of another universe: a Google Cloud of its own,
     /// whose APIs are not under `googleapis.com`.
-    pub(crate) async fn read_client(&self, runtime: &SharedRuntime) -> Result<StorageClient> {
+    pub(crate) async fn storage_client(&self, runtime: &SharedRuntime) -> Result<StorageClient> {
+        if let Some((client, _)) = self.idle_storage().pop() {
+            return Ok(client);
+        }
         let configuration = self.configuration(runtime)?;
         if configuration.endpoints.storage.is_none()
             && let Some(universe) = configuration.credentials.universe_domain().await
@@ -114,6 +128,21 @@ impl ClientState {
             configuration.credentials.clone(),
             &self.user_agent(),
         )
+    }
+
+    pub(crate) fn keep_storage_client(&self, client: StorageClient) {
+        let mut idle = self.idle_storage();
+        if idle.len() < STORAGE_IDLE_CLIENTS {
+            idle.push((client, SystemTime::now()));
+        }
+    }
+
+    /// The connections that are fit for reuse. Unlike `Instant`, `SystemTime` goes on while a laptop
+    /// sleeps.
+    fn idle_storage(&self) -> MutexGuard<'_, Vec<(StorageClient, SystemTime)>> {
+        let mut idle = lock(&self.idle_storage);
+        idle.retain(|(_, since)| since.elapsed().is_ok_and(|idle| idle < STORAGE_IDLE_TIME));
+        idle
     }
 
     pub(crate) fn storage_read_disabled(&self, project: &str) -> bool {
@@ -275,12 +304,13 @@ impl std::fmt::Debug for ClientState {
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
+    use std::time::Duration;
 
     use adbc_core::CancelHandle as _;
     use adbc_core::error::{Result, Status};
     use adbc_core::options::IngestMode;
 
-    use super::{ClientState, DATASET_LOCATION_CACHE_ENTRIES, test_config};
+    use super::{ClientState, DATASET_LOCATION_CACHE_ENTRIES, STORAGE_IDLE_CLIENTS, STORAGE_IDLE_TIME, test_config};
     use crate::cancellation::{Operation, OperationCancelHandle, UNCANCELLABLE};
     use crate::config::{ClientConfiguration, ServiceEndpoints};
     use crate::options::AuthenticationType;
@@ -351,6 +381,28 @@ mod tests {
             });
             assert_eq!(run(&runtime, &state, &operation).unwrap_err().status, Status::Cancelled);
             operation.finish();
+        }
+    }
+
+    #[test]
+    fn a_few_connections_are_kept_for_a_short_time() {
+        let runtime = new_runtime().unwrap();
+        let client = runtime
+            .block_on(ClientState::for_test().storage_client(&runtime))
+            .unwrap();
+        // Its configuration is invalid, so it has no other clients than the ones it is given.
+        let mut config = test_config();
+        config.authentication_type = AuthenticationType::JsonCredentialString;
+        let state = ClientState::for_test_with(&config);
+        for (age, reused) in [(Duration::ZERO, STORAGE_IDLE_CLIENTS), (STORAGE_IDLE_TIME, 0)] {
+            for _ in 0..=STORAGE_IDLE_CLIENTS {
+                state.keep_storage_client(client.clone());
+            }
+            for (_, since) in state.idle_storage.lock().unwrap().iter_mut() {
+                *since -= age;
+            }
+            let taken = std::iter::from_fn(|| runtime.block_on(state.storage_client(&runtime)).ok());
+            assert_eq!(taken.count(), reused, "{age:?}");
         }
     }
 

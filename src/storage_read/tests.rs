@@ -385,7 +385,7 @@ mod mock_reads {
     }
 
     /// The unread rows of a paused result fill the receive window of its connection, so no other
-    /// result may share it.
+    /// result may share it. One that was read to its end leaves its connection to the next.
     #[test]
     fn a_connection_serves_one_result_at_a_time() {
         let fixture = Fixture::new();
@@ -397,6 +397,10 @@ mod mock_reads {
         for _ in 0..2 {
             assert_eq!(open().collect::<Result<Vec<_>, _>>().unwrap(), fixture.batches);
         }
+        assert_eq!(mock.connections(), 2);
+        // One that was released early does not leave its connection.
+        drop(paused);
+        let _two = (open(), open());
         assert_eq!(mock.connections(), 3);
     }
 
@@ -451,7 +455,7 @@ mod mock_reads {
 
         config.endpoints.storage = Some(crate::test_support::UNREACHABLE_ENDPOINT.into());
         let clients = ClientState::for_test_with(&config);
-        let client = clients.read_client(&fixture.runtime);
+        let client = clients.storage_client(&fixture.runtime);
         fixture.runtime.block_on(client).unwrap();
     }
 

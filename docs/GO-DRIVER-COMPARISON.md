@@ -57,7 +57,7 @@ Option names that start with `adbc.bigquery.sql.`
 | Optional-job mode | Not an option. Both ways of reading have the same schema, with collation. | Offers inline Arrow and streams that need no session permission. Inline results can have an inferred schema and other job metadata, and fail on columns with a collation. |
 | Order of rows | Kept, unless you ask for [parallel reading](QUERIES.md#order-and-parallelism). | Kept if it finds `ORDER BY` in the SQL, which can miss valid clauses. |
 | Storage Read not permitted or not applicable | Falls back to REST. | Returns the error. |
-| Storage Read connections | One for each result, shared by its streams. | One for all results of a connection, including paused ones. |
+| Storage Read connections | One for each result that is being read, shared by its streams. | One for all results of a connection, including paused ones. |
 | Scripts | Returns the script's own result. | Follows child jobs. Some scripts that end in DML, DDL or `ASSERT` hang, or return nothing in the fork. |
 | Partitioned execution | Supported, and partitions can be read repeatedly. | `NOT_IMPLEMENTED` |
 | Lost or failed requests | Retried with the same ID. Lost jobs are looked up, and [some failed ones](QUERIES.md#retries-and-timeouts) run again. | Duplicate or lost submissions are errors. |

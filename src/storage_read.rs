@@ -88,7 +88,10 @@ pub(crate) fn reader(
     }
     let project = &job_reference.project_id;
     let (client, session) = runtime.block_on(async {
-        let client = operation.wait(clients.read_client(runtime)).await?.map_err(Refused)?;
+        let client = operation
+            .wait(clients.storage_client(runtime))
+            .await?
+            .map_err(Refused)?;
         let session = create_read_session(&client, clients, operation, project, destination, max_streams).await?;
         Ok::<_, Unopened>((client, session))
     })?;
@@ -107,11 +110,12 @@ pub(crate) fn reader(
         let reason = format!("the Storage Read schema cannot be converted to the driver's ({reason})");
         Refused(not_implemented(reason))
     })?;
+    let clients = clients.clone();
     Ok(spawn_result_reader(
         runtime.clone(),
         schema,
         operation.clone(),
-        |sink| read_streams(client, session.streams, session_schema, sink),
+        |sink| read_streams(clients, client, session.streams, session_schema, sink),
     ))
 }
 
@@ -165,6 +169,7 @@ fn lasting_refusal(source: &RpcError) -> Option<bool> {
 
 /// Reads the streams of a session in parallel. The first failure ends them all, as does a cancel.
 async fn read_streams(
+    clients: Arc<ClientState>,
     client: StorageClient,
     streams: Vec<String>,
     session_schema: SchemaRef,
@@ -183,6 +188,7 @@ async fn read_streams(
     while let Some(joined) = sink.operation.wait(readers.join_next()).await.map_err(stream_error)? {
         joined.map_err(|source| task_failure("Storage Read stream", &source))??;
     }
+    clients.keep_storage_client(client);
     Ok(())
 }
 

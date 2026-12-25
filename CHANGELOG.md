@@ -18,6 +18,8 @@ Release notes for bigquery-adbc. The project is experimental and releases may br
 - Closing a connection, or turning autocommit on, no longer waits for BigQuery to end the session of
   its transactions. It still waits for the commit, or for the rollback of a transaction that ran more
   than `SELECT` statements.
+- Large results that are read one after another use the same Storage Read connection. This saves two
+  round trips and about 15 million CPU instructions for each result.
 
 ### Fixed
 
