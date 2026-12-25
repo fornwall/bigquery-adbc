@@ -6,7 +6,7 @@ use arrow_array::types::{
     IntervalMonthDayNanoType, Time64MicrosecondType, TimestampMicrosecondType, UInt64Type,
 };
 use arrow_array::{Array, ArrayRef};
-use arrow_schema::{DataType, TimeUnit};
+use arrow_schema::{DataType, IntervalUnit, TimeUnit};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 
@@ -48,7 +48,7 @@ pub(super) fn parameter_value(
                 parameter_value(parameter_type, &cast(&array.slice(row, 1), value_type)?, 0)
             }
             DataType::Struct(_) => struct_value(parameter_type, array, row),
-            _ => scalar_value(&array.slice(row, 1)).map(text),
+            _ => scalar_value(array, row).map(text),
         };
     };
     let elements = entry(row);
@@ -117,51 +117,34 @@ fn cast(array: &ArrayRef, data_type: &DataType) -> Rendered<ArrayRef> {
         .map_err(|reason| format!(" is an Arrow {} that BigQuery cannot hold: {reason}", array.data_type()))
 }
 
-/// Renders the only value of `array`, which is not NULL.
-fn scalar_value(array: &ArrayRef) -> Rendered<String> {
-    let data_type = array.data_type();
-    let canonical = match data_type {
-        DataType::UInt64 => {
-            return i64::try_from(array.as_primitive::<UInt64Type>().value(0))
-                .map(|value| value.to_string())
-                .map_err(|_| {
-                    " is an Arrow UInt64 that exceeds BigQuery INT64; bind it as a STRING or NUMERIC parameter instead"
-                        .to_owned()
-                });
-        }
-        DataType::Decimal32(_, _) => return decimal_value::<Decimal32Type>(array),
-        DataType::Decimal64(_, _) => return decimal_value::<Decimal64Type>(array),
-        DataType::Decimal128(_, _) => return decimal_value::<Decimal128Type>(array),
-        DataType::Decimal256(_, _) => return decimal_value::<Decimal256Type>(array),
-        // BigQuery does not move hours into the days of an INTERVAL, so all of it is time.
-        DataType::Duration(unit) => {
-            let value = *values_buffer(array).typed_data::<i64>().first().ok_or(UNPLANNED)?;
-            // What saturates is far outside an INTERVAL.
-            let micros = match unit {
-                TimeUnit::Second => value.saturating_mul(1_000_000),
-                TimeUnit::Millisecond => value.saturating_mul(1_000),
-                TimeUnit::Microsecond => value,
-                TimeUnit::Nanosecond => value / 1_000,
-            };
-            return format_interval(0, 0, micros);
-        }
-        data_type => canonical_scalar_data_type(data_type).ok_or(UNPLANNED)?,
-    };
-    let array = cast(array, &canonical)?;
-    match canonical {
-        DataType::Boolean => Ok(array.as_boolean().value(0).to_string()),
-        DataType::Int64 => Ok(array.as_primitive::<Int64Type>().value(0).to_string()),
-        DataType::Float64 => Ok(match array.as_primitive::<Float64Type>().value(0) {
+/// Renders row `row` of `array`, which is not NULL. Casts it first if its type is not the canonical one.
+fn scalar_value(array: &ArrayRef, row: usize) -> Rendered<String> {
+    match array.data_type() {
+        DataType::Boolean => Ok(array.as_boolean().value(row).to_string()),
+        DataType::Int64 => Ok(array.as_primitive::<Int64Type>().value(row).to_string()),
+        DataType::UInt64 => i64::try_from(array.as_primitive::<UInt64Type>().value(row))
+            .map(|value| value.to_string())
+            .map_err(|_| {
+                " is an Arrow UInt64 that exceeds BigQuery INT64; bind it as a STRING or NUMERIC parameter instead"
+                    .to_owned()
+            }),
+        DataType::Float64 => Ok(match array.as_primitive::<Float64Type>().value(row) {
             f64::INFINITY => "Infinity".to_owned(),
             f64::NEG_INFINITY => "-Infinity".to_owned(),
             value => value.to_string(),
         }),
-        DataType::Utf8 => Ok(array.as_string::<i32>().value(0).to_owned()),
-        DataType::Binary => Ok(BASE64.encode(array.as_binary::<i32>().value(0))),
-        DataType::Date32 => format_date(array.as_primitive::<Date32Type>().value(0).into()),
-        DataType::Time64(_) => format_time(array.as_primitive::<Time64MicrosecondType>().value(0)),
-        DataType::Timestamp(_, timezone) => {
-            let micros = array.as_primitive::<TimestampMicrosecondType>().value(0);
+        DataType::Decimal32(_, _) => decimal_value::<Decimal32Type>(array, row),
+        DataType::Decimal64(_, _) => decimal_value::<Decimal64Type>(array, row),
+        DataType::Decimal128(_, _) => decimal_value::<Decimal128Type>(array, row),
+        DataType::Decimal256(_, _) => decimal_value::<Decimal256Type>(array, row),
+        DataType::Utf8 => Ok(array.as_string::<i32>().value(row).to_owned()),
+        DataType::Binary => Ok(BASE64.encode(array.as_binary::<i32>().value(row))),
+        DataType::Date32 => format_date(array.as_primitive::<Date32Type>().value(row).into()),
+        DataType::Time64(TimeUnit::Microsecond) => {
+            format_time(array.as_primitive::<Time64MicrosecondType>().value(row))
+        }
+        DataType::Timestamp(TimeUnit::Microsecond, timezone) => {
+            let micros = array.as_primitive::<TimestampMicrosecondType>().value(row);
             let date = format_date(micros.div_euclid(MICROSECONDS_PER_DAY))?;
             let time = format_time(micros.rem_euclid(MICROSECONDS_PER_DAY))?;
             let zone = if timestamp_is_zoned(timezone.as_deref()) {
@@ -171,26 +154,41 @@ fn scalar_value(array: &ArrayRef) -> Rendered<String> {
             };
             Ok(format!("{date}T{time}{zone}"))
         }
-        DataType::Interval(_) => {
-            let value = array.as_primitive::<IntervalMonthDayNanoType>().value(0);
+        DataType::Interval(IntervalUnit::MonthDayNano) => {
+            let value = array.as_primitive::<IntervalMonthDayNanoType>().value(row);
             format_interval(value.months, value.days, value.nanoseconds / 1_000)
         }
-        _ => Err(UNPLANNED.to_owned()),
+        // BigQuery does not move hours into the days of an INTERVAL, so all of it is time.
+        DataType::Duration(unit) => {
+            let value = *values_buffer(array).typed_data::<i64>().get(row).ok_or(UNPLANNED)?;
+            // What saturates is far outside an INTERVAL.
+            let micros = match unit {
+                TimeUnit::Second => value.saturating_mul(1_000_000),
+                TimeUnit::Millisecond => value.saturating_mul(1_000),
+                TimeUnit::Microsecond => value,
+                TimeUnit::Nanosecond => value / 1_000,
+            };
+            format_interval(0, 0, micros)
+        }
+        data_type => {
+            let canonical = canonical_scalar_data_type(data_type).ok_or(UNPLANNED)?;
+            scalar_value(&cast(&array.slice(row, 1), &canonical)?, 0)
+        }
     }
 }
 
-fn decimal_value<T: DecimalType>(array: &ArrayRef) -> Rendered<String> {
+fn decimal_value<T: DecimalType>(array: &ArrayRef, row: usize) -> Rendered<String> {
     let array = array.as_primitive::<T>();
     let (precision, scale) = (array.precision(), array.scale());
     if !spans_full_physical_domain(precision, scale)
-        && T::validate_decimal_precision(array.value(0), precision, scale).is_err()
+        && T::validate_decimal_precision(array.value(row), precision, scale).is_err()
     {
         return Err(format!(
             " is an Arrow {} outside its declared precision {precision}",
             T::PREFIX
         ));
     }
-    Ok(array.value_as_string(0))
+    Ok(array.value_as_string(row))
 }
 
 fn format_date(days: i64) -> Rendered<String> {
