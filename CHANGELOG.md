@@ -11,6 +11,8 @@ Release notes for bigquery-adbc. The project is experimental and releases may br
 - `adbc.bigquery.create_batch.batch_yml` takes only the
   [form of YAML that dbt writes](docs/DBT.md#python-models). It used to take any YAML, for which the
   library contained a general parser.
+- `adbc.bigquery.dataproc.pooling_timeout` refuses an empty string with `INVALID_ARGUMENT`. It used
+  to count as zero. dbt sends a number.
 
 ### Platforms and requirements
 
@@ -33,9 +35,9 @@ Release notes for bigquery-adbc. The project is experimental and releases may br
 
 - If someone else cancels the job of a query, the error has the `failed` verdict of other failed jobs,
   and an open transaction stays open. The driver used to call the state of the transaction unknown.
-- When BigQuery refuses a query because a table already exists, an open transaction stays open, and a
-  query with a destination table returns `ALREADY_EXISTS`. The driver used to call both outcomes
-  unknown.
+- When BigQuery refuses a query because a table already exists, an open transaction stays open. A
+  dbt table copy and a query with a destination table return `ALREADY_EXISTS` with the verdict
+  `not_created`. The driver used to call all of these outcomes unknown.
 - A query whose submission is interrupted for more than ten minutes, for example because the machine
   slept, returns an error. The driver used to send it again, which could run it twice.
 - If a finished query comes with errors or warnings and the driver cannot check whether the query
@@ -50,8 +52,9 @@ Release notes for bigquery-adbc. The project is experimental and releases may br
 - After you cancel a statement, a commit, a rollback or a close waits until BigQuery has stopped it.
   BigQuery refused them while the statement still ran, and the transaction then kept its tables locked
   until its session expired. A statement that reached BigQuery after a rollback was even committed.
-- A new query on a statement, or a Python cursor, no longer runs once for each row that a refused
-  ingest, a dry run or `ExecuteSchema` left bound. An `INSERT` could write its rows many times.
+- A new query on a statement, or a Python cursor, no longer runs once for each row that a dry run,
+  `ExecuteSchema` or an ingest refused inside a transaction left bound. An `INSERT` could write its
+  rows many times.
 - When BigQuery refuses the call that commits a bulk ingest, the error says that no rows were written.
   It used to say that this was unknown.
 - A Storage Read or Storage Write call that BigQuery ends with `CANCELLED` is repeated, as Google's
