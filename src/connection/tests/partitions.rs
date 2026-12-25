@@ -8,6 +8,7 @@ use super::*;
 #[test]
 fn concurrent_partition_readers_both_complete() {
     let (connection, requests, mut first, mut second) = two_partition_readers();
+    assert_eq!(first.schema().metadata()["BIGQUERY:query_id"], "partition-one");
     // A metadata call on the same connection begins an operation of its own.
     drop(connection.get_table_types().unwrap());
 
