@@ -11,4 +11,5 @@ mod values;
 #[cfg(any(test, feature = "internals"))]
 pub(crate) use rest::read_rows;
 pub(crate) use rest::{RestRows, take_rows};
+pub(crate) use scalars::parse_datetime;
 pub(crate) use values::rest_rows_to_record_batch;

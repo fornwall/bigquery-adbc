@@ -87,7 +87,7 @@ fn adc_comes_from_the_first_source_there_is() {
     let answers = vec![[ok(token), ok(json!("apis.example"))]; cases.len()];
     let (metadata_server, requests) = capture_requests(answers.concat());
     for (home, variable, expected) in cases {
-        run_in_child("discovery::adc_comes_from_the_first_source_there_is", |child| {
+        run_in_child("tests::discovery::adc_comes_from_the_first_source_there_is", |child| {
             child
                 .env(EXPECTED, expected)
                 .env(home_variable, root.join(home))

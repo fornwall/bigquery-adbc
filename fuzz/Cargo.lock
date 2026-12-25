@@ -166,6 +166,7 @@ dependencies = [
  "arrow-buffer",
  "arrow-data",
  "arrow-schema",
+ "aws-lc-rs",
  "base64",
  "bytes",
  "flatbuffers",

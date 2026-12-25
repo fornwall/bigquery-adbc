@@ -144,7 +144,7 @@ lz4_flex = { version = "0.14.2", default-features = false }
 # LZ4 frame header, block and content checksums.
 twox-hash = { version = "2.1.5", default-features = false, features = ["xxhash32"] }
 # gRPC status details, which arrive in a base64 header.
-base64 = { version = "0.23.1", default-features = false }
+base64 = { version = "0.23.1", default-features = false, features = ["alloc"] }
 # Reference-counted request bodies avoid copying on retries.
 bytes = { version = "1.12.2", default-features = false }
 # The Storage API's messages.
@@ -174,6 +174,8 @@ percent-encoding = { version = "2.3.2", default-features = false }
 # Proxy environment variables apply to REST and OAuth; system-proxy adds Windows and macOS
 # settings. No json feature: the driver uses serde_json directly.
 reqwest = { version = "0.13.5", default-features = false, features = ["http2", "rustls-no-provider", "system-proxy"] }
+# SHA-256 and HMAC for AWS requests, from the library that rustls uses.
+aws-lc-rs = { version = "1.20.0", default-features = false }
 # aws-lc-rs supplies the X25519MLKEM768 post-quantum key exchange, which prefer-post-quantum offers
 # first.
 rustls = { version = "0.23.49", default-features = false, features = [

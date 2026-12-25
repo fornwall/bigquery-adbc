@@ -148,7 +148,7 @@ fn unusable_adc(source: &str, reason: &str) -> Error {
 ///
 /// With `regular_only` the file must be a regular one, so that the read cannot wait: a URI's author
 /// may not make the driver open a device or hang on a pipe.
-fn read_file(path: &Path, regular_only: bool) -> io::Result<String> {
+pub(super) fn read_file(path: &Path, regular_only: bool) -> io::Result<String> {
     let file = if regular_only {
         // Also before the open, so that a device is not even opened.
         check_regular(&fs::metadata(path)?)?;

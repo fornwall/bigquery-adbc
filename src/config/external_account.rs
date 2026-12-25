@@ -49,7 +49,7 @@ pub(crate) struct ExternalAccountConfig {
 /// Refuses a workforce-pool audience: STS requires the workforce pool user project, and no
 /// `bigquery.auth.external_account.*` option carries it.
 pub(crate) fn reject_workforce_pool_audience(key: &str, audience: &str) -> Result<()> {
-    if !audience.split('/').any(|segment| segment == "workforcePools") {
+    if !names_workforce_pool(audience) {
         return Ok(());
     }
     Err(invalid_argument(format!(
@@ -57,6 +57,10 @@ pub(crate) fn reject_workforce_pool_audience(key: &str, audience: &str) -> Resul
          no bigquery.auth.external_account option sets; supply the complete external-account credential document as \
          bigquery.auth.credentials with bigquery.auth_type \"json_credential_string\""
     )))
+}
+
+pub(super) fn names_workforce_pool(audience: &str) -> bool {
+    audience.split('/').any(|segment| segment == "workforcePools")
 }
 
 /// The credentials of `bigquery.auth.external_account.*`, and the service account they act as, if

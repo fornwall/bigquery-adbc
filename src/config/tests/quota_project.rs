@@ -15,12 +15,15 @@ fn a_configured_quota_project_overrides_adc() {
     if std::env::var_os(CHILD).is_none() {
         let file = TemporaryFile::new("quota-project-adc", "{}");
         for ambient in [None, Some("ambient-quota")] {
-            run_in_child("quota_project::a_configured_quota_project_overrides_adc", |child| {
-                child
-                    .env(CHILD, "1")
-                    .env("GOOGLE_APPLICATION_CREDENTIALS", file.path())
-                    .envs(ambient.map(|project| (QUOTA_ENV, project)));
-            });
+            run_in_child(
+                "tests::quota_project::a_configured_quota_project_overrides_adc",
+                |child| {
+                    child
+                        .env(CHILD, "1")
+                        .env("GOOGLE_APPLICATION_CREDENTIALS", file.path())
+                        .envs(ambient.map(|project| (QUOTA_ENV, project)));
+                },
+            );
         }
         return;
     }

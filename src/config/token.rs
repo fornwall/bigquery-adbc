@@ -6,6 +6,15 @@ use http::{Extensions, HeaderMap};
 
 use crate::error::{CredentialFailure, chain};
 
+#[expect(dead_code, reason = "the next change puts it to use")]
+mod cache;
+#[cfg_attr(not(test), expect(dead_code, reason = "the next change puts it to use"))]
+mod exchange;
+#[expect(dead_code, reason = "the next change puts it to use")]
+mod external_account;
+#[expect(dead_code, reason = "the next change puts it to use")]
+mod grant;
+
 /// The credentials of a database. Clones share one access token.
 #[derive(Clone, Debug)]
 pub(crate) struct Credentials(pub(super) library::Credentials);

@@ -31,8 +31,8 @@ pub(crate) fn completed_job(job_id: &str, mut fields: JsonValue) -> (u16, JsonVa
     ok(fields)
 }
 
-/// One captured HTTP request: its request line, headers, raw body, and that body parsed as JSON
-/// (`Null` when the body is empty or not JSON, as for a multipart upload).
+/// One captured HTTP request: its request line, headers, raw body, and that body parsed as JSON, or
+/// the fields of a form as an object (`Null` when the body is neither, as for a multipart upload).
 pub(crate) struct CapturedRequest {
     /// Request line with the driver's trailing `prettyPrint=false` parameter removed.
     pub(crate) line: String,
@@ -105,11 +105,18 @@ pub(crate) fn read_captured_request(stream: &mut TcpStream) -> Option<CapturedRe
     let line = sent
         .replace("?prettyPrint=false ", " ")
         .replace("&prettyPrint=false ", " ");
+    let body = if header(&headers, "content-type") == Some("application/x-www-form-urlencoded") {
+        let fields = format!("http://form/?{}", str::from_utf8(&raw_body).unwrap());
+        let fields = reqwest::Url::parse(&fields).unwrap();
+        fields.query_pairs().into_owned().collect()
+    } else {
+        serde_json::from_slice(&raw_body).unwrap_or(JsonValue::Null)
+    };
     Some(CapturedRequest {
         compact: line != sent,
         line,
         headers,
-        body: serde_json::from_slice(&raw_body).unwrap_or(JsonValue::Null),
+        body,
         raw_body,
     })
 }
@@ -149,8 +156,8 @@ pub(crate) fn accept(listener: &TcpListener, stop: Option<&mpsc::Receiver<()>>) 
 }
 
 /// Writes a JSON response, ignoring write errors because cancellation tests close the client. The
-/// body of a redirect is the URL it leads to. The auth library believes a metadata server only if the
-/// answer has the `Metadata-Flavor` header.
+/// body of a redirect is the URL it leads to. Only an answer with the `Metadata-Flavor` header counts
+/// as one of a metadata server.
 pub(crate) fn write_response(stream: &mut TcpStream, status: u16, response: &JsonValue) {
     let code = reqwest::StatusCode::from_u16(status).unwrap();
     // HTTP/1.1 permits an empty reason phrase for codes without a canonical one.

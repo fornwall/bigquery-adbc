@@ -37,10 +37,10 @@ fn idle_runtime() -> tokio::runtime::Runtime {
         .unwrap()
 }
 
-struct TemporaryFile(std::path::PathBuf);
+pub(super) struct TemporaryFile(std::path::PathBuf);
 
 impl TemporaryFile {
-    fn new(label: &str, contents: impl AsRef<[u8]>) -> Self {
+    pub(super) fn new(label: &str, contents: impl AsRef<[u8]>) -> Self {
         let path = std::env::temp_dir().join(format!("bigquery-adbc-{label}-{}.json", std::process::id()));
         std::fs::write(&path, contents)
             .unwrap_or_else(|source| panic!("failed to write the test credential file {path:?}: {source}"));
@@ -48,14 +48,14 @@ impl TemporaryFile {
     }
 
     #[cfg(unix)]
-    fn pipe(label: &str) -> Self {
+    pub(super) fn pipe(label: &str) -> Self {
         let path = std::env::temp_dir().join(format!("bigquery-adbc-{label}-{}", std::process::id()));
         let created = std::process::Command::new("mkfifo").arg(&path).status().unwrap();
         assert!(created.success());
         Self(path)
     }
 
-    fn path(&self) -> &str {
+    pub(super) fn path(&self) -> &str {
         self.0.to_str().expect("the temporary directory path is valid UTF-8")
     }
 }
@@ -92,10 +92,10 @@ fn json_credential_file(path: &str) -> DatabaseConfig {
 
 /// Runs `test` again in a child process, whose environment decides where Application Default
 /// Credentials are.
-fn run_in_child(test: &str, configure: impl FnOnce(&mut std::process::Command)) {
+pub(super) fn run_in_child(test: &str, configure: impl FnOnce(&mut std::process::Command)) {
     let mut child = std::process::Command::new(std::env::current_exe().unwrap());
     child
-        .args(["--exact", &format!("config::tests::{test}")])
+        .args(["--exact", &format!("config::{test}")])
         .env_remove("GOOGLE_APPLICATION_CREDENTIALS")
         .env_remove("GOOGLE_CLOUD_QUOTA_PROJECT");
     configure(&mut child);

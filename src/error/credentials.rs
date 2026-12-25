@@ -62,6 +62,28 @@ impl TokenSource {
     }
 }
 
+/// Who is asked for a token, or for a part of one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Service {
+    /// Google's OAuth or Security Token Service.
+    Token,
+    MetadataServer,
+    /// `generateAccessToken` of the IAM Credentials API.
+    Iam,
+    /// Whoever supplies the token that an external account exchanges at the Security Token Service.
+    IdentityProvider,
+}
+
+impl std::fmt::Display for Service {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(match self {
+            Self::Token | Self::Iam => "the token service",
+            Self::MetadataServer => "the metadata server",
+            Self::IdentityProvider => "the external-account identity provider",
+        })
+    }
+}
+
 /// How to replace Application Default Credentials that do not work.
 pub(crate) const ADC_REMEDY: &str = "point GOOGLE_APPLICATION_CREDENTIALS at a Google Cloud JSON credential file, or \
                                      unset it and run `gcloud auth application-default login`, or set \
@@ -100,6 +122,17 @@ impl std::error::Error for CredentialFailure {}
 impl From<CredentialFailure> for CredentialsError {
     fn from(failure: CredentialFailure) -> Self {
         Self::from_source(failure.transient, failure)
+    }
+}
+
+/// A failure of the driver itself, on the way to the request.
+impl From<Error> for CredentialFailure {
+    fn from(error: Error) -> Self {
+        Self {
+            status: error.status,
+            message: error.message,
+            transient: false,
+        }
     }
 }
 
@@ -164,7 +197,11 @@ pub(crate) fn redacted(failure: &CredentialsError, source: TokenSource, scopes: 
         );
         return refused(false, message);
     }
-    match iam_refusal(failure) {
+    let refusal = chain(failure).find_map(|cause| {
+        let error = cause.downcast_ref::<ServiceError>()?;
+        Some((error.http_status_code()?, error.http_payload()?))
+    });
+    match refusal.and_then(|(code, body)| iam_refusal(code, body)) {
         Some(reason) => credential_refused(source, &reason),
         // A metadata server that did not answer stays transient: on Google Cloud it may yet, so
         // Storage calls and the library's token cache ask again.
@@ -172,18 +209,69 @@ pub(crate) fn redacted(failure: &CredentialsError, source: TokenSource, scopes: 
     }
 }
 
+/// The report that `service` did not answer.
+pub(crate) fn no_answer(service: Service) -> CredentialFailure {
+    let mut failure = token_service_outage(&format!("{service} did not answer"));
+    if service == Service::MetadataServer {
+        // It is asked for lack of other credentials, and a firewall can refuse connections to it.
+        failure.message = format!("{}, or outside Google Cloud, {ADC_REMEDY}", failure.message);
+    }
+    failure
+}
+
+/// The report that there is no metadata server, and so no credentials. On Google Cloud it may answer
+/// the next request, so this stays transient.
+pub(crate) fn no_metadata_server() -> CredentialFailure {
+    refused(true, TokenSource::MetadataServer.advice())
+}
+
+/// The report of an answer other than a success. The `body` can hold a credential, so only what is
+/// known to be safe reaches the report. `scopes` are the requested ones.
+pub(crate) fn rejected(
+    service: Service,
+    source: TokenSource,
+    scopes: &[Arc<str>],
+    status: u16,
+    body: &[u8],
+) -> CredentialFailure {
+    let answered = format!("{service} answered HTTP {status}");
+    if matches!(status, 408 | 429 | 500..) {
+        return token_service_outage(&answered);
+    }
+    if service == Service::Iam {
+        return credential_refused(source, &iam_refusal(status, body).unwrap_or(answered));
+    }
+    let body = String::from_utf8_lossy(body);
+    let mentions = |code: &str| service != Service::IdentityProvider && body.contains(code);
+    if mentions("invalid_rapt") {
+        return refused(
+            false,
+            "Google Workspace requires the credentials' user to sign in again (invalid_rapt); obtain fresh user \
+             credentials, such as with `gcloud auth application-default login`, or use a service account, which \
+             reauthentication policies do not cover (https://support.google.com/a/answer/9368756)"
+                .to_owned(),
+        );
+    }
+    if !scopes.is_empty() && mentions("invalid_scope") {
+        let message = format!(
+            "the token service refused the requested OAuth scopes (invalid_scope): {}; set bigquery.auth.scopes, or \
+             bigquery.impersonate.scopes when that is unset, to scopes the credentials were granted, or sign in again \
+             granting these",
+            scopes.join(", ")
+        );
+        return refused(false, message);
+    }
+    credential_refused(source, &answered)
+}
+
 /// IAM's reason for refusing `generateAccessToken`, which alone tells a missing grant from an IAM
 /// Credentials API that is disabled (`SERVICE_DISABLED`).
 ///
 /// It is safe to quote, as only a successful answer carries a token. The library reports the
 /// refusals of OAuth and STS services, which can echo one, as other errors.
-fn iam_refusal(failure: &CredentialsError) -> Option<String> {
-    let (code, payload) = chain(failure).find_map(|cause| {
-        let error = cause.downcast_ref::<ServiceError>()?;
-        Some((error.http_status_code()?, error.http_payload()?))
-    })?;
+fn iam_refusal(code: u16, body: &[u8]) -> Option<String> {
     // A `google.rpc.Status`, whose `ErrorInfo` detail names the reason.
-    let body: Value = serde_json::from_slice(payload).ok()?;
+    let body: Value = serde_json::from_slice(body).ok()?;
     let status = body.get("error")?;
     let message = status.get("message")?.as_str()?;
     let mut details = status.get("details").and_then(Value::as_array).into_iter().flatten();

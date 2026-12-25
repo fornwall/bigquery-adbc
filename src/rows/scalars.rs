@@ -209,7 +209,7 @@ pub(super) fn parse_time(text: &[u8]) -> Option<i64> {
 }
 
 /// Parses `YYYY-MM-DDTH:M:S[.F]` into microseconds since the epoch.
-pub(super) fn parse_datetime(text: &[u8]) -> Option<i64> {
+pub(crate) fn parse_datetime(text: &[u8]) -> Option<i64> {
     let (date, time) = split_byte(text, b'T')?;
     Some(i64::from(parse_date(date)?) * MICROSECONDS_PER_DAY + parse_time(time)?)
 }

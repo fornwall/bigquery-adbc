@@ -276,7 +276,7 @@ pub(crate) fn http_builder() -> reqwest::ClientBuilder {
 
 /// Responses are not gzip-encoded: reqwest's `gzip` feature is off. Enabling it would add about
 /// 52 KB to the release library.
-fn build_http(builder: reqwest::ClientBuilder) -> Result<reqwest::Client> {
+pub(crate) fn build_http(builder: reqwest::ClientBuilder) -> Result<reqwest::Client> {
     builder
         // Google API hosts negotiate HTTP/2 via ALPN. An adaptive receive window lets a large
         // result page use the available bandwidth without reserving a large window for every

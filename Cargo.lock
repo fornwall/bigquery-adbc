@@ -243,6 +243,7 @@ dependencies = [
  "arrow-ipc",
  "arrow-schema",
  "arrow-select",
+ "aws-lc-rs",
  "base64",
  "bytes",
  "flatbuffers 25.12.19",
