@@ -131,14 +131,14 @@ impl RestClient {
         let (mut unsettled, mut replayed) = (false, false);
         let mut attempt = 1;
         loop {
-            let mut sent = false;
+            let mut sent = None;
             let mut failure = match self.send(operation, request, &mut sent).await {
                 Ok((status, body)) if status.is_success() => return Ok(body),
                 Ok((status, body)) => RequestFailure::rejected(status, body),
                 Err(error) => RequestFailure {
                     error,
                     rejection: None,
-                    unsettled: sent,
+                    unsettled: sent.is_some(),
                     replayed: false,
                 },
             };
@@ -159,7 +159,10 @@ impl RestClient {
             unsettled |= failure.unsettled;
             failure.unsettled = unsettled;
             failure.replayed = replayed;
-            replayed |= sent;
+            if let Some(time) = sent {
+                replayed = true;
+                request.first_sent.get_or_init(|| time);
+            }
             let delay = delays.delay(class, attempt);
             let late = request
                 .deadline
@@ -178,7 +181,7 @@ impl RestClient {
                 failure.rejection = None;
                 return Err(failure);
             }
-            if replayed && request.has_expired() {
+            if request.has_expired() {
                 return Err(failure);
             }
             attempt += 1;

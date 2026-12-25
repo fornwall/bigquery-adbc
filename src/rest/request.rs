@@ -1,13 +1,17 @@
 //! One authenticated request, sent once. [`RestClient::call`] sends it for as often as it takes.
 
-use std::time::SystemTime;
+use std::error::Error as StdError;
+use std::pin::Pin;
+use std::sync::OnceLock;
+use std::task::{Context, Poll};
+use std::time::{Duration, SystemTime};
 
-use adbc_core::error::Result;
+use adbc_core::error::{Result, Status};
 use http_body::Body as _;
 use tokio::time::Instant;
 
 use crate::cancellation::{Operation, UNCANCELLABLE};
-use crate::error::{credentials_error, driver_defect};
+use crate::error::{credentials_error, driver_defect, error};
 use crate::rest::client::{
     MEDIA_RESPONSE_BODY_TIMEOUT, RestClient, TimeoutBudget, oversized_response_error, timeout_error,
     upload_stalled_error,
@@ -28,8 +32,10 @@ pub(crate) struct Request<'a> {
     pub(crate) run_to_answer: bool,
     /// See [`Self::replayable`].
     pub(crate) replayable: bool,
-    /// See [`Self::replayable_until`].
-    expiry: Option<SystemTime>,
+    /// See [`Self::replayable_within`].
+    replay_window: Option<Duration>,
+    /// When the first attempt set out that may have reached the service.
+    pub(super) first_sent: OnceLock<SystemTime>,
     /// See [`Self::of_existing_job`].
     pub(super) existing_job: bool,
     /// See [`Self::until`].
@@ -55,7 +61,8 @@ impl<'a> Request<'a> {
             timeout: TimeoutBudget::Request,
             run_to_answer: false,
             replayable: true,
-            expiry: None,
+            replay_window: None,
+            first_sent: OnceLock::new(),
             existing_job: false,
             deadline: None,
         }
@@ -107,15 +114,20 @@ impl<'a> Request<'a> {
         self
     }
 
-    /// Says that the service recognizes a second attempt only until `expiry`. That is a wall-clock
-    /// time, since the monotonic clock stands still while the machine is suspended.
-    pub(super) fn replayable_until(mut self, expiry: SystemTime) -> Self {
-        self.expiry = Some(expiry);
+    /// Says that the service recognizes another attempt only for the time `window` after the first.
+    pub(super) fn replayable_within(mut self, window: Duration) -> Self {
+        self.replay_window = Some(window);
         self.replayable()
     }
 
+    /// When the service may forget the request, if it may have received it. This is a wall-clock
+    /// time, since the monotonic clock stands still while the machine is suspended.
+    fn expiry(&self) -> Option<SystemTime> {
+        Some(*self.first_sent.get()? + self.replay_window?)
+    }
+
     pub(super) fn has_expired(&self) -> bool {
-        self.expiry.is_some_and(|expiry| SystemTime::now() >= expiry)
+        self.expiry().is_some_and(is_past)
     }
 
     /// Says that the request is about a job BigQuery accepted: a 404 means that the job is not yet
@@ -144,12 +156,12 @@ impl RestClient {
     /// [`service_error`](crate::rest::rejection::service_error), which never echoes it.
     ///
     /// `operation` gates every await, up to the limit [`Request::run_to_answer`] sets. `sent` tells
-    /// whether any of the request may have reached the service.
+    /// when the request set out, unless certainly none of it reached the service.
     pub(crate) async fn send(
         &self,
         operation: &Operation,
         request: &Request<'_>,
-        sent: &mut bool,
+        sent: &mut Option<SystemTime>,
     ) -> Result<(reqwest::StatusCode, bytes::Bytes)> {
         let timeout = request.timeout;
         let body = match &request.body {
@@ -157,6 +169,7 @@ impl RestClient {
             Some((content_type, Body::Stream(open))) => Some((*content_type, open()?)),
             None => None,
         };
+        let expiry = request.expiry();
         let headers = operation
             .wait(self.credentials.headers())
             .await?
@@ -170,9 +183,10 @@ impl RestClient {
             // Stated even if it is zero, which hyper would leave out.
             let length = body.size_hint().exact();
             let length = length.ok_or_else(|| driver_defect(format_args!("a request body has no known length")))?;
-            let body = match &progress {
-                Some(progress) => progress.watch(body),
-                None => body,
+            let body = match (&progress, expiry) {
+                (Some(progress), _) => progress.watch(body),
+                (None, Some(expiry)) => reqwest::Body::wrap(Expiring { body, expiry }),
+                (None, None) => body,
             };
             builder = builder
                 .header(reqwest::header::CONTENT_TYPE, content_type)
@@ -190,12 +204,18 @@ impl RestClient {
         };
         let started = Instant::now();
         let network_send = async {
-            *sent = true;
+            *sent = Some(SystemTime::now());
             builder.send().await.map_err(|source| {
                 // reqwest reports a connect error only for a connection it could not establish
                 // (DNS, TCP, TLS or a proxy tunnel), before any byte of the request was written.
                 if source.is_connect() {
-                    *sent = false;
+                    *sent = None;
+                }
+                if expiry.is_some_and(is_past) {
+                    return error(
+                        "it was interrupted for too long to be sent again safely",
+                        Status::Timeout,
+                    );
                 }
                 self.transport_error(&source, timeout, started)
             })
@@ -228,6 +248,39 @@ impl RestClient {
                 failure
             })?;
         Ok((status, body))
+    }
+}
+
+fn is_past(time: SystemTime) -> bool {
+    SystemTime::now() >= time
+}
+
+/// The body of another attempt at a request that expires. The connection takes it only once the
+/// attempt has its token and its connection, and the machine may sleep while it waits for them. A
+/// request without its body does nothing.
+struct Expiring {
+    body: reqwest::Body,
+    expiry: SystemTime,
+}
+
+impl http_body::Body for Expiring {
+    type Data = bytes::Bytes;
+    type Error = Box<dyn StdError + Send + Sync>;
+
+    fn poll_frame(
+        mut self: Pin<&mut Self>,
+        context: &mut Context<'_>,
+    ) -> Poll<Option<std::result::Result<http_body::Frame<Self::Data>, Self::Error>>> {
+        if is_past(self.expiry) {
+            return Poll::Ready(Some(Err("the request has expired".into())));
+        }
+        Pin::new(&mut self.body)
+            .poll_frame(context)
+            .map(|frame| frame.map(|frame| frame.map_err(Into::into)))
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.body.is_end_stream()
     }
 }
 

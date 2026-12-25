@@ -29,7 +29,7 @@ impl RestClient {
 
     /// Sends `request` once.
     pub(crate) async fn send_once(&self, operation: &Operation, request: Request<'_>) -> Result<(StatusCode, Bytes)> {
-        self.send(operation, &request, &mut false).await
+        self.send(operation, &request, &mut None).await
     }
 }
 

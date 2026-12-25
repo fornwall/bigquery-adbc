@@ -973,6 +973,31 @@ fn an_expired_query_is_not_sent_again() {
     }
 }
 
+/// The machine can sleep while the second attempt waits for a token or a connection.
+#[test]
+fn a_query_that_expires_while_it_waits_is_not_sent_again() {
+    const WAIT: Duration = Duration::from_millis(300);
+    let (endpoint, server) = capture_requests_responding(2, |_| None);
+    let (runtime, mut client) = job_client(&endpoint);
+    let tokens = AtomicUsize::new(0);
+    client.credentials = minted_by(move || {
+        let first = tokens.fetch_add(1, Ordering::Relaxed) == 0;
+        async move {
+            tokio::time::sleep(if first { Duration::ZERO } else { WAIT }).await;
+            Ok(())
+        }
+    });
+    client.timing.replay = WAIT;
+    let failure = runtime
+        .block_on(client.query(&UNCANCELLABLE, "p", Bytes::from_static(b"{}")))
+        .unwrap_err();
+    assert!(
+        failure.message.ends_with("check before running it again"),
+        "{failure:?}"
+    );
+    assert_eq!(server.stop().len(), 1);
+}
+
 /// Nor is one that was cancelled, not even to learn its job: if the attempt without an answer never
 /// arrived, the replay would start the statement after the cancel.
 #[test]

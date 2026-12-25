@@ -167,7 +167,7 @@ impl RestClient {
         let url = format!("{}/{}/queries", self.projects, escape_url_component(project_id));
         let request = Request::post_json(&url, body)
             .with_query_result()
-            .replayable_until(SystemTime::now() + self.timing.replay)
+            .replayable_within(self.timing.replay)
             .run_to_answer();
         let delays = self.timing.service;
         let mut answer = self.call(operation, &request, delays).await;
