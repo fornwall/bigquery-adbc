@@ -119,7 +119,9 @@ async fn submit_csv_load(
     let exists = failure
         .answered(StatusCode::CONFLICT)
         .is_some_and(|body| duplicate(body, requested).is_some());
-    let may_exist = failure.unsettled || exists;
+    // Without a resend, since the file changed for example, only the job itself can tell.
+    let unsent = failure.replayed && failure.rejection.is_none() && !operation.is_cancelled();
+    let may_exist = failure.unsettled || exists || unsent;
     let failure = submission_error(
         failure,
         &job.named(format!("{WHAT} job {}", job_name(requested))),

@@ -198,7 +198,7 @@ fn a_resend_finds_the_job_of_a_lost_answer() {
 }
 
 /// A file that changed may hold only a part of the seed, so it is not sent again. The first upload can
-/// have loaded the seed all the same, so its job is looked for, unless BigQuery refused that upload.
+/// have loaded the seed all the same, so its job is looked for.
 #[test]
 fn a_changed_seed_is_not_sent_again() {
     let truncate: fn(&File) = |file| file.set_len(4).unwrap();
@@ -207,17 +207,18 @@ fn a_changed_seed_is_not_sent_again() {
     let schema = ipc_schema(&Schema::new(vec![Field::new("id", DataType::Int64, true)]));
     let path = std::env::temp_dir().join(next_identity("csv-changed-"));
     let changed = format!("CSV seed file {path:?} changed during the upload");
-    for (change, answer, lookups, found) in [
-        (truncate, 503, MAX_ATTEMPTS as usize, false),
-        (extend, 503, 1, true),
-        (touch, 429, 0, false),
+    for (change, (status, reason), lookups, found) in [
+        (truncate, (503, "backendError"), MAX_ATTEMPTS as usize, false),
+        (extend, (503, "backendError"), 1, true),
+        // The failure of a job, which the upload may have created.
+        (touch, (400, "jobInternalError"), 1, true),
     ] {
         std::fs::write(&path, b"id\n1\n2\n").unwrap();
         let file = path.clone();
         let (endpoint, server) = capture_requests_responding(1 + lookups, move |request| {
             if request.line.starts_with("POST ") {
                 change(&File::options().write(true).open(&file).unwrap());
-                return Some((answer, error_body("backendError", "later")));
+                return Some((status, error_body(reason, "later")));
             }
             if !found {
                 return Some((404, error_body("notFound", "Not found: Job")));
@@ -240,9 +241,11 @@ fn a_changed_seed_is_not_sent_again() {
         if found {
             assert_eq!(outcome.unwrap(), Some(2));
         } else {
-            let failure = outcome.unwrap_err();
-            assert_failure(&failure, Status::InvalidState, &[&changed]);
-            assert_eq!(failure.message.contains("may still run"), lookups > 0, "{failure}");
+            assert_failure(
+                &outcome.unwrap_err(),
+                Status::InvalidState,
+                &[&changed, "may still run"],
+            );
         }
         server.served(1 + lookups);
     }
