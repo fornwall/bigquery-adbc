@@ -23,7 +23,7 @@ async fn mock(plan: MockPlan) -> (StorageMock, StorageClient, Arc<Cancellation>)
     let mock = StorageMock::serving(plan);
     let clients = ClientState::for_test_storage_at(mock.endpoint());
     let runtime = new_runtime().unwrap();
-    let client = clients.write_client(&runtime).await.unwrap();
+    let client = clients.storage_client(&runtime).await.unwrap();
     (mock, client, Cancellation::new(runtime, clients, "statement"))
 }
 

@@ -41,5 +41,5 @@ fn assert_all_clients_build(database: &BigQueryDatabase) {
     let state = database.clients().clone();
     state.rest_client(&database.runtime).unwrap();
     let runtime = &database.runtime;
-    runtime.block_on(state.write_client(runtime)).unwrap();
+    runtime.block_on(state.storage_client(runtime)).unwrap();
 }

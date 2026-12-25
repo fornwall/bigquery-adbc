@@ -69,7 +69,7 @@ impl From<Error> for CommitFailure {
 }
 
 pub(in crate::ingest) struct PendingStream<'a> {
-    client: StorageClient,
+    pub(in crate::ingest) client: StorageClient,
     operation: &'a Operation,
     table_path: &'a str,
     /// The IPC schema message its batches follow.

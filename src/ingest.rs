@@ -62,9 +62,9 @@ pub(crate) struct IngestContext<'a> {
 }
 
 impl IngestContext<'_> {
-    fn write_client(&self) -> Result<StorageClient> {
+    fn storage_client(&self) -> Result<StorageClient> {
         let ExecutionContext { runtime, state, .. } = self.execution;
-        let client = state.write_client(runtime);
+        let client = state.storage_client(runtime);
         runtime.block_on(self.operation.wait(client))?
     }
 }
@@ -76,7 +76,7 @@ pub(crate) fn validate_ingest(context: IngestContext<'_>, options: &IngestOption
     let target = Target::resolve(context, options)?;
     let settled = target.settle_schema(schema)?;
     ChunkEncoder::new(settled.normalized_schema)?;
-    context.write_client()?;
+    context.execution.state.keep_storage_client(context.storage_client()?);
     if settled.plan.is_none() {
         target.plan(&settled.table_schema)?;
     }
@@ -94,7 +94,7 @@ pub(crate) fn execute_ingest(
     let mut encoder = ChunkEncoder::new(settled.normalized_schema)?;
     let first = match next_batch(reader.as_mut(), &input_schema, context.operation)? {
         Some(batch) => {
-            let client = context.write_client()?;
+            let client = context.storage_client()?;
             // Before CREATE or REPLACE changes the target. An append into an existing table changes
             // nothing before its commit, so it checks each row once, as it is sent.
             if settled.plan != Some(TablePlan::Reuse) {
@@ -138,7 +138,10 @@ pub(crate) fn execute_ingest(
                 .map_err(|failure| with_remedy(failure, "none of this ingest's rows were committed"))?;
             emptied = true;
         }
-        stream.map_or(Ok(0), |stream| runtime.block_on(stream.commit(operation)))
+        let Some(stream) = stream else { return Ok(0) };
+        let rows = runtime.block_on(stream.commit(operation))?;
+        context.execution.state.keep_storage_client(stream.client);
+        Ok(rows)
     };
     load().map_err(|CommitFailure { error, outcome_unknown }| {
         // What the ingest changed, which nothing else in the failure tells.

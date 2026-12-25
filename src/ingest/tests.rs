@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::iter;
 use std::sync::{Arc, OnceLock};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use adbc_core::CancelHandle as _;
 use adbc_core::error::Status;
@@ -29,7 +29,8 @@ use crate::test_support::grpc::{
     ABORTED, ALREADY_EXISTS, Gate, INVALID_ARGUMENT, MockPlan, NOT_FOUND, StorageMock, UNAVAILABLE, UNKNOWN,
 };
 use crate::test_support::http::{
-    CapturedRequest, capture_requests, capture_requests_gated, capture_requests_responding, error_body, ok,
+    CapturedRequest, CapturedServer, capture_requests, capture_requests_gated, capture_requests_responding, error_body,
+    ok,
 };
 
 use IngestMode::{Append, Create, CreateAppend, Replace};
@@ -139,6 +140,21 @@ fn methods(requests: &[CapturedRequest]) -> Vec<&str> {
         .collect()
 }
 
+/// The clients of a BigQuery mock serving up to `responses` and of a Storage Write mock.
+fn mocks(
+    responses: Vec<(u16, JsonValue)>,
+    plan: MockPlan,
+) -> (SharedRuntime, Arc<ClientState>, CapturedServer, StorageMock) {
+    let (endpoint, server) = capture_requests(responses);
+    let runtime = new_runtime().unwrap();
+    let storage = StorageMock::start(&runtime, plan);
+    let mut config = crate::clients::test_config();
+    config.endpoints.bigquery = Some(endpoint.into());
+    config.endpoints.storage = Some(storage.endpoint().into());
+    let clients = ClientState::for_test_with(&config);
+    (runtime, clients, server, storage)
+}
+
 /// Runs one whole ingest of what `reader` yields into [`TARGET`] in `mode`, against a
 /// BigQuery mock serving up to `responses` and a Storage Write mock, and hands back the
 /// outcome, the BigQuery requests sent, and the Storage Write mock.
@@ -160,13 +176,7 @@ fn ingest_cancelled_at(
     mode: IngestMode,
     reader: Box<dyn RecordBatchReader + Send>,
 ) -> (adbc_core::error::Result<i64>, Vec<CapturedRequest>, StorageMock) {
-    let (endpoint, server) = capture_requests(responses);
-    let runtime = new_runtime().unwrap();
-    let storage = StorageMock::start(&runtime, plan);
-    let mut config = crate::clients::test_config();
-    config.endpoints.bigquery = Some(endpoint.into());
-    config.endpoints.storage = Some(storage.endpoint().into());
-    let clients = ClientState::for_test_with(&config);
+    let (runtime, clients, server, storage) = mocks(responses, plan);
     let (cancellation, operation) = operation(&runtime, clients.clone());
     if let Some(gate) = gate {
         runtime.spawn(async move {
@@ -724,6 +734,49 @@ fn a_batch_is_released_before_the_next_is_read() {
     });
     let (outcome, _) = ingest_from(MockPlan::default(), streaming(batches));
     assert_eq!(outcome.unwrap(), TOTAL);
+}
+
+/// Rows that BigQuery has yet to take can fill the send window of their connection, which stops every
+/// call on it. An ingest that committed leaves its connection to the next, and so does a dry run.
+#[test]
+fn an_ingest_has_its_connection_to_itself() {
+    let gate = Gate::default();
+    let plan = MockPlan {
+        call_gate: Some(("AppendRows", gate.clone())),
+        ..MockPlan::default()
+    };
+    let (runtime, clients, _server, storage) = mocks(vec![ok(json!({})), missing_table()], plan);
+    let (_cancellation, operation) = operation(&runtime, clients.clone());
+    let another = {
+        let (runtime, clients) = (runtime.clone(), clients.clone());
+        async move {
+            gate.0.notified().await;
+            let client = clients.storage_client(&runtime).await.unwrap();
+            let creating = client.create_pending_stream(TABLE);
+            let created = tokio::time::timeout(Duration::from_secs(10), creating).await;
+            gate.1.notify_one();
+            created
+        }
+    };
+    let another = runtime.spawn(another);
+    // More than the window of 64 KB.
+    let ids = Int64Array::from_iter_values(0..10_000);
+    let batch = RecordBatch::try_from_iter([("id", Arc::new(ids) as ArrayRef)]).unwrap();
+    let outcome = in_context(&runtime, &clients, &operation, |context| {
+        execute_ingest(*context, &target_options(Create), reading(batch))
+    });
+    assert_eq!(outcome.unwrap(), 10_000);
+    runtime.block_on(another).unwrap().unwrap().unwrap();
+    assert_eq!(storage.connections(), 2);
+
+    let schema = one_id_batch().schema();
+    in_context(&runtime, &clients, &operation, |context| {
+        validate_ingest(*context, &target_options(Create), &schema)
+    })
+    .unwrap();
+    let next = runtime.block_on(clients.storage_client(&runtime)).unwrap();
+    runtime.block_on(next.create_pending_stream(TABLE)).unwrap();
+    assert_eq!(storage.connections(), 2);
 }
 
 /// Checks that an ingest which follows `plan` replaces its `AppendRows` call by one that resumes the

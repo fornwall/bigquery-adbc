@@ -46,6 +46,8 @@ Release notes for bigquery-adbc. The project is experimental and releases may br
   log now names the location. The driver used to say nothing.
 - Opening a database returns an error if the system does not let the driver start all of its threads,
   for example at the limit of a container. It used to hang.
+- A bulk ingest whose rows BigQuery has stopped taking no longer blocks the other ingests on its
+  database, which shared its connection. It used to block them even after it was cancelled.
 
 ## [0.10.0] - 2026-12-22
 

@@ -25,8 +25,7 @@ pub(crate) struct ClientState {
     pub(crate) timing: Timing,
     configuration: OnceLock<ClientConfiguration>,
     rest: OnceLock<RestClient>,
-    write: OnceLock<StorageClient>,
-    /// Connections whose result was read to its end, and when that was.
+    /// Connections whose last result or ingest ended well, and when that was.
     idle_storage: Mutex<Vec<(StorageClient, SystemTime)>>,
     /// The driver's idle REST connection pools, of which the REST transport takes one and to
     /// which it returns; `None` where no database owns the state.
@@ -43,11 +42,11 @@ pub(crate) struct ClientState {
 /// A dataset's project and dataset IDs.
 pub(crate) type DatasetKey = (ProjectIdentifier, Arc<str>);
 
-/// For how long a result may use the connection of an earlier one. A call on a connection that died
-/// unnoticed waits 55 s, until the pings find out.
+/// For how long a result or an ingest may use the connection of an earlier one. A call on a
+/// connection that died unnoticed waits 55 s, until the pings find out.
 const STORAGE_IDLE_TIME: Duration = Duration::from_secs(30);
 
-/// Enough for a few workers that each read one result after another.
+/// Enough for a few workers that each read or ingest one table after another.
 const STORAGE_IDLE_CLIENTS: usize = 4;
 
 /// FIFO eviction bounds retained state; lookups scan at most 32 entries.
@@ -60,7 +59,6 @@ impl ClientState {
             timing,
             configuration: OnceLock::new(),
             rest: OnceLock::new(),
-            write: OnceLock::new(),
             idle_storage: Mutex::default(),
             idle_pools,
             storage_read_disabled: Mutex::default(),
@@ -95,17 +93,9 @@ impl ClientState {
         user_agent(self.settings.user_agent.as_deref())
     }
 
-    pub(crate) async fn write_client(&self, runtime: &SharedRuntime) -> Result<StorageClient> {
-        if let Some(client) = self.write.get() {
-            return Ok(client.clone());
-        }
-        let client = self.storage_client(runtime).await?;
-        Ok(self.write.get_or_init(|| client).clone())
-    }
-
-    /// A connection that one result has to itself, from the creation of its session on. If results
-    /// shared one, the unread rows of a paused result could fill its receive window and hold back
-    /// the others. A result that has read all its rows gives it to [`Self::keep_storage_client`].
+    /// A connection that one result or ingest has to itself. The rows that a paused reader has yet to
+    /// take, or BigQuery from an ingest, can fill the window of their connection, which holds back
+    /// every other call on it. One that ended well gives it to [`Self::keep_storage_client`].
     ///
     /// The default endpoint must not see the token of another universe: a Google Cloud of its own,
     /// whose APIs are not under `googleapis.com`.
@@ -418,7 +408,7 @@ mod tests {
             config.allow_untrusted_endpoint = true;
             let runtime = new_runtime().unwrap();
             let state = ClientState::for_test_with(&config);
-            let client = runtime.block_on(state.write_client(&runtime)).unwrap();
+            let client = runtime.block_on(state.storage_client(&runtime)).unwrap();
             let call = client.create_pending_stream("projects/p/datasets/d/tables/t");
             runtime.block_on(call).unwrap_err();
         });
