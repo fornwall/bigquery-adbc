@@ -3,8 +3,8 @@
 use std::future::Future;
 use std::ops::Deref;
 use std::pin::Pin;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Barrier};
 
 use adbc_core::error::{Result, Status};
 use tokio::runtime::{Builder, Handle, Runtime, RuntimeFlavor};
@@ -129,18 +129,20 @@ pub(crate) fn new_runtime() -> Result<SharedRuntime> {
     // Workers mostly wait for I/O, as conversion runs on the blocking pool under its permits. At least
     // two let independent readers progress in parallel.
     let workers = processors.clamp(2, 8);
-    // The runtime starts its workers as it is built, so they are the first threads to start. Later
-    // ones run blocking work, which needs no randomness.
-    let started = Arc::new((AtomicUsize::new(0), Barrier::new(workers + 1)));
-    let on_start = Arc::clone(&started);
+    // How many workers have drawn randomness. They must not wait for each other: if one cannot start,
+    // `build` waits for the others to end before it returns the error.
+    let drawn = Arc::new(AtomicUsize::new(0));
+    let (on_start, opener) = (Arc::clone(&drawn), std::thread::current());
     let runtime = Builder::new_multi_thread()
         .worker_threads(workers)
         .enable_all()
         .thread_name("bigquery-adbc")
         .on_thread_start(move || {
-            if on_start.0.fetch_add(1, Ordering::Relaxed) < workers {
+            // Later threads run blocking work, which needs no randomness.
+            if on_start.load(Ordering::Relaxed) < workers {
                 draw_randomness();
-                on_start.1.wait();
+                on_start.fetch_add(1, Ordering::Release);
+                opener.unpark();
             }
         })
         .build()
@@ -150,7 +152,9 @@ pub(crate) fn new_runtime() -> Result<SharedRuntime> {
                 Status::Internal,
             )
         })?;
-    started.1.wait();
+    while drawn.load(Ordering::Acquire) < workers {
+        std::thread::park();
+    }
     Ok(Arc::new(DriverRuntime {
         runtime: Some(runtime),
         process: std::process::id(),

@@ -42,6 +42,8 @@ Release notes for bigquery-adbc. The project is experimental and releases may br
   its upload. The driver sends the file again with the same job ID.
 - If BigQuery cannot reach a location, `GetObjects` and `GetStatistics` lack the datasets there. The
   log now names the location. The driver used to say nothing.
+- Opening a database returns an error if the system does not let the driver start all of its threads,
+  for example at the limit of a container. It used to hang.
 
 ## [0.10.0] - 2026-12-22
 
