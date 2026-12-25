@@ -20,7 +20,7 @@ fn discover() -> String {
     let settings = settings(|config| config.scopes = vec![Arc::from("scope-one"), Arc::from("scope-two")]);
     let credentials = match application_default_credentials(&settings) {
         Ok((_, Some(principal))) => return principal.to_string(),
-        Ok((credentials, None)) => credentials,
+        Ok((supplier, None)) => Credentials::new(supplier),
         Err(error) => return error.message,
     };
     let headers = runtime.block_on(credentials.headers()).unwrap();

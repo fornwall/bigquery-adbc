@@ -1,38 +1,23 @@
-//! Workload identity federation with an identity provider that takes a form POST.
-//!
-//! The `credential_source` of a Google credential document cannot describe such a request, so the
-//! driver sends it. The auth library does the rest: the exchange at the Security Token Service,
-//! impersonation, refreshing and caching.
+//! The `bigquery.auth.external_account` options: an identity provider that takes a form POST, a
+//! request that the `credential_source` of a Google credential document cannot describe.
 
 use std::borrow::Cow;
 use std::sync::Arc;
-use std::time::Duration;
 
 use adbc_core::error::Result;
-use google_cloud_auth::credentials::external_account::ProgrammaticBuilder as Builder;
-use google_cloud_auth::credentials::subject_token::{
-    Builder as SubjectTokenBuilder, SubjectToken, SubjectTokenProvider,
-};
-use google_cloud_gax::error::CredentialsError;
-use google_cloud_gax::retry_policy::{AlwaysRetry, RetryPolicyExt};
-use reqwest::StatusCode;
-use reqwest::header::{ACCEPT, CONTENT_TYPE};
-use serde_json::Value;
 
-use super::credentials::{scope_list, with};
-use super::exchange::token_exchange;
-use super::{Credentials, DatabaseConfig, Secret};
-use crate::error::{TokenSource, credential_refused, invalid_argument, token_service_outage};
+use super::credentials::quota_project;
+use super::token::external_account::{ACCESS_TOKEN, ExternalAccount, JWT, Provider, impersonating};
+use super::token::grant::{Grant, HOUR, Kind, Supplier, or_cloud_platform};
+use super::{DatabaseConfig, Secret};
+use crate::error::{TokenSource, invalid_argument};
 use crate::options::BigQueryDatabaseOption as O;
 
 /// The two subject-token types the form-POST supplier can produce, the first being the default:
 /// a JWT, or the opaque access token an identity provider such as Okta returns for a
 /// client-credentials grant. STS documents more (AIP-4117), which belong to credential sources
 /// this option family does not describe.
-pub(crate) const SUBJECT_TOKEN_TYPES: [&str; 2] = [
-    "urn:ietf:params:oauth:token-type:jwt",
-    "urn:ietf:params:oauth:token-type:access_token",
-];
+pub(crate) const SUBJECT_TOKEN_TYPES: [&str; 2] = [JWT, ACCESS_TOKEN];
 
 #[derive(Clone, Debug, Default)]
 pub(crate) struct ExternalAccountConfig {
@@ -65,42 +50,34 @@ pub(super) fn names_workforce_pool(audience: &str) -> bool {
 
 /// The credentials of `bigquery.auth.external_account.*`, and the service account they act as, if
 /// any.
-pub(super) fn external_account_credentials(settings: &DatabaseConfig) -> Result<(Credentials, Option<Arc<str>>)> {
-    let credentials = token_exchange(settings, TokenSource::ExternalAccount, |settings| {
-        external_account_builder(settings)?
-            .build()
-            .map_err(|_| invalid_argument("the Google auth library refused the bigquery.auth.external_account options"))
-    })?;
-    Ok((credentials, target_principal(settings).map(Arc::from)))
-}
-
-/// The service account that `bigquery.auth.external_account.impersonation_url` names.
-fn target_principal(settings: &DatabaseConfig) -> Option<Cow<'_, str>> {
-    let url = settings.external_account.impersonation_url.as_deref()?;
-    Some(impersonation_principal(url).expect("the option only takes a URL that names a principal"))
-}
-
-fn external_account_builder(settings: &DatabaseConfig) -> Result<Builder> {
+pub(super) fn external_account_credentials(settings: &DatabaseConfig) -> Result<(Supplier, Option<Arc<str>>)> {
     let config = &settings.external_account;
-    let audience = settings.required(O::AuthenticationExternalAccountAudience)?;
-    let provider = IdentityProvider {
-        url: settings.required(O::AuthenticationExternalAccountRequestUrl)?.into(),
-        data: settings.required(O::AuthenticationExternalAccountRequestData)?.into(),
+    let impersonation_url = config.impersonation_url.as_deref();
+    let principal = impersonation_url
+        .map(|url| impersonation_principal(url).expect("the option only takes a URL that names a principal"));
+    let token_url = config.token_url.as_deref();
+    let account = ExternalAccount {
+        audience: settings
+            .required(O::AuthenticationExternalAccountAudience)?
+            .into_owned(),
+        subject_token_type: config.subject_token_type.as_deref().unwrap_or(JWT).to_owned(),
+        token_url: token_url.unwrap_or("https://sts.googleapis.com/v1/token").to_owned(),
+        client: None,
+        user_project: None,
+        provider: Provider::Form {
+            url: settings.required(O::AuthenticationExternalAccountRequestUrl)?.into(),
+            data: settings.required(O::AuthenticationExternalAccountRequestData)?.into(),
+        },
     };
-    let builder = Builder::new(Arc::new(provider))
-        .with_audience(audience)
-        .with_subject_token_type(config.subject_token_type.as_deref().unwrap_or(SUBJECT_TOKEN_TYPES[0]))
-        // The library's default is a single attempt. It does not repeat a permanent failure.
-        .with_retry_policy(
-            AlwaysRetry
-                .with_attempt_limit(3)
-                .with_time_limit(Duration::from_secs(30)),
-        );
-    let builder = with(builder, config.token_url.as_deref(), Builder::with_token_url);
-    let builder = with(builder, target_principal(settings), Builder::with_target_principal);
-    let builder = with(builder, scope_list(settings.configured_scopes()), Builder::with_scopes);
-    let quota_project = settings.quota_project.as_deref();
-    Ok(with(builder, quota_project, Builder::with_quota_project_id))
+    let grant = Grant {
+        kind: Kind::ExternalAccount(account),
+        source: TokenSource::ExternalAccount,
+        scopes: or_cloud_platform(settings.configured_scopes()),
+        quota_project: quota_project(settings)?,
+        universe: None,
+    };
+    let grant = impersonating(grant, impersonation_url.map(str::to_owned), HOUR);
+    Ok((Supplier::Grant(grant), principal.map(Arc::from)))
 }
 
 /// The service account an impersonation URL names. `None` unless the URL is the standard IAM
@@ -111,74 +88,6 @@ pub(crate) fn impersonation_principal(url: &str) -> Option<Cow<'_, str>> {
         .strip_suffix(":generateAccessToken")?;
     let principal = percent_encoding::percent_decode_str(principal).decode_utf8().ok()?;
     super::valid_service_account_principal(&principal).then_some(principal)
-}
-
-/// Where to ask for a subject token, and the form to send there.
-#[derive(Debug)]
-struct IdentityProvider {
-    url: Secret,
-    data: Secret,
-}
-
-impl SubjectTokenProvider for IdentityProvider {
-    type Error = CredentialsError;
-
-    /// No error quotes the request, the response or an error of the HTTP client: all can hold a
-    /// credential.
-    async fn subject_token(&self) -> std::result::Result<SubjectToken, CredentialsError> {
-        const RESPONSE_LIMIT: usize = 1 << 20;
-
-        let refused = |reason: &str| CredentialsError::from(credential_refused(TokenSource::ExternalAccount, reason));
-        let no_answer = |_| {
-            CredentialsError::from(token_service_outage(
-                "the external-account identity provider did not answer",
-            ))
-        };
-        let client = reqwest::Client::builder()
-            // A redirect would take the credentials in the form to a host that was not checked.
-            .redirect(reqwest::redirect::Policy::none())
-            .connect_timeout(Duration::from_secs(10))
-            .timeout(Duration::from_secs(30))
-            .build()
-            .map_err(no_answer)?;
-        let request = client
-            .post(&*self.url)
-            .header(ACCEPT, "application/json")
-            .header(CONTENT_TYPE, "application/x-www-form-urlencoded")
-            .body(self.data.to_string());
-        let mut response = request.send().await.map_err(no_answer)?;
-        let status = response.status();
-        if !status.is_success() {
-            let answer = format!(
-                "the external-account identity provider answered HTTP {}",
-                status.as_u16()
-            );
-            let transient = status.is_server_error()
-                || matches!(status, StatusCode::TOO_MANY_REQUESTS | StatusCode::REQUEST_TIMEOUT);
-            return Err(if transient {
-                token_service_outage(&answer).into()
-            } else {
-                refused(&answer)
-            });
-        }
-        let mut body = Vec::new();
-        while let Some(chunk) = response.chunk().await.map_err(no_answer)? {
-            body.extend_from_slice(&chunk);
-            if body.len() > RESPONSE_LIMIT {
-                return Err(refused(
-                    "the external-account identity provider's response exceeds 1 MiB",
-                ));
-            }
-        }
-        let response: Value = serde_json::from_slice(&body).unwrap_or_default();
-        let token = response.get("access_token").and_then(Value::as_str).unwrap_or_default();
-        if token.trim().is_empty() {
-            return Err(refused(
-                "the external-account identity provider's response must be JSON with an access_token string",
-            ));
-        }
-        Ok(SubjectTokenBuilder::new(token.to_owned()).build())
-    }
 }
 
 #[cfg(test)]

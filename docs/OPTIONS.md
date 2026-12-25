@@ -71,7 +71,7 @@ See [choosing credentials](AUTHENTICATION.md#choosing-credentials).
 | `bigquery.auth.external_account.request_data` | Form-encoded request body. Secret. | |
 | `bigquery.auth.external_account.impersonation_url` | Service account to act as | |
 | `bigquery.auth.external_account.subject_token_type` | `urn:ietf:params:oauth:token-type:jwt` or `urn:ietf:params:oauth:token-type:access_token` | The first |
-| `bigquery.auth.external_account.token_url` | Security Token Service endpoint | `https://sts.googleapis.com/v1/token`, in the credential's universe domain |
+| `bigquery.auth.external_account.token_url` | Security Token Service endpoint | `https://sts.googleapis.com/v1/token` |
 
 ### Impersonation
 

@@ -22,8 +22,6 @@ fn the_execution_principal_comes_from_the_credentials() {
     const TARGET: &str = "target@data-project.iam.gserviceaccount.com";
     const OUTER: &str = "outer@data-project.iam.gserviceaccount.com";
 
-    let runtime = idle_runtime();
-    let _guard = runtime.enter();
     let mut documents = vec![
         (service_account_json(EMAIL), Some(EMAIL)),
         (service_account_json(""), None),
@@ -135,7 +133,6 @@ fn unusable_credentials_are_explained_but_not_echoed() {
             json_credentials(missing_fields),
             &["as \"service_account\" credentials: missing field `private_key`"],
         ),
-        // The auth library's own error quotes the value of the wrong type.
         (
             json_credentials(with_field(impersonated_document(key.clone()), "delegates", "secret")),
             &["check that it is as Google issued it"],
@@ -161,7 +158,8 @@ fn unusable_ambient_credentials_are_not_echoed() {
         (wrong_type.path(), "names no supported credential"),
         (not_json.path(), "syntax error"),
     ] {
-        let error = ambient_file_credentials(&DatabaseConfig::default(), path.into(), "the source").unwrap_err();
+        let outcome = ambient_file_credentials(&DatabaseConfig::default(), path.into(), "the source");
+        let error = outcome.err().unwrap();
         let facts = [
             "could not be read from the source",
             fact,
@@ -276,12 +274,9 @@ fn a_uri_cannot_supply_a_document_that_runs_a_command() {
     }
 }
 
-/// The auth library reads a subject-token file whole at every token request, so one that a URI names
-/// has to be small and regular.
+/// The file is read for every token, so one that a URI names has to be small and regular.
 #[test]
 fn a_uri_document_reads_only_a_small_token_file() {
-    let runtime = idle_runtime();
-    let _guard = runtime.enter();
     let at_limit = TemporaryFile::new("subject-token-at-limit", "t".repeat(FILE_LIMIT));
     let oversized = TemporaryFile::new("subject-token-oversized", "t".repeat(FILE_LIMIT + 1));
     let directory = std::env::temp_dir();
@@ -333,8 +328,7 @@ fn a_temporary_access_token_is_sent_as_given() {
     assert_message_omits(&error, &["secret"]);
 }
 
-/// An outage of the token service is `IO`, which a caller can retry. A refusal is not, and is asked
-/// for once more with a rebuilt credential, since the auth library never repeats it.
+/// An outage of the token service is `IO`, which a caller can retry. A refusal is not.
 #[test]
 fn a_token_service_outage_is_not_a_refused_credential() {
     let runtime = crate::runtime::new_runtime().unwrap();
@@ -346,20 +340,14 @@ fn a_token_service_outage_is_not_a_refused_credential() {
         let request = Request::get("http://127.0.0.1:1/unused");
         runtime.block_on(client.send_once(&UNCANCELLABLE, request)).unwrap_err()
     };
-    for (status, code, expected, fact, exchanges) in [
-        (503, "backend_error", Status::IO, "HTTP 503", 1),
-        (
-            400,
-            "invalid_grant",
-            Status::Unauthenticated,
-            "could not be redeemed",
-            2,
-        ),
+    for (status, code, expected, fact) in [
+        (503, "backend_error", Status::IO, "HTTP 503"),
+        (400, "invalid_grant", Status::Unauthenticated, "could not be redeemed"),
     ] {
-        let (endpoint, captured) = capture_requests(vec![(status, json!({"error": code})); exchanges]);
+        let (endpoint, captured) = capture_requests(vec![(status, json!({"error": code}))]);
         let error = failure(&format!("{endpoint}/token"));
         assert_failure(&error, expected, &["failed to authenticate: ", fact]);
-        captured.served(exchanges);
+        captured.served(1);
     }
     let error = failure("http://127.0.0.1:1/token");
     assert_failure(&error, Status::IO, &["the token service did not answer"]);
@@ -372,19 +360,18 @@ fn a_token_request_does_not_follow_a_redirect() {
     let runtime = crate::runtime::new_runtime().unwrap();
     let _guard = runtime.enter();
     let (target, redirected) = capture_requests(vec![ok(json!({}))]);
-    // Refused, so it is asked once more with a rebuilt credential.
-    let (endpoint, captured) = capture_requests(vec![(307, format!("{target}/token").into()); 2]);
+    let (endpoint, captured) = capture_requests(vec![(307, format!("{target}/token").into())]);
     let settings = user_authentication_via(&format!("{endpoint}/token"), true);
     let credentials = ClientConfiguration::build(&settings).unwrap().credentials;
     runtime.block_on(credentials.headers()).unwrap_err();
-    captured.served(2);
+    captured.served(1);
     assert!(redirected.stop().is_empty());
 }
 
 /// A refused credential is read again from its file, so that signing in again takes effect. Without
 /// the file the refusal stands: the metadata server would be another identity.
 #[test]
-fn a_refused_ambient_credential_is_rebuilt_from_its_file() {
+fn a_refused_ambient_credential_is_read_again() {
     let runtime = crate::runtime::new_runtime().unwrap();
     let _guard = runtime.enter();
     let (endpoint, server) = capture_requests(vec![(400, json!({"error": "invalid_grant"})); 5]);
@@ -393,7 +380,8 @@ fn a_refused_ambient_credential_is_rebuilt_from_its_file() {
         with_field(document, "token_uri", format!("{endpoint}/token"))
     };
     let file = TemporaryFile::new("ambient-refused", document("first").to_string());
-    let (credentials, _) = ambient_file_credentials(&DatabaseConfig::default(), file.0.clone(), "the file").unwrap();
+    let (supplier, _) = ambient_file_credentials(&DatabaseConfig::default(), file.0.clone(), "the file").unwrap();
+    let credentials = Credentials::new(supplier);
     let refused = || {
         let error = runtime.block_on(credentials.headers()).unwrap_err();
         assert!(!error.is_transient(), "{error}");
@@ -408,7 +396,7 @@ fn a_refused_ambient_credential_is_rebuilt_from_its_file() {
         .iter()
         .map(|request| request.body["refresh_token"].clone())
         .collect();
-    assert_eq!(sent, ["first", "second"]);
+    assert_eq!(sent, ["first", "second", "second"]);
 }
 
 /// A pipe has nothing more to read, and opening it again would wait for a writer.
@@ -422,7 +410,8 @@ fn a_refused_credential_is_not_read_from_a_pipe_again() {
     let pipe = TemporaryFile::pipe("ambient-pipe");
     let path = pipe.0.clone();
     let writer = std::thread::spawn(move || std::fs::write(path, document.to_string()).unwrap());
-    let (credentials, _) = ambient_file_credentials(&DatabaseConfig::default(), pipe.0.clone(), "the pipe").unwrap();
+    let (supplier, _) = ambient_file_credentials(&DatabaseConfig::default(), pipe.0.clone(), "the pipe").unwrap();
+    let credentials = Credentials::new(supplier);
     writer.join().unwrap();
     let answer = runtime.block_on(async { tokio::time::timeout(Duration::from_secs(10), credentials.headers()).await });
     let refusal = answer.expect("the pipe was opened again").unwrap_err();

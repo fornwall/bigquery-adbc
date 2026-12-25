@@ -17,8 +17,8 @@ mod options;
 mod status;
 
 pub(crate) use credentials::{
-    ADC_REMEDY, CredentialFailure, Service, TokenSource, chain, credential_refused, credentials_error, no_answer,
-    no_metadata_server, redacted, rejected, token_service_outage,
+    ADC_REMEDY, CredentialFailure, Service, TokenSource, credential_refused, credentials_error, no_answer,
+    no_metadata_server, rejected, token_service_outage,
 };
 pub(crate) use options::{option_get_refusal, option_not_set, option_set_refusal};
 pub(crate) use status::{request_error, rpc_code_status, rpc_error, service_status, storage_error_status};
@@ -63,6 +63,13 @@ pub(crate) fn panic_error(what: std::fmt::Arguments<'_>) -> Error {
 /// `failure` as a result stream reports it.
 pub(crate) fn stream_error(failure: Error) -> ArrowError {
     ArrowError::ExternalError(Box::new(failure))
+}
+
+/// An error and everything it wraps, outermost first.
+pub(crate) fn chain<'a>(
+    source: &'a (dyn std::error::Error + 'static),
+) -> impl Iterator<Item = &'a (dyn std::error::Error + 'static)> {
+    std::iter::successors(Some(source), |error| error.source())
 }
 
 /// `detail` named by `context`, as `{context}: {detail}`, or alone when `context` is empty, as for a

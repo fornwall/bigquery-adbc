@@ -1,15 +1,14 @@
 //! Fake credentials, and synthetic material for real ones.
 
-use std::fmt;
 use std::sync::Arc;
+use std::time::Duration;
 
-use google_cloud_auth::credentials::{CacheableResource, CredentialsProvider, EntityTag};
-use google_cloud_gax::error::CredentialsError;
+use futures_util::future::BoxFuture;
 use http::HeaderMap;
 use serde_json::{Value as JsonValue, json};
 use tokio::sync::Notify;
 
-use crate::config::{ClientConfiguration, Credentials, DatabaseConfig};
+use crate::config::{ClientConfiguration, Credentials, DatabaseConfig, Fake};
 use crate::error::CredentialFailure;
 use crate::options::AuthenticationType;
 
@@ -20,46 +19,36 @@ where
 {
     struct Minting<M>(M);
 
-    impl<M> fmt::Debug for Minting<M> {
-        fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-            formatter.write_str("Minting")
-        }
-    }
-
-    impl<M, F> CredentialsProvider for Minting<M>
+    impl<M, F> Fake for Minting<M>
     where
         M: Fn() -> F + Send + Sync + 'static,
         F: Future<Output = Result<(), CredentialFailure>> + Send + 'static,
     {
-        async fn headers(&self, _: http::Extensions) -> Result<CacheableResource<HeaderMap>, CredentialsError> {
-            (self.0)().await?;
-            Ok(CacheableResource::New {
-                entity_tag: EntityTag::new(),
-                data: HeaderMap::new(),
-            })
+        fn mint(&self) -> BoxFuture<'static, Result<(HeaderMap, Duration), CredentialFailure>> {
+            let answer = (self.0)();
+            Box::pin(async { answer.await.map(|()| (HeaderMap::new(), Duration::ZERO)) })
         }
     }
 
-    Credentials::from_library(Minting(mint).into())
+    Credentials::fake(Minting(mint))
 }
 
 /// Credentials whose universe is asked for in vain, which `asked` tells.
 pub(crate) fn of_unanswered_universe(asked: Arc<Notify>) -> Credentials {
-    #[derive(Debug)]
     struct Unanswered(Arc<Notify>);
 
-    impl CredentialsProvider for Unanswered {
-        async fn headers(&self, _: http::Extensions) -> Result<CacheableResource<HeaderMap>, CredentialsError> {
-            Err(CredentialsError::from_msg(false, "the universe comes first"))
+    impl Fake for Unanswered {
+        fn mint(&self) -> BoxFuture<'static, Result<(HeaderMap, Duration), CredentialFailure>> {
+            unreachable!("the universe comes first")
         }
 
-        async fn try_universe_domain(&self) -> Result<Option<String>, CredentialsError> {
+        fn universe(&self) -> BoxFuture<'static, Option<Arc<str>>> {
             self.0.notify_one();
-            std::future::pending().await
+            Box::pin(std::future::pending())
         }
     }
 
-    Credentials::from_library(Unanswered(asked).into())
+    Credentials::fake(Unanswered(asked))
 }
 
 /// A user's credentials, whose refresh token is redeemed at `token_endpoint`.

@@ -4,8 +4,8 @@
 use adbc_core::error::{Error, Status};
 use serde_json::{Value as Json, json};
 
-use super::credentials::{chain, credentials_error};
-use super::{DETAIL_RPC_CODE, error, invalid_data, named, record_code, record_json_status_details};
+use super::credentials::credentials_error;
+use super::{DETAIL_RPC_CODE, chain, error, invalid_data, named, record_code, record_json_status_details};
 use crate::rest::retry::retryable_failure;
 use crate::storage_api::{Code, RpcError, Status as RpcStatus};
 

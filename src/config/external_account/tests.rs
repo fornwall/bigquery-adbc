@@ -1,16 +1,15 @@
 use adbc_core::error::{Error, Status};
-use google_cloud_gax::exponential_backoff::ExponentialBackoffBuilder;
-use google_cloud_gax::retry_policy::NeverRetry;
 use http::header::AUTHORIZATION;
-use serde_json::json;
+use serde_json::{Value, json};
 
 use super::*;
+use crate::config::Credentials;
 use crate::error::credentials_error;
 use crate::identifiers::ProjectIdentifier;
 use crate::options::AuthenticationType;
 use crate::test_support::credentials::IMPERSONATION_URL;
 use crate::test_support::errors::{assert_failure, assert_message, assert_message_omits};
-use crate::test_support::http::{CapturedRequest, capture_requests, capture_requests_responding, ok};
+use crate::test_support::http::{capture_requests, capture_requests_responding, ok};
 
 const AUDIENCE: &str =
     "//iam.googleapis.com/projects/123/locations/global/workloadIdentityPools/pool/providers/provider";
@@ -35,18 +34,8 @@ fn settings(endpoint: &str) -> DatabaseConfig {
     }
 }
 
-/// Credentials that send each request once, and are not rebuilt when refused.
 fn credentials(settings: &DatabaseConfig) -> Credentials {
-    let mut builds = 0;
-    let credentials = token_exchange(settings, TokenSource::ExternalAccount, move |settings| {
-        builds += 1;
-        if builds > 1 {
-            return Err(invalid_argument("not rebuilt"));
-        }
-        let builder = external_account_builder(settings)?.with_retry_policy(NeverRetry);
-        Ok(builder.build().unwrap())
-    });
-    credentials.unwrap()
+    Credentials::new(external_account_credentials(settings).unwrap().0)
 }
 
 /// What a query reports if `endpoint` supplies no token.
@@ -55,13 +44,6 @@ async fn failure(endpoint: &str) -> Error {
     let failure = credentials_error("query failed", &failure);
     assert_message_omits(&failure, &["secret", "127.0.0.1", "gcloud auth"]);
     failure
-}
-
-/// A form-encoded request body's fields.
-fn form_fields(request: &CapturedRequest) -> std::collections::BTreeMap<String, String> {
-    let body = std::str::from_utf8(&request.raw_body).unwrap();
-    let url = reqwest::Url::parse(&format!("http://localhost/?{body}")).unwrap();
-    url.query_pairs().into_owned().collect()
 }
 
 fn sts_response() -> Value {
@@ -96,7 +78,7 @@ fn the_form_is_posted_and_the_token_exchanged() {
     assert_eq!(idp.raw_body, REQUEST_DATA.as_bytes());
     assert_eq!(idp.header("authorization"), None);
     assert_eq!(sts.line, "POST /sts HTTP/1.1");
-    let fields = form_fields(sts);
+    let fields = &sts.body;
     assert_eq!(fields["audience"], AUDIENCE);
     assert_eq!(fields["subject_token"], "idp.jwt-token");
     assert_eq!(fields["subject_token_type"], SUBJECT_TOKEN_TYPES[0]);
@@ -182,7 +164,7 @@ fn failures_are_explained_but_not_echoed() {
         server.served(requests);
     }
 
-    // One dropped connection must not refuse the credential for good, so it is an outage as well.
+    // A dropped connection says nothing about the credential, so it is an outage as well.
     let (dropping, server) = capture_requests_responding(1, |_| None);
     for endpoint in [&dropping, "http://127.0.0.1:1"] {
         let failure = runtime.block_on(failure(endpoint));
@@ -201,6 +183,7 @@ fn provider_redirects_are_not_followed() {
     assert!(target.stop().is_empty());
 }
 
+/// By the request that needs the token, which repeats itself after such a failure.
 #[test]
 fn a_transient_provider_failure_is_retried() {
     let (endpoint, server) = capture_requests(vec![
@@ -209,12 +192,9 @@ fn a_transient_provider_failure_is_retried() {
         (200, sts_response()),
     ]);
     crate::runtime::new_runtime().unwrap().block_on(async {
-        let quick = ExponentialBackoffBuilder::new()
-            .with_initial_delay(Duration::from_millis(1))
-            .with_maximum_delay(Duration::from_millis(1));
-        let builder = external_account_builder(&settings(&endpoint)).unwrap();
-        let credentials = builder.with_backoff_policy(quick.build().unwrap()).build().unwrap();
-        let headers = Credentials::from_library(credentials).headers().await.unwrap();
+        let credentials = credentials(&settings(&endpoint));
+        assert!(credentials.headers().await.unwrap_err().is_transient());
+        let headers = credentials.headers().await.unwrap();
         assert_eq!(headers[AUTHORIZATION], "Bearer google-access-token");
     });
     let requests = server.served(3);
@@ -223,9 +203,9 @@ fn a_transient_provider_failure_is_retried() {
 
 /// Some identity providers return an opaque access token rather than a JWT. The scopes are those of
 /// any other credential: with a service account to impersonate, `bigquery.impersonate.scopes` are that
-/// account's, and would leave this token unable to impersonate it. With an `impersonation_url`, the
-/// auth library impersonates, so STS is only asked for the scope of IAM. That is Google's host, so
-/// here STS refuses before it would be reached.
+/// account's, and would leave this token unable to impersonate it. With an `impersonation_url`, STS is
+/// only asked for the scope of IAM. That is Google's host, so here STS refuses before it would be
+/// reached.
 #[test]
 fn the_token_exchange_names_the_token_type_and_scopes() {
     const PLATFORM: &str = "https://www.googleapis.com/auth/cloud-platform";
@@ -253,7 +233,7 @@ fn the_token_exchange_names_the_token_type_and_scopes() {
         settings.impersonation.target_principal = target.map(Into::into);
         let answer = runtime.block_on(async { credentials(&settings).headers().await });
         assert_eq!(answer.is_ok(), url.is_none());
-        let fields = form_fields(&server.served(2)[1]);
+        let fields = &server.served(2)[1].body;
         assert_eq!(fields["subject_token"], "idp.opaque-token");
         assert_eq!(fields["subject_token_type"], SUBJECT_TOKEN_TYPES[1]);
         assert_eq!(fields["scope"], expected, "{scopes:?} {target:?}");

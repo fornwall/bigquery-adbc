@@ -10,7 +10,6 @@ use crate::test_support::credentials::authorized_user_json;
 use crate::test_support::errors::{assert_failure, assert_message_omits};
 use crate::test_support::http::capture_requests;
 
-/// The auth library reads the principal from an impersonation URL, so this has the path it expects.
 const EVIL_URL: &str = "https://evil.example/secret/serviceAccounts/sa:generateAccessToken?key=secret";
 const IMPERSONATION: &str = "service_account_impersonation_url";
 
@@ -49,8 +48,6 @@ fn documents_sending_a_credential_to(url: &str) -> Vec<(String, Value)> {
 
 #[test]
 fn exchange_urls_in_a_document_are_checked() {
-    let runtime = idle_runtime();
-    let _guard = runtime.enter();
     for (field, document) in documents_sending_a_credential_to(EVIL_URL) {
         let mut settings = json_credentials(&document);
         // A trusted REST endpoint does not make another host trusted.
@@ -85,8 +82,6 @@ fn exchange_urls_in_a_document_are_checked() {
 /// A `credential_source` is the identity provider, which supplies a token, so it can be anywhere.
 #[test]
 fn documents_as_google_issues_them_are_accepted() {
-    let runtime = idle_runtime();
-    let _guard = runtime.enter();
     let mut key = service_account_document();
     key["token_uri"] = "https://oauth2.googleapis.com/token".into();
     key["auth_uri"] = "https://accounts.google.com/o/oauth2/auth".into();
@@ -126,8 +121,7 @@ fn documents_as_google_issues_them_are_accepted() {
 }
 
 /// Any host may be the identity provider, but not one that is written so that it hides which: the
-/// first of these is `bigquery.googleapis.com.evil.example`. The auth library would panic on the last
-/// in a debug build.
+/// first of these is `bigquery.googleapis.com.evil.example`.
 #[test]
 fn a_credential_source_url_needs_a_plain_host() {
     for field in [
@@ -158,18 +152,17 @@ fn a_credential_source_url_needs_a_plain_host() {
     }
 }
 
-/// The auth library sends the source token of `bigquery.impersonate.target_principal` to
+/// The source token of `bigquery.impersonate.target_principal` goes to
 /// `iamcredentials.{universe_domain}`, and a workforce user's refresh token to
 /// `sts.{universe_domain}` if the document has no `token_url`.
 #[test]
 fn a_documents_universe_is_a_checked_destination() {
-    let runtime = idle_runtime();
-    let _guard = runtime.enter();
     let universe = |domain: &str| with_field(service_account_document(), "universe_domain", domain);
     let mut workforce_user = workforce_user_document();
     workforce_user.as_object_mut().unwrap().remove("token_url");
     for (field, document, accepted) in [
         ("universe_domain", universe("googleapis.com"), true),
+        ("universe_domain", universe(""), true),
         ("universe_domain", universe("evil.example"), false),
         ("universe_domain", universe("evil.example/.googleapis.com"), false),
         ("universe_domain", universe("evil.example\\.googleapis.com"), false),
@@ -185,7 +178,7 @@ fn a_documents_universe_is_a_checked_destination() {
             impersonated_document(with_field(workforce_user.clone(), "universe_domain", "evil.example")),
             false,
         ),
-        // The library applies the outer document's universe to the source.
+        // The outer document's universe is also that of the source.
         (
             "universe_domain",
             with_field(impersonated_document(workforce_user), "universe_domain", "evil.example"),
@@ -209,8 +202,6 @@ fn credentials_tell_their_universe() {
     const OTHER: &str = "apis.example";
     const DEFAULT: &str = "googleapis.com";
 
-    let runtime = idle_runtime();
-    let _guard = runtime.enter();
     let in_universe = |document: Value, universe: &str| with_field(document, "universe_domain", universe);
     let other_key = || in_universe(service_account_document(), OTHER);
     for (document, expected) in [
@@ -245,8 +236,6 @@ fn credentials_tell_their_universe() {
 /// option.
 #[test]
 fn ambient_documents_are_not_checked() {
-    let runtime = idle_runtime();
-    let _guard = runtime.enter();
     let document = with_field(authorized_user_json(), "token_uri", EVIL_URL).to_string();
     let file = TemporaryFile::new("ambient-document", &document);
     ambient_file_credentials(&DatabaseConfig::default(), file.0.clone(), "the file").unwrap();

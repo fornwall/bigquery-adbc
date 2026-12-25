@@ -3,7 +3,6 @@
 use std::sync::Arc;
 
 use adbc_core::error::{Error, Status};
-use google_cloud_gax::error::{CredentialsError, Error as ServiceError};
 use serde_json::Value;
 
 use super::error;
@@ -118,13 +117,6 @@ impl std::fmt::Display for CredentialFailure {
 
 impl std::error::Error for CredentialFailure {}
 
-/// For the auth library, in whose errors it is the cause.
-impl From<CredentialFailure> for CredentialsError {
-    fn from(failure: CredentialFailure) -> Self {
-        Self::from_source(failure.transient, failure)
-    }
-}
-
 /// A failure of the driver itself, on the way to the request.
 impl From<Error> for CredentialFailure {
     fn from(error: Error) -> Self {
@@ -156,56 +148,6 @@ pub(crate) fn token_service_outage(what: &str) -> CredentialFailure {
         status: Status::IO,
         message: format!("{what}, a temporary failure rather than a rejected credential; retry later"),
         transient: true,
-    }
-}
-
-/// Replaces the auth library's report of a failed token request, which quotes what the services
-/// answered, with one that holds no credential. `scopes` are the requested ones, if configured.
-pub(crate) fn redacted(failure: &CredentialsError, source: TokenSource, scopes: &[Arc<str>]) -> CredentialFailure {
-    // Made here, for a credential beneath an impersonation, the identity provider or a timeout.
-    if let Some(own) = chain(failure).find_map(|cause| cause.downcast_ref::<CredentialFailure>()) {
-        return own.clone();
-    }
-    if failure.is_transient() {
-        let answered = chain(failure).find_map(|cause| match cause.downcast_ref::<ServiceError>() {
-            Some(error) => error.http_status_code(),
-            None => Some(cause.downcast_ref::<reqwest::Error>()?.status()?.as_u16()),
-        });
-        if let Some(status) = answered {
-            return token_service_outage(&format!("the token service answered HTTP {status}"));
-        }
-        if !matches!(source, TokenSource::MetadataServer) {
-            return token_service_outage("the token service did not answer");
-        }
-    }
-    let mentions = |code: &str| chain(failure).any(|cause| cause.to_string().contains(code));
-    if mentions("invalid_rapt") {
-        return refused(
-            false,
-            "Google Workspace requires the credentials' user to sign in again (invalid_rapt); obtain fresh user \
-             credentials, such as with `gcloud auth application-default login`, or use a service account, which \
-             reauthentication policies do not cover (https://support.google.com/a/answer/9368756)"
-                .to_owned(),
-        );
-    }
-    if !scopes.is_empty() && mentions("invalid_scope") {
-        let message = format!(
-            "the token service refused the requested OAuth scopes (invalid_scope): {}; set bigquery.auth.scopes, or \
-             bigquery.impersonate.scopes when that is unset, to scopes the credentials were granted, or sign in again \
-             granting these",
-            scopes.join(", ")
-        );
-        return refused(false, message);
-    }
-    let refusal = chain(failure).find_map(|cause| {
-        let error = cause.downcast_ref::<ServiceError>()?;
-        Some((error.http_status_code()?, error.http_payload()?))
-    });
-    match refusal.and_then(|(code, body)| iam_refusal(code, body)) {
-        Some(reason) => credential_refused(source, &reason),
-        // A metadata server that did not answer stays transient: on Google Cloud it may yet, so
-        // Storage calls and the library's token cache ask again.
-        None => refused(failure.is_transient(), source.advice()),
     }
 }
 
@@ -267,8 +209,8 @@ pub(crate) fn rejected(
 /// IAM's reason for refusing `generateAccessToken`, which alone tells a missing grant from an IAM
 /// Credentials API that is disabled (`SERVICE_DISABLED`).
 ///
-/// It is safe to quote, as only a successful answer carries a token. The library reports the
-/// refusals of OAuth and STS services, which can echo one, as other errors.
+/// It is safe to quote, as only a successful answer carries a token. Refusals of the OAuth and
+/// Security Token Services can echo one.
 fn iam_refusal(code: u16, body: &[u8]) -> Option<String> {
     // A `google.rpc.Status`, whose `ErrorInfo` detail names the reason.
     let body: Value = serde_json::from_slice(body).ok()?;
@@ -286,13 +228,6 @@ fn iam_refusal(code: u16, body: &[u8]) -> Option<String> {
 /// Reports a failure to obtain an access token with what to do about it.
 pub(crate) fn credentials_error(context: &str, failure: &CredentialFailure) -> Error {
     error(format!("{context}: {}", failure.message), failure.status)
-}
-
-/// An error and everything it wraps, outermost first.
-pub(crate) fn chain<'a>(
-    source: &'a (dyn std::error::Error + 'static),
-) -> impl Iterator<Item = &'a (dyn std::error::Error + 'static)> {
-    std::iter::successors(Some(source), |error| error.source())
 }
 
 #[cfg(test)]

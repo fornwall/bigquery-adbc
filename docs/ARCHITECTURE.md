@@ -86,7 +86,8 @@ classifies the failure.
 | What setting an option does | `options.rs` under [driver](../src/driver), [connection](../src/connection) and [statement](../src/statement) |
 | URI parsing | [driver/uri.rs](../src/driver/uri.rs) |
 | Credentials and impersonation | [config/credentials.rs](../src/config/credentials.rs), with ADC and JSON documents in [config/document.rs](../src/config/document.rs) |
-| Token requests and their errors | [config/exchange.rs](../src/config/exchange.rs), with the messages in [error/credentials.rs](../src/error/credentials.rs) |
+| Requests for access tokens | [config/token/grant.rs](../src/config/token/grant.rs), and [config/token/external_account.rs](../src/config/token/external_account.rs) for identities from outside Google. Their errors are in [error/credentials.rs](../src/error/credentials.rs). |
+| When a token is renewed | [config/token/cache.rs](../src/config/token/cache.rs) |
 | Which hosts may receive credentials | [config/endpoints.rs](../src/config/endpoints.rs) |
 | REST connections, proxies, time limits and response sizes | [rest/client.rs](../src/rest/client.rs), and [clients.rs](../src/clients.rs) for sharing clients |
 | What a REST request sends, and whether it may be repeated | [rest/request.rs](../src/rest/request.rs) |

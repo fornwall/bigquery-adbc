@@ -12,6 +12,8 @@ use adbc_core::error::Result;
 pub(crate) use crate::config::endpoints::ServiceEndpoints;
 use crate::config::external_account::ExternalAccountConfig;
 pub(crate) use crate::config::token::Credentials;
+#[cfg(test)]
+pub(crate) use crate::config::token::grant::Fake;
 use crate::error::invalid_argument;
 use crate::identifiers::ProjectIdentifier;
 use crate::options::{AuthenticationType, BigQueryDatabaseOption, CredentialsType, StringEnum as _, quoted_list};
@@ -179,8 +181,8 @@ fn name_in_options_and_uri(option: BigQueryDatabaseOption) -> String {
     }
 }
 
-/// Whether the auth library can put a service-account principal in an IAM Credentials URL. It does
-/// not escape the principal, so a `/`, `?`, `#` or `%` would address another method or path.
+/// Whether a service-account principal can be part of an IAM Credentials URL as it is. A `/`, `?`, `#`
+/// or `%` would address another method or path.
 pub(crate) fn valid_service_account_principal(principal: &str) -> bool {
     !principal.is_empty()
         && principal
@@ -190,7 +192,7 @@ pub(crate) fn valid_service_account_principal(principal: &str) -> bool {
 
 /// A configuration value that `Debug` hides, so that structures holding one can derive it.
 ///
-/// It is not zeroized: `serde_json` and the auth library copy the value, so wiping one buffer would
+/// It is not zeroized: `serde_json` and the HTTP client copy the value, so wiping one buffer would
 /// promise a protection the driver does not provide.
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct Secret(Arc<str>);
@@ -218,7 +220,6 @@ impl<T: Into<Arc<str>>> From<T> for Secret {
 mod credentials;
 pub(crate) mod document;
 pub(crate) mod endpoints;
-mod exchange;
 pub(crate) mod external_account;
 mod token;
 

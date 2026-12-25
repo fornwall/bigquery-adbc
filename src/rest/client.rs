@@ -148,6 +148,7 @@ impl RestClient {
             Some(http) => http,
             None => build_http(http_builder())?,
         };
+        credentials.share_pool(&http);
         Ok(Self {
             transport: Arc::new(Transport {
                 http,

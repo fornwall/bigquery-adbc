@@ -75,6 +75,28 @@ Release notes for bigquery-adbc. The project is experimental and releases may br
   database, which shared its connection. It used to block them even after it was cancelled.
 - If BigQuery refuses a Storage Read or Storage Write call for a minute, the error gives its reason.
   It sometimes said that BigQuery did not answer.
+- A connection works again right after the machine wakes from sleep. The driver used to go on with an
+  access token that had expired meanwhile, for up to an hour.
+- After a temporary failure of Google's token service, the driver repeats the request for a token, as
+  it does its other requests. It used to keep the failure for ten seconds, so that its repetitions
+  failed too.
+- The driver heeds the `quota_project_id` of a service account key and of an external account, and the
+  `token_lifetime_seconds` of an external account. It used to ignore them.
+- An empty `quota_project_id` or `universe_domain` in a credential document counts as missing.
+- Service account keys work on a machine whose clock is off by up to five minutes. If the clock was
+  further ahead, they work as soon as it is set right. It used to take up to an hour.
+- A refresh token is sent as a form, as OAuth specifies. It was sent as JSON, which token services
+  other than Google's can refuse.
+- If Google's IAM API is unavailable, impersonation fails with `IO`, since it can work later. It used
+  to fail with `UNAUTHENTICATED`.
+- An executable that supplies the token of an external account gets the environment variables that
+  Google specifies, and may leave a process behind. If it fails or takes too long, the query fails with
+  `UNAUTHENTICATED` and not `IO`, and does not run it again.
+- A file with the token of an external account may end with a newline.
+- Without credentials, and on a network where the metadata server of Google Cloud does not answer, the
+  error comes after 10 seconds instead of 30.
+- On Google Cloud, a query waits a few seconds if the metadata server refuses or drops connections, as
+  it can on a new GKE pod. It used to fail as if there were no credentials.
 
 ## [0.10.0] - 2026-12-22
 

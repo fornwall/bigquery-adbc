@@ -106,7 +106,7 @@ impl ClientState {
         let configuration = self.configuration(runtime)?;
         if configuration.endpoints.storage.is_none()
             && let Some(universe) = configuration.credentials.universe_domain().await
-            && universe != "googleapis.com"
+            && &*universe != "googleapis.com"
         {
             return Err(invalid_argument(
                 "the credentials belong to a universe other than googleapis.com, whose Storage APIs the driver uses \

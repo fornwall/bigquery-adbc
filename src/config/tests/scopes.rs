@@ -50,7 +50,7 @@ fn user_refreshes_send_the_configured_scopes() {
             config.impersonation.scopes = list(fallback);
             let credentials = if mode == "ambient" {
                 let file = TemporaryFile::new("user-refresh-scopes", document.to_string());
-                ambient_file_credentials(&config, file.0.clone(), "the file").unwrap().0
+                Credentials::new(ambient_file_credentials(&config, file.0.clone(), "the file").unwrap().0)
             } else {
                 ClientConfiguration::build(&config).unwrap().credentials
             };
@@ -69,16 +69,15 @@ fn user_refreshes_send_the_configured_scopes() {
 fn refused_scopes_are_named() {
     let runtime = crate::runtime::new_runtime().unwrap();
     let _guard = runtime.enter();
-    // The refused credential is rebuilt once, which is refused again.
     let refusal = serde_json::json!({"error": "invalid_scope"});
-    let (endpoint, server) = capture_requests(vec![(400, refusal); 2]);
+    let (endpoint, server) = capture_requests(vec![(400, refusal)]);
     let mut config = user_authentication_via(&endpoint, true);
     config.impersonation.scopes = list(DBT_SCOPES);
     let credentials = ClientConfiguration::build(&config).unwrap().credentials;
     let failure = runtime.block_on(credentials.headers()).unwrap_err();
     let error = crate::error::credentials_error("query failed", &failure);
     assert_failure(&error, Status::Unauthenticated, &[&DBT_SCOPES.replace(',', ", ")]);
-    server.served(2);
+    server.served(1);
 }
 
 /// Inspect the actual signed token. Checking only configured options would miss a builder that
@@ -130,7 +129,7 @@ fn target_scopes_do_not_restrict_the_source_token() {
         settings.impersonation.scopes = list(DRIVE_SCOPE);
         settings.scopes = list(explicit);
         let (source, _) = base_credentials(&settings).unwrap();
-        let headers = runtime.block_on(source.headers()).unwrap();
+        let headers = runtime.block_on(Credentials::new(source).headers()).unwrap();
         assert_jwt_scopes(headers[http::header::AUTHORIZATION].to_str().unwrap(), expected);
     }
 }

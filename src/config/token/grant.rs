@@ -19,6 +19,7 @@ use serde_json::{Map, Value, json};
 
 use super::exchange::{Answer, Exchange, FORM, REQUEST_LIMIT, direct_client, form, retried};
 use super::external_account::{ExternalAccount, impersonating};
+use crate::config::document::AmbientFile;
 use crate::error::{
     CredentialFailure, Service, TokenSource, chain, credential_refused, no_answer, no_metadata_server, rejected,
 };
@@ -50,6 +51,8 @@ pub(super) const MALFORMED: &str = "check that it is as Google issued it";
 pub(in crate::config) enum Supplier {
     /// The same ones always: a token that is never renewed, or none.
     Fixed(HeaderMap),
+    /// Application Default Credentials in a file, which is read again if they are refused.
+    File(Box<AmbientFile>),
     Grant(Grant),
     #[cfg(test)]
     Fake(Box<dyn Fake>),
@@ -70,6 +73,7 @@ impl Supplier {
                     headers: headers.clone(),
                     lifetime: HOUR,
                 }),
+                Self::File(file) => file.supplier().mint(exchange).await,
                 Self::Grant(grant) => grant.mint(exchange).await,
                 #[cfg(test)]
                 Self::Fake(fake) => fake
@@ -86,6 +90,7 @@ impl Supplier {
         Box::pin(async move {
             match self {
                 Self::Fixed(_) => None,
+                Self::File(file) => file.supplier().universe(exchange).await,
                 Self::Grant(grant) => grant.universe(exchange).await,
                 #[cfg(test)]
                 Self::Fake(fake) => fake.universe().await,
@@ -95,15 +100,11 @@ impl Supplier {
 
     /// Reads the file that the credentials come from again, if there is one, and tells whether it has
     /// others now. If so, a refused token is worth another request.
-    #[expect(unused_variables, reason = "the next change has a file to read")]
-    #[cfg_attr(
-        not(test),
-        expect(clippy::unused_async, reason = "the next change has a file to read")
-    )]
     pub(super) async fn reread(&self, exchange: &Exchange) -> bool {
         let mut supplier = self;
         loop {
             supplier = match supplier {
+                Self::File(file) => return file.reread(exchange).await,
                 Self::Grant(Grant {
                     kind: Kind::Impersonation { source, .. },
                     ..

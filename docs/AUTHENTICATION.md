@@ -88,7 +88,8 @@ connection = dbapi.connect(
 )
 ```
 
-`credentials_file` sets both `bigquery.auth_type` and `bigquery.auth.credentials`.
+`credentials_file` sets both `bigquery.auth_type` and `bigquery.auth.credentials`. The key signs tokens
+with the time of the machine, whose clock may be off by at most five minutes.
 
 The document's `type` must be `service_account`, `authorized_user`, `impersonated_service_account`
 or `external_account`. Set `bigquery.auth.credentials_type` to refuse any type but the one you
@@ -122,8 +123,10 @@ service account key. The driver:
 
 These options cover providers that answer a single form POST. For any other source, and for
 workforce pools, pass a complete `external_account` JSON document as
-[JSON credentials](#json-credentials). External identity providers have been tested
-[with mocks only](LIMITATIONS.md#validation-gaps).
+[JSON credentials](#json-credentials). Its `credential_source` can be a file, a URL, an executable or
+AWS, but not a certificate. An executable only runs if the environment variable
+`GOOGLE_EXTERNAL_ACCOUNT_ALLOW_EXECUTABLES` is `1`, and for at most 110 seconds. External identity
+providers have been tested [with mocks only](LIMITATIONS.md#validation-gaps).
 
 ### Access token
 

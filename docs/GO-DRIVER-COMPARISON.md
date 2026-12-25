@@ -176,8 +176,10 @@ temporary file or to a custom logger.
 | Impersonated tokens | Always refreshed | Not refreshed if a lifetime is set |
 | Impersonation source and quota project | As configured. Unused credentials and anonymous impersonation are refused. | Can silently use ambient credentials, except in the fork, and drop the quota project |
 | The login that `gcloud` writes | Found through `HOME`, or `APPDATA` on Windows. A file that cannot be read is an error. | Also found without `HOME`. A file that cannot be read is skipped, so the metadata server can supply another identity. |
-| Permanently refused credentials | Rebuilt, rereading an ADC file but never changing to another source | ADC is read once for each connection |
+| Refused credentials | An ADC file is read again, but never exchanged for another source | ADC is read once for each connection |
+| A clock that is wrong | Service account keys work if it is off by at most five minutes. A token is renewed in time even if the clock is set back. | Service account keys allow for ten seconds, and tokens expire by the clock only |
 | JSON credential types | Four. Workforce user files work only through ADC. | Also `external_account_authorized_user` |
+| External accounts | X.509 certificates do not work. Errors leave out what an executable printed. | X.509 certificates work. Errors quote the executable. |
 | Credential files | At most 1 MiB, and errors leave out the path | Read whole, and errors quote the path |
 | Internationalized host names | Must be written in Punycode | Converted |
 | `temporary`, `readonly` and `incremental` set to `false` | Accepted | Refused |

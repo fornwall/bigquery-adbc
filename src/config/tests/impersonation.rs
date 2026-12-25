@@ -3,7 +3,8 @@
 use serde_json::{Value, json};
 
 use super::*;
-use crate::config::credentials::configure_impersonation;
+use crate::config::credentials::{base_credentials, impersonation};
+use crate::config::token::grant::Target;
 use crate::test_support::credentials::{authorized_user_json, token_grant};
 use crate::test_support::errors::{assert_failure, assert_message_omits};
 use crate::test_support::http::{capture_requests, google_rejection, ok};
@@ -16,13 +17,11 @@ fn target_token() -> (u16, Value) {
 }
 
 /// The selected source credential is used even when it is refused, and its own remedy is reported:
-/// nothing falls back to Application Default Credentials. Each configuration refreshes three times:
-/// as it is built, when the impersonation layer first asks for the source token, and for the request;
-/// the last two from a rebuilt source.
+/// nothing falls back to Application Default Credentials.
 #[test]
 fn a_refused_source_does_not_fall_back_to_adc() {
     let refusal = json!({"error": "invalid_grant", "error_description": "source-secret-sentinel"});
-    let (endpoint, server) = capture_requests(vec![(400, refusal); 6]);
+    let (endpoint, server) = capture_requests(vec![(400, refusal); 2]);
     let token_uri = format!("{endpoint}/token");
     let document = with_field(authorized_user_json(), "token_uri", token_uri.as_str());
     let runtime = crate::runtime::new_runtime().unwrap();
@@ -49,7 +48,7 @@ fn a_refused_source_does_not_fall_back_to_adc() {
         ];
         assert_message_omits(&failure, &omitted);
     }
-    for request in server.served(6) {
+    for request in server.served(2) {
         assert_eq!(request.path(), "/token");
         assert_eq!(request.body["client_secret"], "client-secret");
         assert_eq!(request.body["refresh_token"], "refresh-token");
@@ -64,10 +63,8 @@ fn document_at(endpoint: &str) -> Value {
     with_field(impersonated_document(source), "service_account_impersonation_url", url)
 }
 
-/// IAM refuses `generateAccessToken` until a Token Creator grant propagates, a refusal the auth
-/// library's token cache would serve for good. The credential is built, and asks for its first
-/// token, as a connection opens: a grant that lands before the first request must let that request
-/// through, with the source token minted again.
+/// IAM refuses `generateAccessToken` until a Token Creator grant propagates. The next request asks
+/// again, with a new source token.
 #[test]
 fn impersonation_succeeds_once_it_is_granted() {
     let denied = "Permission 'iam.serviceAccounts.getAccessToken' denied";
@@ -83,6 +80,8 @@ fn impersonation_succeeds_once_it_is_granted() {
     let runtime = crate::runtime::new_runtime().unwrap();
     let _guard = runtime.enter();
     let configuration = ClientConfiguration::build(&settings).unwrap();
+    let refusal = runtime.block_on(configuration.credentials.headers()).unwrap_err();
+    assert!(refusal.to_string().contains(denied), "{refusal}");
     let headers = runtime.block_on(configuration.credentials.headers()).unwrap();
     assert_eq!(headers[http::header::AUTHORIZATION], "Bearer target-token");
     let requests = server.served(4);
@@ -93,23 +92,25 @@ fn impersonation_succeeds_once_it_is_granted() {
 }
 
 /// `generateAccessToken` takes each delegate as `projects/-/serviceAccounts/{email}`: IAM refuses a
-/// bare email, which is what the option carries, and upstream sends delegates verbatim. Requests with
-/// the token name the quota project.
+/// bare email, which is what the option carries. Requests with the token name the quota project.
 #[test]
 fn impersonation_options_are_sent() {
     let runtime = crate::runtime::new_runtime().unwrap();
     let _guard = runtime.enter();
     for (lifetime, expected) in [(None, "3600s"), (Some(7_200), "7200s")] {
         let (endpoint, server) = capture_requests(vec![token_grant("source-token"), target_token()]);
-        let settings = settings(|config| {
+        let mut settings = user_authentication_via(&format!("{endpoint}/token"), true);
+        {
+            let config = &mut settings;
             config.impersonation.delegates = vec!["first@example.com".into(), "second@example.com".into()];
             config.impersonation.scopes = vec![DRIVE.into()];
             config.impersonation.lifetime = lifetime.map(Duration::from_secs);
             config.quota_project = ProjectIdentifier::try_new("quota-project");
-        });
-        let builder = google_cloud_auth::credentials::impersonated::Builder::new(document_at(&endpoint));
-        let credentials = configure_impersonation(builder, &settings).build().unwrap();
-        let credentials = crate::config::Credentials::from_library(credentials);
+        }
+        let (source, _) = base_credentials(&settings).unwrap();
+        // The option names a principal, whose URL is at Google.
+        let target = Target::Url(format!("{endpoint}{GENERATE}"));
+        let credentials = Credentials::new(impersonation(&settings, source, target).unwrap());
         let headers = runtime.block_on(credentials.headers()).unwrap();
         assert_eq!(headers["x-goog-user-project"], "quota-project");
 

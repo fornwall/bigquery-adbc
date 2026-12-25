@@ -72,7 +72,6 @@ fn user_authentication_redacts_its_secrets() {
         (Key::Endpoint, "http://127.0.0.1:1"),
         (Key::StorageEndpoint, "http://127.0.0.1:2"),
         (Key::AllowUntrustedEndpoint, "true"),
-        // A built client may mint a token in the background, which must not reach Google.
         (
             Key::AuthenticationAccessTokenEndpoint,
             &format!("{UNREACHABLE_ENDPOINT}/token"),

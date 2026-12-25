@@ -5,7 +5,7 @@ use adbc_core::error::Status;
 use adbc_core::options::OptionDatabase;
 use adbc_core::{Connection as _, Database as _, Driver as _, Optionable as _};
 
-use super::{AuthenticationType, ClientConfiguration, CredentialsType, DatabaseConfig, Secret};
+use super::{AuthenticationType, ClientConfiguration, Credentials, CredentialsType, DatabaseConfig, Secret};
 use crate::identifiers::ProjectIdentifier;
 use crate::test_support::credentials::{
     IMPERSONATION_URL, external_account_document, impersonated_document, service_account_json,
@@ -24,17 +24,6 @@ fn settings(configure: impl FnOnce(&mut DatabaseConfig)) -> DatabaseConfig {
     let mut config = DatabaseConfig::default();
     configure(&mut config);
     config
-}
-
-/// A runtime that is never driven, to build credentials on whose documents name real hosts: the
-/// auth library starts to refresh a token as it builds a credential, and only a driven runtime runs
-/// that refresh. A credential's HTTP client needs the crypto provider that a driver runtime installs.
-fn idle_runtime() -> tokio::runtime::Runtime {
-    crate::runtime::install_crypto_provider();
-    tokio::runtime::Builder::new_current_thread()
-        .enable_time()
-        .build()
-        .unwrap()
 }
 
 pub(super) struct TemporaryFile(std::path::PathBuf);
