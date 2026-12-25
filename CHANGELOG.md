@@ -66,8 +66,8 @@ Release notes for bigquery-adbc. The project is experimental and releases may br
   for example at the limit of a container. It used to hang.
 - A bulk ingest whose rows BigQuery has stopped taking no longer blocks the other ingests on its
   database, which shared its connection. It used to block them even after it was cancelled.
-- If BigQuery refuses such a call for a minute, the error gives BigQuery's reason. It sometimes said
-  that BigQuery did not answer.
+- If BigQuery refuses a Storage Read or Storage Write call for a minute, the error gives its reason.
+  It sometimes said that BigQuery did not answer.
 
 ## [0.10.0] - 2026-12-22
 
