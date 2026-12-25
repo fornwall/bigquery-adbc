@@ -1,10 +1,16 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use adbc_core::CancelHandle as _;
 use adbc_core::error::Status;
 use serde_json::json;
+use tokio::sync::oneshot;
 
-use super::{FinishAction, State, TransactionState, Transition, begin_in_new_session, outcome_unknown};
+use super::{
+    FinishAction, State, TransactionState, Transition, begin_in_new_session, end_released_session, outcome_unknown,
+    run_within,
+};
+use crate::cancellation::OperationCancelHandle;
 use crate::error::{JobVerdict, error, with_job_verdict};
 use crate::query::ExecutionContext;
 use crate::test_support::cancellation::operation_at;
@@ -76,9 +82,9 @@ fn manual_transactions_move_between_idle_and_active() {
 #[test]
 fn uncertain_transactions_require_an_explicit_boundary() {
     let state = active_state();
-    state.mark_uncertain("another-session");
+    state.mark_uncertain("another-session", None);
     assert!(state.begin_query().is_ok());
-    state.mark_uncertain("session");
+    state.mark_uncertain("session", None);
     state.disable_autocommit().unwrap();
     assert!(!state.is_autocommit().unwrap());
     for action in [FinishAction::Commit, FinishAction::EnableAutocommit] {
@@ -149,12 +155,12 @@ fn release_hands_out_the_session_once() {
     };
     let state = active_state();
     assert!(is_open_in(&state, "session"));
-    assert_eq!(state.release(), Some((Arc::from("session"), true)));
+    assert!(matches!(state.release(), Some(State::Active { session_id, changes: 1, .. }) if *session_id == *"session"));
     assert_released(&state);
 
     let state = active_state();
     finish_keeping_session(&state, FinishAction::Commit);
-    assert_eq!(state.release(), Some((Arc::from("session"), false)));
+    assert!(matches!(state.release(), Some(State::Idle(Some(session_id))) if *session_id == *"session"));
     assert_released(&state);
 
     // The statement starting a transaction ends the session itself when it finds the state released.
@@ -218,6 +224,76 @@ fn a_begin_past_its_deadline_ends_its_session() {
     );
 }
 
+/// A cancel can leave queries on their way to BigQuery, which would commit each by itself if it reached
+/// the session after the transaction ended. So nothing ends the transaction before all were answered.
+#[test]
+fn a_transaction_outlasts_a_cancelled_submission() {
+    type End = fn(&TransactionState, &ExecutionContext);
+    let ends: [(&str, End); 3] = [
+        ("COMMIT TRANSACTION", |state, context| {
+            state.finish(context, FinishAction::Commit).unwrap();
+        }),
+        ("ROLLBACK TRANSACTION", |state, context| {
+            state.finish(context, FinishAction::Rollback).unwrap();
+        }),
+        ("ROLLBACK TRANSACTION", |state, context| {
+            end_released_session(context, state.release().unwrap());
+        }),
+    ];
+    for (sql, end) in ends {
+        let (arriving, arrived) = std::sync::mpsc::channel();
+        let (endpoint, _requests) = capture_statements_responding(2, move |request| {
+            arriving.send(request.sql().to_owned()).unwrap();
+            Some(completed_job("job", json!({})))
+        });
+        let context = ExecutionContext::for_test(&endpoint);
+        let (cancellation, operation) = operation_at(&context.runtime, &endpoint);
+        OperationCancelHandle(cancellation).try_cancel().unwrap();
+        let state = active_state();
+        assert!(is_open_in(&state, "session"));
+        let [first, second] = [(); 2].map(|()| {
+            let (answer, answered) = oneshot::channel::<()>();
+            let submission = operation.submit(Box::pin(async { Ok(answered.await) }));
+            let cancelled = context.runtime.block_on(submission).unwrap_err();
+            assert_eq!(cancelled.status, Status::Cancelled);
+            state.mark_uncertain("session", operation.take_submission());
+            answer
+        });
+        // As for a query that finished, but may have ended the transaction.
+        state.mark_uncertain("session", None);
+
+        std::thread::scope(|scope| {
+            scope.spawn(|| end(&state, &context));
+            for answer in [second, first] {
+                let early = arrived.recv_timeout(Duration::from_millis(100));
+                assert!(early.is_err(), "{early:?} overtook a query");
+                answer.send(()).unwrap();
+            }
+            assert_eq!(arrived.recv().unwrap(), sql);
+        });
+    }
+}
+
+/// A caller that was told of the timeout checks the data, so no `COMMIT` may follow then.
+#[test]
+fn a_submission_without_an_answer_ends_the_commit() {
+    let (endpoint, requests) = capture_statements_responding(1, |_| Some(completed_job("job", json!({}))));
+    let context = ExecutionContext::for_test(&endpoint);
+    let (_answer, answered) = oneshot::channel::<()>();
+    let submission = context.runtime.spawn(async { drop(answered.await) });
+    let owners = Arc::strong_count(&context.runtime);
+
+    let (limit, session) = (Duration::from_millis(50), Arc::from("session"));
+    let failure = run_within(&context, limit, &session, "COMMIT TRANSACTION", true, vec![submission]).unwrap_err();
+    assert_failure(&failure, Status::Timeout, &["did not finish COMMIT TRANSACTION"]);
+    // The abandoned work owns the runtime until it ends.
+    let ended = (0..10_000).any(|_| {
+        std::thread::sleep(Duration::from_millis(1));
+        Arc::strong_count(&context.runtime) == owners
+    });
+    assert!(ended && requests.stop().is_empty());
+}
+
 fn starting(state: &TransactionState) -> (Option<Arc<str>>, Transition<'_>) {
     let (previous, start) = state.begin_query().unwrap();
     (previous, start.expect("no transaction is open"))
@@ -233,6 +309,7 @@ pub(crate) fn open_in(state: &TransactionState, session_id: &str) {
     let next = State::Active {
         session_id: Arc::from(session_id),
         uncertain: false,
+        submissions: Vec::new(),
         changes: 0,
     };
     starting(state).1.enter(next).unwrap();

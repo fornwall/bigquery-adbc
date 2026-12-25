@@ -74,16 +74,16 @@ impl Drop for BigQueryConnection {
         if self.context.runtime.orphaned() {
             return;
         }
-        let Some((session_id, changed)) = self.transaction.release() else {
+        let Some(released) = self.transaction.release() else {
             return;
         };
         if tokio::runtime::Handle::try_current().is_ok() {
             let context = self.context.clone();
             self.context.runtime.spawn_detached_blocking(move || {
-                end_released_session(&context, &session_id, changed);
+                end_released_session(&context, released);
             });
         } else {
-            end_released_session(&self.context, &session_id, changed);
+            end_released_session(&self.context, released);
         }
     }
 }

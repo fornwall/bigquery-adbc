@@ -74,5 +74,8 @@ returns `IO` or `TIMEOUT` and its outcome is unknown. Check the data before you 
   ends after a minute. If the job does start a session later, the driver ends it.
 - A commit, a rollback and a later `BEGIN` cannot be cancelled. They wait up to a minute for
   BigQuery, plus up to ten seconds to clean up.
+- If you cancelled a statement before BigQuery answered its submission, a commit, a rollback or a
+  close first waits for that answer. BigQuery would commit a statement by itself if it arrived after
+  the transaction had ended.
 - Closing the connection rolls back and ends the session. A statement that outlives its connection
   returns `INVALID_STATE`.

@@ -20,6 +20,7 @@ use adbc_core::error::{Error, Result, Status};
 use arrow_array::{RecordBatch, RecordBatchReader};
 use arrow_schema::{ArrowError, SchemaRef};
 use tokio::sync::Notify;
+use tokio::task::JoinHandle;
 
 use crate::clients::ClientState;
 use crate::diag::diag;
@@ -85,6 +86,7 @@ impl Cancellation {
             cancelled: CancelFlag::default(),
             finished: AtomicBool::new(false),
             job: Mutex::new(None),
+            submission: Mutex::new(None),
         });
         // Dropped after the lock: a concurrent drop can leave an upgraded entry as the last
         // reference, and `OperationInner::drop` takes the same lock.
@@ -262,11 +264,19 @@ impl Operation {
                 let rest: DetachedTask = Box::pin(async move {
                     let _ = submission.await;
                 });
-                tokio::spawn(rest);
+                let rest = tokio::spawn(rest);
+                if let Some(inner) = &self.0 {
+                    *lock(&inner.submission) = Some(rest);
+                }
                 Err(cancelled)
             }
             answer = &mut submission => answer,
         }
+    }
+
+    /// Takes the [submission](Self::submit) that a cancel left to finish in the background, if one did.
+    pub(crate) fn take_submission(&self) -> Option<JoinHandle<()>> {
+        lock(&self.0.as_ref()?.submission).take()
     }
 
     /// Registers the job BigQuery runs for this operation, replacing the one before it. A
@@ -311,6 +321,8 @@ struct OperationInner {
     finished: AtomicBool,
     /// The job a cancel has to stop.
     job: Mutex<Option<JobReference>>,
+    /// See [`Operation::take_submission`].
+    submission: Mutex<Option<JoinHandle<()>>>,
 }
 
 impl OperationInner {

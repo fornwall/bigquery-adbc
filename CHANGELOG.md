@@ -39,6 +39,9 @@ Release notes for bigquery-adbc. The project is experimental and releases may br
   job before running the query again.
 - A cancelled query is not sent again. After a broken connection the driver used to send it once more
   to find its job, which started the query if BigQuery had never received it.
+- A rollback or a close right after you cancelled a statement also discards that statement. It could
+  reach BigQuery after the rollback, and BigQuery then committed it. A commit, a rollback and a close
+  now wait until BigQuery has answered the statement's submission.
 - A new query on a statement, or a Python cursor, no longer runs once for each row that a refused
   ingest, a dry run or `ExecuteSchema` left bound. An `INSERT` could write its rows many times.
 - When BigQuery refuses the call that commits a bulk ingest, the error says that no rows were written.

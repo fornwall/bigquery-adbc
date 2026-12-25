@@ -91,7 +91,7 @@ fn execute_in_session(context: StatementQueryContext<'_>, plan: &mut QueryPlan<'
                     context.transaction.only_read(session_id);
                 }
                 Some(false) => {}
-                None => context.transaction.mark_uncertain(session_id),
+                None => context.transaction.mark_uncertain(session_id, None),
             }
         }
         Ok(complete)
@@ -123,7 +123,8 @@ fn execute_in_session(context: StatementQueryContext<'_>, plan: &mut QueryPlan<'
                 );
             }
         } else if !still_open && !not_created && !no_active_transaction(&failure) {
-            context.transaction.mark_uncertain(session_id);
+            let submission = context.operation.take_submission();
+            context.transaction.mark_uncertain(session_id, submission);
             failure = with_remedy(
                 failure,
                 "the transaction state is unknown; use the ADBC commit or rollback call before \

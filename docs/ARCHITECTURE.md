@@ -55,7 +55,7 @@ objects of a driver share runs the asynchronous part, and each call waits for it
 [cancellation.rs](../src/cancellation.rs) accompanies all of this. Each call registers an operation,
 which learns of the job once BigQuery is known to have it. A cancellation stops local work through
 the operation and asks BigQuery to cancel the job. A submission that is already on its way finishes
-in the background first.
+in the background first, and a transaction ends only after that.
 
 Every REST request, also those of ingests and dbt operations, goes through `RestClient::call` in
 [rest/retry.rs](../src/rest/retry.rs). It sends the request, repeats it if that is safe, and

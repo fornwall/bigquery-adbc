@@ -7,6 +7,7 @@ use std::time::Duration;
 use adbc_core::constants::ADBC_CONNECTION_OPTION_AUTOCOMMIT;
 use adbc_core::error::{Result, Status};
 use tokio::sync::oneshot;
+use tokio::task::JoinHandle;
 
 use crate::cancellation::{Operation, UNCANCELLABLE};
 use crate::diag::diag;
@@ -29,6 +30,8 @@ pub(crate) enum State {
         session_id: Arc<str>,
         /// A query may have ended the transaction, but its outcome could not be checked.
         uncertain: bool,
+        /// The submissions of cancelled queries, which may not have reached the session yet.
+        submissions: Vec<JoinHandle<()>>,
         /// The statements begun in the transaction, less those that [only read](TransactionState::only_read).
         changes: usize,
     },
@@ -65,6 +68,13 @@ impl<'a> Transition<'a> {
         Self {
             owner,
             on_drop: Some(std::mem::replace(state, State::Changing)),
+        }
+    }
+
+    fn take_submissions(&mut self) -> Vec<JoinHandle<()>> {
+        match &mut self.on_drop {
+            Some(State::Active { submissions, .. }) => std::mem::take(submissions),
+            _ => Vec::new(),
         }
     }
 
@@ -167,16 +177,19 @@ impl TransactionState {
         }
     }
 
-    /// Blocks further SQL until an explicit transaction boundary resolves the uncertainty.
-    pub(crate) fn mark_uncertain(&self, session_id: &str) {
+    /// Blocks further SQL until an explicit transaction boundary resolves the uncertainty, which waits
+    /// for the `cancelled` submission first.
+    pub(crate) fn mark_uncertain(&self, session_id: &str, cancelled: Option<JoinHandle<()>>) {
         if let State::Active {
             session_id: active,
             uncertain,
+            submissions,
             ..
         } = &mut *self.state()
             && **active == *session_id
         {
             *uncertain = true;
+            submissions.extend(cancelled);
         }
     }
 
@@ -251,7 +264,7 @@ impl TransactionState {
         let Some(session_id) = session_id else {
             return Ok(());
         };
-        let Some(finish) = finish else {
+        let Some(mut finish) = finish else {
             abort(context, &session_id, false);
             return Ok(());
         };
@@ -261,7 +274,7 @@ impl TransactionState {
         } else {
             "ROLLBACK TRANSACTION"
         };
-        let outcome = run_to_verdict(context, &session_id, sql);
+        let outcome = run_to_verdict(context, &session_id, sql, finish.take_submissions());
         // A definitive commit refusal leaves the transaction open for retry or rollback: dropping
         // `finish` restores it.
         if let Err(source) = &outcome
@@ -299,26 +312,21 @@ impl TransactionState {
         })
     }
 
-    /// Takes the server-side session a released connection owns, and whether a transaction is
-    /// still open in it that may have changed something.
+    /// Takes the state of a released connection that owns a server-side session, for
+    /// [`end_released_session`].
     ///
     /// A connection released in manual mode leaves its state [`State::Released`], so a statement
     /// that outlives it refuses to run rather than silently autocommitting work meant for a
     /// transaction. A statement outliving an autocommit connection keeps working. One still
     /// starting a transaction owns the session it opens or reuses, so it finds the state released
     /// when it completes and ends that session itself.
-    pub(crate) fn release(&self) -> Option<(Arc<str>, bool)> {
+    pub(crate) fn release(&self) -> Option<State> {
         let mut state = self.state();
         if matches!(*state, State::Autocommit) {
             return None;
         }
-        match std::mem::replace(&mut *state, State::Released) {
-            State::Idle(session_id) => session_id.map(|session_id| (session_id, false)),
-            State::Active {
-                session_id, changes, ..
-            } => Some((session_id, changes > 0)),
-            _ => None,
-        }
+        let released = std::mem::replace(&mut *state, State::Released);
+        matches!(released, State::Idle(Some(_)) | State::Active { .. }).then_some(released)
     }
 }
 
@@ -327,10 +335,22 @@ impl TransactionState {
 /// An abandoned session keeps its open transaction's locks until BigQuery times it out, which can
 /// block DML on the tables it touched. A transaction that only read
 /// [has no locks](https://cloud.google.com/bigquery/docs/transactions#transaction_concurrency).
-pub(crate) fn end_released_session(context: &ExecutionContext, session_id: &Arc<str>, changed: bool) {
-    // Aborting the session leaves its transaction for the service to roll back on its own schedule.
-    let rolled_back = !changed || run_to_verdict(context, session_id, "ROLLBACK TRANSACTION").is_ok();
-    abort(context, session_id, !rolled_back);
+pub(crate) fn end_released_session(context: &ExecutionContext, released: State) {
+    let (session_id, rolled_back) = match released {
+        // Aborting the session leaves its transaction for the service to roll back on its own schedule.
+        State::Active {
+            session_id,
+            submissions,
+            changes: 1..,
+            ..
+        } => {
+            let outcome = run_to_verdict(context, &session_id, "ROLLBACK TRANSACTION", submissions);
+            (session_id, outcome.is_ok())
+        }
+        State::Active { session_id, .. } | State::Idle(Some(session_id)) => (session_id, true),
+        _ => return,
+    };
+    abort(context, &session_id, !rolled_back);
 }
 
 /// Where to create a transaction session when no `bigquery.location` is configured: the default
@@ -428,6 +448,7 @@ pub(crate) fn execution_session(context: StatementQueryContext<'_>) -> Result<Op
         Some(session_id) if begun.is_ok() => State::Active {
             session_id: session_id.clone(),
             uncertain: false,
+            submissions: Vec::new(),
             changes: 1,
         },
         _ => State::Idle(session_id.clone()),
@@ -456,7 +477,7 @@ pub(crate) fn execution_session(context: StatementQueryContext<'_>) -> Result<Op
 fn start(context: StatementQueryContext<'_>, previous: Option<Arc<str>>) -> (Option<Arc<str>>, Result<()>) {
     let execution = context.execution;
     if let Some(session_id) = previous {
-        match run_to_verdict(execution, &session_id, "BEGIN TRANSACTION") {
+        match run_to_verdict(execution, &session_id, "BEGIN TRANSACTION", vec![]) {
             Err(source) if session_expired(&source) => diag!(
                 Warn,
                 "the BigQuery session ended with its temporary tables; beginning the transaction \
@@ -549,14 +570,39 @@ fn run_detached<T: Send + 'static>(
 /// after it landed would leave the transaction active in the driver while BigQuery autocommits
 /// every later statement in the session. [`outcome_unknown`] says when a failure leaves the
 /// outcome open.
-fn run_to_verdict(context: &ExecutionContext, session_id: &Arc<str>, sql: &str) -> Result<()> {
-    run_within(context, CONTROL_TIMEOUT, session_id, sql, true)
+fn run_to_verdict(
+    context: &ExecutionContext,
+    session_id: &Arc<str>,
+    sql: &str,
+    after: Vec<JoinHandle<()>>,
+) -> Result<()> {
+    run_within(context, CONTROL_TIMEOUT, session_id, sql, true, after)
 }
 
 /// Runs `sql` in `session`, or without `wait` only submits it, for at most `timeout`.
-fn run_within(context: &ExecutionContext, timeout: Duration, session: &Arc<str>, sql: &str, wait: bool) -> Result<()> {
+///
+/// `after` holds the submissions of cancelled queries. BigQuery would commit such a query by itself if
+/// it reached the session after its transaction ended, so `sql` is sent once BigQuery has answered them
+/// all, or not at all.
+fn run_within(
+    context: &ExecutionContext,
+    timeout: Duration,
+    session: &Arc<str>,
+    sql: &str,
+    wait: bool,
+    after: Vec<JoinHandle<()>>,
+) -> Result<()> {
     let (session, statement) = (session.clone(), sql.to_owned());
     let work = move |context: ExecutionContext| {
+        let answered = async {
+            for submission in after {
+                let _ = submission.await;
+            }
+        };
+        let answered = async { tokio::time::timeout(timeout, answered).await };
+        if context.runtime.block_on(answered).is_err() {
+            return Err(control_timeout(&statement, timeout));
+        }
         let ran = execute_driver_statement(&context, &UNCANCELLABLE, Some(&session), &statement, 0, wait);
         ran.map_err(|mut failure| {
             // Callers branch on the status, and one from a job lookup says nothing of `sql`.
@@ -576,7 +622,8 @@ fn run_within(context: &ExecutionContext, timeout: Duration, session: &Arc<str>,
 fn abort(context: &ExecutionContext, session_id: &Arc<str>, wait: bool) -> &'static str {
     // GoogleSQL reads every escape in a JSON string as JSON does.
     let sql = format!("CALL BQ.ABORT_SESSION({})", serde_json::Value::from(&**session_id));
-    let failure = match run_within(context, context.state.timing.session_end, session_id, &sql, wait) {
+    let timeout = context.state.timing.session_end;
+    let failure = match run_within(context, timeout, session_id, &sql, wait, vec![]) {
         Err(failure) if !session_expired(&failure) => failure,
         _ => return "The session was ended",
     };
