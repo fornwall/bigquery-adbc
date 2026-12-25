@@ -4,7 +4,7 @@
 //! The upload has no whole-request deadline; reconciliation, polling, and cancellation use the
 //! normal JSON deadline.
 
-use std::fs::File;
+use std::fs::{File, Metadata};
 use std::path::Path;
 
 use adbc_core::error::Result;
@@ -16,7 +16,7 @@ use super::jobs::{JobConfiguration, JobOperation, LoadOrCopyJob, in_job_location
 use super::statement::Run;
 use crate::cancellation::Operation;
 use crate::config::document::open_regular_file;
-use crate::error::{JobVerdict, job_name, unreadable_file, with_job_verdict};
+use crate::error::{JobVerdict, invalid_state, job_name, unreadable_file, with_job_verdict};
 use crate::options::BigQueryStatementOption as Key;
 use crate::query::{QualifiedTableName, StatementQueryOptions};
 use crate::rest::client::RestClient;
@@ -36,7 +36,7 @@ pub(crate) fn run(run: &Run<'_>) -> Result<OptionOnlyOutcome> {
     let schema = load_schema(schema)?;
     // Report an unusable file before any request. Each upload opens it again, so that a resend
     // reads it from the start.
-    open_seed(path)?;
+    let (_, first) = open_seed(path)?;
     // A dry run stops here, reading and sending nothing. Nothing is loaded, so the count is
     // unknown rather than 0.
     if run.query_options.dry_run {
@@ -56,8 +56,15 @@ pub(crate) fn run(run: &Run<'_>) -> Result<OptionOnlyOutcome> {
         let boundary = format!("adbc_csv_boundary_{}", request.reference().job_id);
         let content_type = format!("multipart/related; boundary={boundary}");
         let open = || {
-            let (file, length) = open_seed(path)?;
-            Ok(multipart_related_file(&boundary, request.body(), file, length))
+            let (file, now) = open_seed(path)?;
+            // What is left of a truncated file would load as if it were the whole seed. A failure with
+            // this status is not retried.
+            if now.len() != first.len() || now.modified().ok() != first.modified().ok() {
+                return Err(invalid_state(format!(
+                    "BigQuery CSV seed file {path:?} changed during the upload"
+                )));
+            }
+            Ok(multipart_related_file(&boundary, request.body(), file, now.len()))
         };
         let upload = Request::post_media(&url, &content_type, Body::Stream(&open)).replayable();
         let client = context.state.rest_client(&context.runtime)?;
@@ -71,14 +78,14 @@ pub(crate) fn run(run: &Run<'_>) -> Result<OptionOnlyOutcome> {
     })
 }
 
-/// Opens the seed at `path` without reading it, with the length that frames the streamed upload.
+/// Opens the seed at `path` without reading it. The length in its metadata frames the streamed upload.
 /// The bytes are sent unmodified; BigQuery owns CSV parsing (quoting, nulls, numbers, temporals,
 /// malformed rows).
-fn open_seed(path: &str) -> Result<(File, u64)> {
+fn open_seed(path: &str) -> Result<(File, Metadata)> {
     let open = || {
         let file = open_regular_file(Path::new(path))?;
-        let length = file.metadata()?.len();
-        Ok((file, length))
+        let metadata = file.metadata()?;
+        Ok((file, metadata))
     };
     open().map_err(|source| {
         let message = format!("failed to read BigQuery CSV seed file {path:?}: {source}");

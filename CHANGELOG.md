@@ -55,7 +55,7 @@ Release notes for bigquery-adbc. The project is experimental and releases may br
 - Processes restored from one snapshot, as with AWS Lambda SnapStart, give their queries different
   IDs. The IDs could be the same, and BigQuery then ran only the first of two equal statements.
 - A dbt seed no longer fails after one temporary error from BigQuery or one broken connection during
-  its upload. The driver sends the file again with the same job ID.
+  its upload. The driver sends the file again with the same job ID, unless the file has changed.
 - If BigQuery cannot reach a location, `GetObjects` and `GetStatistics` lack the datasets there. The
   log now names the location. The driver used to say nothing.
 - Opening a database returns an error if the system does not let the driver start all of its threads,

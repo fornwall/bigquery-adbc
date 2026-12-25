@@ -1,8 +1,10 @@
 use std::collections::BTreeMap;
+use std::fs::File;
 use std::sync::Arc;
+use std::time::SystemTime;
 
 use adbc_core::error::{Result, Status};
-use adbc_core::{CancelHandle as _, Optionable as _};
+use adbc_core::{CancelHandle as _, Optionable as _, Statement as _};
 use arrow_schema::{DataType, Field, Schema};
 use serde_json::{Value as JsonValue, json};
 
@@ -12,7 +14,7 @@ use crate::error::{DETAIL_JOB_ID, DETAIL_JOB_VERDICT};
 use crate::options::{BigQueryStatementOption as Key, CreateDisposition, WriteDisposition};
 use crate::query::{QualifiedTableName, StatementQueryOptions};
 use crate::rest::client::RestClient;
-use crate::rest::jobs::{JobReference, JobRequest};
+use crate::rest::jobs::{JobReference, JobRequest, next_identity};
 use crate::rest::model::{TableFieldSchema, TableSchema};
 use crate::rest::request::{Body, Request};
 use crate::rest::retry::MAX_ATTEMPTS;
@@ -20,9 +22,11 @@ use crate::rest::upload::{multipart_related, multipart_related_file};
 use crate::runtime::{SharedRuntime, new_runtime};
 use crate::test_support::arrow::ipc_schema;
 use crate::test_support::cancellation::operation_at;
-use crate::test_support::driver::test_statement;
+use crate::test_support::driver::{test_statement, test_statement_at};
 use crate::test_support::errors::{assert_detail, assert_failure, assert_message, assert_message_omits};
-use crate::test_support::http::{capture_requests, capture_requests_gated, error_body, job_reference, ok};
+use crate::test_support::http::{
+    capture_requests, capture_requests_gated, capture_requests_responding, error_body, job_reference, ok,
+};
 use crate::test_support::options::{assert_string_option, set_option, set_option_error};
 
 fn reference() -> JobReference {
@@ -155,8 +159,8 @@ fn an_accepted_upload_is_polled_until_its_job_is_done() {
     std::fs::write(&path, csv).unwrap();
 
     let rows = Load::at(&endpoint).upload(&endpoint, &|| {
-        let (file, length) = open_seed(path.to_str().unwrap())?;
-        Ok(multipart_related_file("test", metadata, file, length))
+        let (file, opened) = open_seed(path.to_str().unwrap())?;
+        Ok(multipart_related_file("test", metadata, file, opened.len()))
     });
     std::fs::remove_file(&path).unwrap();
     assert_eq!(rows.unwrap(), Some(42));
@@ -191,6 +195,58 @@ fn a_resend_finds_the_job_of_a_lost_answer() {
         assert_eq!(upload.raw_body, b"media");
     }
     assert!(captured[2].line.starts_with("GET "), "{}", captured[2].line);
+}
+
+/// A file that changed may hold only a part of the seed, so it is not sent again. The first upload can
+/// have loaded the seed all the same, so its job is looked for, unless BigQuery refused that upload.
+#[test]
+fn a_changed_seed_is_not_sent_again() {
+    let truncate: fn(&File) = |file| file.set_len(4).unwrap();
+    let extend: fn(&File) = |file| file.set_len(10).unwrap();
+    let touch: fn(&File) = |file| file.set_modified(SystemTime::UNIX_EPOCH).unwrap();
+    let schema = ipc_schema(&Schema::new(vec![Field::new("id", DataType::Int64, true)]));
+    let path = std::env::temp_dir().join(next_identity("csv-changed-"));
+    let changed = format!("CSV seed file {path:?} changed during the upload");
+    for (change, answer, lookups, found) in [
+        (truncate, 503, MAX_ATTEMPTS as usize, false),
+        (extend, 503, 1, true),
+        (touch, 429, 0, false),
+    ] {
+        std::fs::write(&path, b"id\n1\n2\n").unwrap();
+        let file = path.clone();
+        let (endpoint, server) = capture_requests_responding(1 + lookups, move |request| {
+            if request.line.starts_with("POST ") {
+                change(&File::options().write(true).open(&file).unwrap());
+                return Some((answer, error_body("backendError", "later")));
+            }
+            if !found {
+                return Some((404, error_body("notFound", "Not found: Job")));
+            }
+            let (_, job) = request.path().split_once("/jobs/").unwrap();
+            Some(ok(json!({
+                "jobReference": job_reference("fixture-project", job.trim_end_matches("?location=EU")),
+                "status": {"state": "DONE"},
+                "statistics": {"load": {"outputRows": "2"}},
+            })))
+        });
+        let mut statement = test_statement_at(&endpoint);
+        set_option(&mut statement, Key::CsvFilepath, path.to_str().unwrap());
+        set_option(&mut statement, Key::CsvSchema, schema.clone());
+        set_option(&mut statement, Key::DestinationTable, "data_set.seed");
+        statement.set_sql_query("").unwrap();
+
+        let outcome = statement.execute_update();
+
+        if found {
+            assert_eq!(outcome.unwrap(), Some(2));
+        } else {
+            let failure = outcome.unwrap_err();
+            assert_failure(&failure, Status::InvalidState, &[&changed]);
+            assert_eq!(failure.message.contains("may still run"), lookups > 0, "{failure}");
+        }
+        server.served(1 + lookups);
+    }
+    std::fs::remove_file(path).unwrap();
 }
 
 #[test]

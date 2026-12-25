@@ -136,7 +136,7 @@ they are quoted. By default, the table is created if needed and must be empty, o
 returns `ALREADY_EXISTS`.
 
 After a temporary failure the driver sends the file again with the same job ID, so that the rows
-cannot be loaded twice.
+cannot be loaded twice. If the file has changed since the start, the operation fails instead.
 
 ### Python models
 
