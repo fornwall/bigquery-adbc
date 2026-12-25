@@ -663,7 +663,7 @@ fn a_message_has_to_be_complete_and_alone() {
 }
 
 /// A stack overflow would end the process. The REST counterpart is
-/// `types::schema::tests::a_schema_nested_too_deeply_is_refused`.
+/// `connection::tests::table_schema::a_schema_nested_too_deeply_is_an_error`.
 #[test]
 fn schemas_nested_too_deeply_are_refused() {
     let nested = |depth| one_column((1..depth).fold(DataType::Utf8, |data_type, _| struct_of(data_type)));
