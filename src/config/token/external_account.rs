@@ -21,6 +21,7 @@ use crate::config::external_account::{impersonation_principal, names_workforce_p
 use crate::error::{CredentialFailure, Service, token_service_outage};
 use crate::lock;
 use crate::rest::escape_url_component;
+use crate::runtime::unblock_sigpipe;
 use crate::types::temporal::format_epoch_millis;
 
 pub(in crate::config) const JWT: &str = "urn:ietf:params:oauth:token-type:jwt";
@@ -450,6 +451,7 @@ fn run(
     printed: &Mutex<Printed>,
     sender: &oneshot::Sender<io::Result<Value>>,
 ) -> io::Result<Value> {
+    unblock_sigpipe();
     let process = command.spawn();
     // This has the output open as well.
     drop(command);

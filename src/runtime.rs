@@ -72,10 +72,6 @@ impl DriverRuntime {
 
 /// Unblocks SIGPIPE on the calling thread, for a new thread that will start a command. The thread
 /// inherited that the driver blocks the signal, and the command would inherit it too.
-#[allow(
-    dead_code,
-    reason = "the thread that runs the command of a credential will call this"
-)]
 pub(crate) fn unblock_sigpipe() {
     #[cfg(all(feature = "ffi", target_os = "linux", not(miri)))]
     signals::set_blocked(false);

@@ -388,6 +388,8 @@ fn executables_supply_subject_tokens() {
     for (text, limit, fact) in [
         ("echo secret\nexec sleep 100\n", 20, "no answer within 0.02 s"),
         ("echo secret\nexit 3\n", 60_000, "no answer: it failed"),
+        // The driver blocks this signal on its own threads.
+        ("kill -PIPE $$\necho secret\n", 60_000, "no answer: it failed"),
         ("echo secret\n", 60_000, "it printed no JSON"),
     ] {
         let fails = script("executable-fails", text);
