@@ -14,7 +14,7 @@ use serde_json::Value;
 
 use super::DatabaseConfig;
 use super::credentials::quota_project;
-use super::endpoints::{GOOGLE_APIS, OAUTH, plain_authority};
+use super::endpoints::{IAM_CREDENTIALS, OAUTH, STS, plain_authority};
 use super::external_account::impersonation_principal;
 use super::token::exchange::Exchange;
 use super::token::grant::{Grant, Kind, Supplier, text};
@@ -272,8 +272,8 @@ fn check_document(settings: &DatabaseConfig, document: &Value, prefix: &str) -> 
     };
     for (field, hosts) in [
         ("token_uri", OAUTH),
-        ("token_url", GOOGLE_APIS),
-        ("service_account_impersonation_url", GOOGLE_APIS),
+        ("token_url", STS),
+        ("service_account_impersonation_url", IAM_CREDENTIALS),
     ] {
         if let Some(url) = text(document, field) {
             settings.check_destination(&name(field), url, hosts)?;
@@ -284,7 +284,7 @@ fn check_document(settings: &DatabaseConfig, document: &Value, prefix: &str) -> 
     // `bigquery.impersonate.target_principal`. An outer document's field also applies to its source.
     if let Some(universe) = text(document, "universe_domain").filter(|universe| !universe.is_empty()) {
         let url = format!("https://iamcredentials.{universe}");
-        settings.check_destination(&name("universe_domain"), &url, GOOGLE_APIS)?;
+        settings.check_destination(&name("universe_domain"), &url, IAM_CREDENTIALS)?;
     }
     if let Some(source) = document.get("credential_source") {
         let refusal = |field: &str, reason: &str, remedy: &str| {

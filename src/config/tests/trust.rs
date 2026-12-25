@@ -61,9 +61,15 @@ fn exchange_urls_in_a_document_are_checked() {
         settings.allow_untrusted_endpoint = true;
         ClientConfiguration::build(&settings).unwrap_or_else(|error| panic!("{field}: {error}"));
     }
-    for (field, document) in documents_sending_a_credential_to("https://accounts.google.com/o/oauth2/token") {
-        let outcome = ClientConfiguration::build(&json_credentials(&document));
-        assert_eq!(outcome.is_ok(), field.ends_with("token_uri"), "{field}");
+    // Only a refresh token, which the document holds itself, may go to more hosts than its service has.
+    for url in [
+        "https://accounts.google.com/o/oauth2/token",
+        "https://storage.googleapis.com/upload/storage/v1/b/bucket/o",
+    ] {
+        for (field, document) in documents_sending_a_credential_to(url) {
+            let outcome = ClientConfiguration::build(&json_credentials(&document));
+            assert_eq!(outcome.is_ok(), field.ends_with("token_uri"), "{field}: {url}");
+        }
     }
     for (field, document) in documents_sending_a_credential_to("https://B\u{fc}/secret") {
         let mut settings = json_credentials(&document);
@@ -164,6 +170,7 @@ fn a_documents_universe_is_a_checked_destination() {
         ("universe_domain", universe("googleapis.com"), true),
         ("universe_domain", universe(""), true),
         ("universe_domain", universe("evil.example"), false),
+        ("universe_domain", universe("storage.googleapis.com"), false),
         ("universe_domain", universe("evil.example/.googleapis.com"), false),
         ("universe_domain", universe("evil.example\\.googleapis.com"), false),
         ("universe_domain", universe("user@evil.example"), false),

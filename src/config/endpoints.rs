@@ -8,6 +8,9 @@
 //!
 //! - An OAuth token endpoint may also be on `accounts.google.com`, where older client secret files
 //!   have it.
+//! - An exchange at the Security Token Service or IAM Credentials must be on a host of that service.
+//!   Cloud Storage has others, and keeps what it is sent: a document in a URI could name a local file as
+//!   the token to exchange, and a bucket of its author as the place to do that.
 //! - `bigquery.endpoint` may name any host, over HTTP too, when set as an option. The host of a
 //!   `bigquery://` URI may not: applications assemble URIs from input they do not control.
 //! - `bigquery.auth.external_account.request_url` may name any host over HTTPS. It is the caller's
@@ -29,17 +32,45 @@ use super::DatabaseConfig;
 use crate::error::{invalid_argument, with_remedy};
 use crate::options::{AuthenticationType, BigQueryDatabaseOption as O, BigQueryStatementOption, or_list};
 
-/// The hosts that may receive an access token, besides the subdomains of `googleapis.com`.
+/// The hosts that may receive an access token: this one, and all that are below it.
 pub(super) const GOOGLE_APIS: &[&str] = &["googleapis.com"];
-/// The hosts that may receive a refresh token, besides the subdomains of `googleapis.com`.
+/// The hosts that may receive a refresh token.
 pub(super) const OAUTH: &[&str] = &["googleapis.com", "accounts.google.com"];
+/// The hosts that may receive the token of another identity provider, by all [their names](is_named).
+pub(super) const STS: &[&str] = &["sts.googleapis.com"];
+/// The hosts that may receive an access token for an impersonation, likewise.
+pub(super) const IAM_CREDENTIALS: &[&str] = &["iamcredentials.googleapis.com"];
 const ANY_HOST: &[&str] = &[];
 
 /// Whether `url` may receive a credential without `bigquery.allow_untrusted_endpoint`.
 fn trusted(url: &Url, hosts: &[&str]) -> bool {
+    fn service(host: &str) -> Option<&str> {
+        host.strip_suffix(".googleapis.com")
+    }
+
     let host = url.host_str().unwrap_or_default().trim_end_matches('.');
-    let listed = hosts.is_empty() || hosts.contains(&host) || host.ends_with(".googleapis.com");
-    url.scheme() == "https" && listed
+    let listed = |listed: &&str| match (service(host), service(listed)) {
+        (Some(name), Some(service)) => is_named(service, name),
+        (Some(_), None) => *listed == "googleapis.com",
+        (None, _) => host == *listed,
+    };
+    url.scheme() == "https" && (hosts.is_empty() || hosts.iter().any(listed))
+}
+
+/// Whether Google calls `service` by this `name` below `googleapis.com`: `sts`, `sts.mtls`,
+/// `us-east1-sts`, `us-east1.sts`, `sts.us-east1.rep`, or `sts-name.p` for Private Service Connect.
+///
+/// Not any name that begins with `sts.` will do: `sts.storage` is a bucket called `sts`.
+fn is_named(service: &str, name: &str) -> bool {
+    if let Some(location) = name.strip_suffix(service) {
+        return location.is_empty() || location.ends_with(['.', '-']);
+    }
+    let rest = name.strip_prefix(service).unwrap_or_default();
+    match *rest.split('.').collect::<Vec<_>>() {
+        ["", "mtls"] | ["", _, "rep"] => true,
+        [endpoint, "p"] => endpoint.starts_with('-'),
+        _ => false,
+    }
 }
 
 impl DatabaseConfig {
@@ -65,7 +96,7 @@ impl DatabaseConfig {
             (O::VertexEndpoint, GOOGLE_APIS, Some(EMULATOR)),
             // An emulator needs none of these, and `anonymous` refuses them.
             (O::AuthenticationAccessTokenEndpoint, OAUTH, None),
-            (O::AuthenticationExternalAccountTokenUrl, GOOGLE_APIS, None),
+            (O::AuthenticationExternalAccountTokenUrl, STS, None),
             (O::AuthenticationExternalAccountRequestUrl, ANY_HOST, None),
         ] {
             if let Some(url) = self.value(option) {

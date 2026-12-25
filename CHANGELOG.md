@@ -6,6 +6,11 @@ Release notes for bigquery-adbc. The project is experimental and releases may br
 
 ### Breaking changes
 
+- The URL that exchanges the token of an external account must be on a host of Google's Security Token
+  Service, such as `sts.googleapis.com`, and an impersonation URL on one of IAM Credentials. Any other
+  host needs `bigquery.allow_untrusted_endpoint`. The driver used to accept all of `googleapis.com`, so
+  a credential document in a connection URI could make it upload a local file to a Cloud Storage
+  bucket. Application Default Credentials may still name any host.
 - The option `adbc.bigquery.notebook_execute_job.service_account` is gone. No version of dbt sets
   it. A notebook still runs as the service account that the credentials name.
 - `adbc.bigquery.create_batch.batch_yml` takes only the

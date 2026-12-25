@@ -117,7 +117,7 @@ service account key. The driver:
 - `audience` is the provider's resource name, starting with `//iam.googleapis.com/`.
 - `request_url` may not redirect, and must use HTTPS unless
   [untrusted endpoints](#where-credentials-may-be-sent) are allowed.
-- `impersonation_url` has the form
+- `impersonation_url` must have the form
   `https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/<email>:generateAccessToken`.
 - `subject_token_type` is for providers that return an opaque token instead of a JWT.
 
@@ -261,7 +261,7 @@ An endpoint setting decides who receives your credentials, so the driver restric
 | `bigquery.endpoint` set as an option | Any host, over HTTPS or HTTP. Setting the option is the statement of trust. |
 | The host of a URI, and the Storage, Cloud Storage, Dataproc and Vertex AI endpoints | HTTPS on `googleapis.com` and its subdomains. With `anonymous`, any host. |
 | OAuth token endpoints, including a credential document's `token_uri` | HTTPS on `googleapis.com`, its subdomains or `accounts.google.com`. |
-| STS and impersonation URLs, including those in a credential document and its nested source credentials | HTTPS on `googleapis.com` and its subdomains. |
+| `bigquery.auth.external_account.token_url`, and the STS and impersonation URLs in a credential document and its nested source credentials | HTTPS on `sts.googleapis.com` or `iamcredentials.googleapis.com`, whichever the URL is for, or on another name of that service: for a region, for mutual TLS or for Private Service Connect. |
 | `bigquery.auth.external_account.request_url`, which is your own identity provider | HTTPS on any host. |
 
 `bigquery.allow_untrusted_endpoint=true` lifts these host rules. It is a database option and not a

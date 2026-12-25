@@ -107,6 +107,47 @@ fn credentials_go_only_to_trusted_destinations() {
     }
 }
 
+/// Cloud Storage gives the owner of a bucket a name to choose below `googleapis.com`.
+#[test]
+fn an_exchange_goes_only_to_its_service() {
+    let settings = DatabaseConfig::default();
+    for (name, accepted) in [
+        ("SERVICE", true),
+        ("SERVICE.mtls", true),
+        ("us-east1-SERVICE", true),
+        ("us-east1.SERVICE", true),
+        ("SERVICE.us-east1.rep", true),
+        ("SERVICE-endpoint.p", true),
+        ("storage", false),
+        ("OTHER", false),
+        ("SERVICE.storage", false),
+        ("bucket-SERVICE.storage", false),
+        ("SERVICE-bucket.storage", false),
+        ("SERVICE.storage.us-east1.rep", false),
+        ("SERVICE.OTHER.p", false),
+        ("fakeSERVICE", false),
+        ("SERVICEfake.p", false),
+        ("", false),
+    ] {
+        for (hosts, service, other) in [
+            (STS, "sts", "iamcredentials"),
+            (IAM_CREDENTIALS, "iamcredentials", "sts"),
+        ] {
+            let name = name.replace("SERVICE", service).replace("OTHER", other);
+            let url = format!("https://{name}.googleapis.com/v1/token");
+            let outcome = settings.check_destination("setting", &url, hosts);
+            assert_eq!(outcome.is_ok(), accepted, "{url}");
+            if let Err(error) = outcome {
+                assert_failure(
+                    &error,
+                    Status::InvalidArguments,
+                    &[&format!("on {service}.googleapis.com;")],
+                );
+            }
+        }
+    }
+}
+
 /// `bigquery.allow_untrusted_endpoint` is about hosts, so a URL without a clear one stays refused.
 /// The non-ASCII hosts after an upper-case letter would panic a debug build's URL parser.
 #[test]
