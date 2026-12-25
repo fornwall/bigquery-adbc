@@ -21,9 +21,9 @@ use arrow_schema::DataType;
 
 use crate::storage_read::{ascending, storage_read_row_sequence};
 use crate::support::{
-    SCRATCH_DATASET, TempFile, connect_with, db_option, execute_sql, int64_column, option_string, prepare_query,
-    project, query_batch, query_i64, query_string, read_all, row_count, scratch_fixture, scratch_table, scratch_tables,
-    set_option,
+    SCRATCH_DATASET, TempFile, connect_with, db_option, driver_headers, execute_sql, int64_column, option_string,
+    prepare_query, project, query_batch, query_i64, query_string, read_all, row_count, scratch_fixture, scratch_table,
+    scratch_tables, set_option,
 };
 
 /// BigQuery resolves a numeric project to its assigned ID in returned job references. Both
@@ -151,21 +151,15 @@ fn user_oauth() {
         assert_eq!(principal, expected_principal, "{credential_form}");
     }
 
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap();
-    let access_token = runtime.block_on(async {
-        let credentials = google_cloud_auth::credentials::user_account::Builder::new(authorized_user)
-            .build_access_token_credentials()
-            .unwrap_or_else(|_| panic!("could not build the OAuth token provider"));
-        credentials
-            .access_token()
-            .await
-            // Upstream failures may echo credential material.
-            .unwrap_or_else(|_| panic!("could not refresh the OAuth access token"))
-            .token
-    });
+    let headers = driver_headers([
+        db_option(
+            BigQueryDatabaseOption::AuthenticationType,
+            AuthenticationType::JsonCredentialString,
+        ),
+        db_option(BigQueryDatabaseOption::AuthenticationCredentials, document),
+    ]);
+    let authorization = headers.unwrap()["authorization"].clone();
+    let access_token = authorization.to_str().unwrap().strip_prefix("Bearer ").unwrap();
     let principal = session_user(
         AuthenticationType::TemporaryAccessToken,
         [db_option(

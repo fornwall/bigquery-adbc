@@ -30,6 +30,9 @@ Release notes for bigquery-adbc. The project is experimental and releases may br
 - Large results that are read one after another use the same Storage Read connection. This saves two
   round trips and about 15 million CPU instructions for each result. If the connection does not
   answer within 5 s, the driver opens another one.
+- The library is 615 KB, or 12%, smaller on x86-64 Linux. The driver gets access tokens itself, without
+  Google's library for Rust.
+- The access token of an open database that nobody uses is no longer renewed.
 
 ### Fixed
 

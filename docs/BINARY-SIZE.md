@@ -117,6 +117,8 @@ These figures are from paired builds at the time of each choice.
   method and message of a service.
 - So is the gRPC [client](../src/storage_api.rs) for the Storage APIs, which uses the HTTP stack of
   the REST client. The `google-cloud-bigquery` crate would add 982,416 bytes.
+- So are the [requests](../src/config/token.rs) for access tokens. The `google-cloud-auth` crate would
+  add 615,024 bytes.
 - REST messages are read from JSON through a [trait object](../src/rest/json.rs), and not by code
   that `serde` derives for each type. That saved 123,264 bytes, and a page of `tables.list` takes a
   quarter of the instructions. Result rows have a [reader](../src/rows/rest.rs) of their own, which

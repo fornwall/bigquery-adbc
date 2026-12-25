@@ -21,20 +21,6 @@ Only a live test can show that one of these has been fixed.
 | Appending an array of timestamps fails, even if every array is empty. | Refuse the column, and document a [staging table](INGEST.md#limits-of-storage-write). |
 | Appending Arrow data to a table with a flexible column name fails, even if the data leaves that column out. | Refuse tables with such names at any level. |
 
-## Google's authentication library for Rust
-
-| Issue | What we do |
-| --- | --- |
-| A token exchange can wait forever. | Limit the caller's wait. A refresh in the background can remain stuck. |
-| A failed token is cached, for ten seconds if the failure is temporary and for the life of the credentials if it is permanent. | Build refused credentials again. A temporary failure can outlast a request's retries. |
-| Each exchange creates an HTTP client, which opens a connection and loads the system's root certificates again ([proposed fix](https://github.com/googleapis/google-cloud-rust/pull/7459), closed without merging). | Nothing. |
-| The search for Application Default Credentials puts `GOOGLE_CLOUD_QUOTA_PROJECT` before a configured quota project, and does not report the source or type it found. | Find and read them in the driver. |
-| Error messages quote the token service's responses, which can hold credentials. | Write those errors in the driver. |
-| Credentials can be sent to whatever host an endpoint or credential document names. | Check [every destination](AUTHENTICATION.md#where-credentials-may-be-sent) first. |
-| External account files and token URLs are read without a size limit. | Accept only regular files up to 1 MiB if a URI names the credentials. Other sources have no limit. |
-| External account documents ignore `token_lifetime_seconds` and do not check the AWS `environment_id`. | Nothing. Tokens last the default 3,600 seconds, and any environment is treated as `aws1`. |
-| Signing AWS requests brings in the `jiff` crate to format one timestamp. The `time` crate, which the library already uses, could do it. | Accept 146 KB in our library. |
-
 ## Other Rust crates
 
 | Issue | What we do |

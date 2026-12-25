@@ -1,5 +1,7 @@
 //! Connection builders, scratch-resource guards and result accessors shared by every module.
 
+use std::io::Write as _;
+use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, OnceLock};
 
@@ -14,7 +16,8 @@ use arrow_array::{
     Array, ArrayRef, Int64Array, ListArray, PrimitiveArray, RecordBatch, RecordBatchReader, StringArray, StructArray,
 };
 use arrow_schema::{ArrowError, Field, Schema};
-use google_cloud_auth::credentials::{Builder, CacheableResource};
+
+use crate::regional_recovery::read_request;
 
 pub(crate) fn project() -> &'static str {
     static PROJECT: OnceLock<String> = OnceLock::new();
@@ -40,20 +43,17 @@ pub(crate) fn google_api(
     url: &str,
     forwarded: Option<(http::HeaderMap, Vec<u8>)>,
 ) -> Result<(u16, Vec<u8>), Box<dyn std::error::Error>> {
+    let (headers, body) = match forwarded {
+        Some(forwarded) => forwarded,
+        None => {
+            let quota_project = db_option(BigQueryDatabaseOption::AuthenticationQuotaProject, project());
+            (driver_headers([quota_project])?, Vec::new())
+        }
+    };
     // The driver installs its provider with its runtime, which may not exist yet.
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
     runtime.block_on(async {
-        let (headers, body) = match forwarded {
-            Some(forwarded) => forwarded,
-            None => {
-                let credentials = Builder::default().with_quota_project_id(project()).build()?;
-                let CacheableResource::New { data, .. } = credentials.headers(http::Extensions::new()).await? else {
-                    return Err("ADC returned no headers for a fresh request".into());
-                };
-                (data, Vec::new())
-            }
-        };
         let client = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .timeout(std::time::Duration::from_secs(60))
@@ -62,6 +62,29 @@ pub(crate) fn google_api(
         let response = request.send().await?;
         Ok((response.status().as_u16(), response.bytes().await?.to_vec()))
     })
+}
+
+/// The headers of a request that the driver sends with `options`, which authenticate it. It goes to a
+/// server in this process instead of BigQuery.
+pub(crate) fn driver_headers(
+    options: impl IntoIterator<Item = (OptionDatabase, OptionValue)>,
+) -> Result<http::HeaderMap, Box<dyn std::error::Error>> {
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let address = listener.local_addr()?;
+    let endpoint = db_option(BigQueryDatabaseOption::Endpoint, format!("http://{address}"));
+    let options: Vec<_> = scratch_options().into_iter().chain(options).chain([endpoint]).collect();
+    let driver = std::thread::spawn(move || {
+        let answer = try_connect(options).and_then(|connection| connection.get_table_schema(None, None, "unused"));
+        // Without a token the driver sends nothing, and the server would wait.
+        let _ = TcpStream::connect(address);
+        answer
+    });
+    let (mut stream, _) = listener.accept()?;
+    let request = read_request(&mut stream);
+    let _ = stream.write_all(b"HTTP/1.1 404 \r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+    let answer = driver.join().unwrap();
+    let (_, _, headers, _) = request.ok_or_else(|| format!("the driver sent no request: {:?}", answer.err()))?;
+    Ok(headers)
 }
 
 /// Cloud Storage bucket for dbt 2.0 object-write tests. Each test deletes its own objects.

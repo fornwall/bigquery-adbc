@@ -278,7 +278,7 @@ impl Proxy {
 
 /// Reads one request, or nothing from a connection closed unused. Credentials are forwarded only to
 /// the fixed BigQuery origin and never kept in a [`Record`].
-fn read_request(stream: &mut TcpStream) -> Option<(String, String, http::HeaderMap, Vec<u8>)> {
+pub(crate) fn read_request(stream: &mut TcpStream) -> Option<(String, String, http::HeaderMap, Vec<u8>)> {
     stream.set_read_timeout(Some(WAIT)).unwrap();
     let mut reader = std::io::BufReader::new(stream);
     let mut line = String::new();

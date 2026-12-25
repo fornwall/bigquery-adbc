@@ -154,12 +154,6 @@ futures-core = { version = "0.3.34", default-features = false }
 # Bounded concurrent streams for metadata listings; hyper-util links the crate already.
 futures-util = { version = "0.3.34", default-features = false, features = ["alloc"] }
 
-# Without default features, which add an ID token back end; the rustls entry below selects the TLS
-# provider that src/runtime.rs installs.
-google-cloud-auth = { version = "1.20.0", default-features = false }
-# Credential errors and google.rpc codes. The driver speaks to BigQuery through src/rest and
-# src/storage_api rather than Google's generated clients; see docs/BINARY-SIZE.md.
-google-cloud-gax = "1.15.0"
 # Header types for credentials and gRPC metadata.
 http = { version = "1.6.0", default-features = false, features = ["std"] }
 # CSV uploads and gRPC calls need the body trait, not reqwest's broader stream feature.
@@ -188,7 +182,14 @@ rustls = { version = "0.23.49", default-features = false, features = [
 serde = { version = "1.0.230", default-features = false, features = ["derive", "std"] }
 # Borrow nested metadata bytes instead of building an intermediate Value tree.
 serde_json = { version = "1.0.157", default-features = false, features = ["std", "raw_value"] }
-tokio = { version = "1.55.0", default-features = false, features = ["net", "rt-multi-thread", "sync"] }
+tokio = { version = "1.55.0", default-features = false, features = [
+    "fs",
+    "macros",
+    "net",
+    "rt-multi-thread",
+    "sync",
+    "time",
+] }
 # ReaderStream bounds asynchronous CSV upload reads to one chunk at a time.
 tokio-util = { version = "0.7.20", default-features = false, features = ["io"] }
 # Listed for the `ffi` feature to cap.
@@ -208,7 +209,7 @@ lz4_flex = { version = "0.14.2", default-features = false, features = ["frame"] 
 h2 = { version = "0.4.21", default-features = false }
 # A YAML emitter like that of dbt, and a complete parser, to check src/dbt/yaml.rs against.
 serde_norway = { version = "0.9.42", default-features = false }
-# Paused-clock tests reach upstream's token-cache refresh without waiting it out.
+# A paused clock lets tests wait out time limits at once.
 tokio = { version = "1.55.0", default-features = false, features = ["test-util"] }
 
 # Keep file/line backtraces while reducing dependency build time and disk usage.
