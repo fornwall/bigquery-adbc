@@ -9,6 +9,7 @@ use crate::types::decimal::{BIGNUMERIC_SCALE, NUMERIC_PRECISION, NUMERIC_SCALE};
 use crate::types::temporal::{MICROSECONDS_PER_DAY, SECONDS_PER_DAY, days_from_civil};
 
 /// Splits `text` around the first `separator`.
+#[inline]
 fn split_byte(text: &[u8], separator: u8) -> Option<(&[u8], &[u8])> {
     let index = text.iter().position(|&byte| byte == separator)?;
     let (head, tail) = text.split_at_checked(index)?;
@@ -16,6 +17,7 @@ fn split_byte(text: &[u8], separator: u8) -> Option<(&[u8], &[u8])> {
 }
 
 /// Splits an optional sign off `text`, answering whether it was a `-`.
+#[inline]
 fn split_sign(text: &[u8]) -> (bool, &[u8]) {
     match text {
         [b'-', unsigned @ ..] => (true, unsigned),
@@ -24,31 +26,78 @@ fn split_sign(text: &[u8]) -> (bool, &[u8]) {
     }
 }
 
+#[inline]
 fn with_sign(negative: bool, magnitude: i64) -> i64 {
     if negative { -magnitude } else { magnitude }
 }
 
-/// Parses what `str::parse::<i64>` does.
-pub(super) fn parse_integer(text: &[u8]) -> Option<i64> {
-    let (negative, digits) = split_sign(text);
-    if digits.is_empty() {
-        return None;
+/// The most digits that always fit an `i64`.
+const CHUNK: usize = 18;
+
+#[expect(clippy::indexing_slicing, reason = "it runs in the compiler")]
+const POWERS_OF_TEN: [i64; CHUNK + 1] = {
+    let mut powers = [1; CHUNK + 1];
+    let mut exponent = 1;
+    while exponent <= CHUNK {
+        powers[exponent] = powers[exponent - 1] * 10;
+        exponent += 1;
     }
-    // Accumulated below zero, where `i64` reaches one further than above it.
-    let mut parsed = 0_i64;
-    for byte in digits {
-        let digit = byte.wrapping_sub(b'0');
-        if digit > 9 {
-            return None;
-        }
-        parsed = parsed.checked_mul(10)?.checked_sub(digit.into())?;
-    }
-    if negative { Some(parsed) } else { parsed.checked_neg() }
+    powers
+};
+
+#[inline]
+fn digit(byte: u8) -> Option<i64> {
+    let digit = byte.wrapping_sub(b'0');
+    (digit <= 9).then_some(digit.into())
 }
 
-/// Parses a number without a sign.
+const fn bytes(byte: u8) -> u64 {
+    u64::from_le_bytes([byte; 8])
+}
+
+/// The number that eight digits spell.
+#[inline]
+fn eight_digits(digits: [u8; 8]) -> Option<i64> {
+    let digits = u64::from_le_bytes(digits) ^ bytes(b'0');
+    // Adding this to a byte above 9 reaches its highest bit.
+    if (digits | digits.wrapping_add(bytes(0x76))) & bytes(0x80) != 0 {
+        return None;
+    }
+    // Neighbors become numbers of two, four and eight digits, each in the bytes of its first digit.
+    let pairs = digits.wrapping_mul(10).wrapping_add(digits >> 8) & 0x00ff_00ff_00ff_00ff;
+    let fours = pairs.wrapping_mul(100).wrapping_add(pairs >> 16) & 0x0000_ffff_0000_ffff;
+    let eight = fours.wrapping_mul(10_000).wrapping_add(fours >> 32) & 0xffff_ffff;
+    Some(eight.cast_signed())
+}
+
+/// Parses at most [`CHUNK`] digits, without a sign.
+#[inline]
 fn parse_digits(text: &[u8]) -> Option<i64> {
-    text.first()?.is_ascii_digit().then(|| parse_integer(text))?
+    if !(1..=CHUNK).contains(&text.len()) {
+        return None;
+    }
+    let (words, rest) = text.as_chunks::<8>();
+    let mut number = 0_i64;
+    for word in words {
+        number = number.wrapping_mul(100_000_000).wrapping_add(eight_digits(*word)?);
+    }
+    for byte in rest {
+        number = number.wrapping_mul(10).wrapping_add(digit(*byte)?);
+    }
+    Some(number)
+}
+
+/// Parses what `str::parse::<i64>` does.
+#[optimize(speed)]
+pub(super) fn parse_integer(text: &[u8]) -> Option<i64> {
+    let (negative, digits) = split_sign(text);
+    let (chunk, rest) = digits.split_at(digits.len().min(CHUNK));
+    // The rest is added below zero, where `i64` reaches one further than above it.
+    let mut number = -parse_digits(chunk)?;
+    for byte in rest {
+        number = number.checked_mul(10)?.checked_sub(digit(*byte)?)?;
+    }
+    if negative { Some(number) } else { number.checked_neg() }
 }
 
 pub(super) fn parse_float(text: &[u8]) -> Option<f64> {
@@ -71,14 +120,27 @@ pub(super) fn parse_timestamp(text: &[u8]) -> Option<i64> {
     parse_integer(text).filter(|micros| TIMESTAMP_RANGE.contains(micros))
 }
 
-/// Parses `YYYY-MM-DD` into days since the epoch.
-pub(super) fn parse_date(text: &[u8]) -> Option<i32> {
-    let [year @ .., b'-', month_tens, month_ones, b'-', day_tens, day_ones] = text else {
+/// Parses three numbers of two digits with a `separator` between them, such as `12:34:56`.
+#[inline]
+fn parse_pairs(text: [u8; 8], separator: u8) -> Option<[i64; 3]> {
+    const LIMITS: u64 = u64::from_le_bytes([0x76, 0x76, 0x7f, 0x76, 0x76, 0x7f, 0x76, 0x76]);
+    let zeros = u64::from_le_bytes([b'0', b'0', separator, b'0', b'0', separator, b'0', b'0']);
+    // As in `eight_digits`, but separators become zero and must be.
+    let digits = u64::from_le_bytes(text) ^ zeros;
+    if (digits | digits.wrapping_add(LIMITS)) & bytes(0x80) != 0 {
         return None;
-    };
-    let year = parse_digits(year).filter(|&parsed| year.len() == 4 && parsed > 0)?;
-    let month = parse_digits(&[*month_tens, *month_ones])?;
-    let day = parse_digits(&[*day_tens, *day_ones])?;
+    }
+    let pairs = digits.wrapping_mul(10).wrapping_add(digits >> 8);
+    let [first, _, _, second, _, _, third, _] = pairs.to_le_bytes();
+    Some([first, second, third].map(i64::from))
+}
+
+/// Parses `YYYY-MM-DD` into days since the epoch.
+#[optimize(speed)]
+pub(super) fn parse_date(text: &[u8]) -> Option<i32> {
+    let (century, date) = text.split_first_chunk::<2>()?;
+    let [year, month, day] = parse_pairs(date.try_into().ok()?, b'-')?;
+    let year = parse_digits(century)? * 100 + year;
     let days_in_month = match month {
         2 if year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) => 29,
         2 => 28,
@@ -86,36 +148,49 @@ pub(super) fn parse_date(text: &[u8]) -> Option<i32> {
         1..=12 => 31,
         _ => return None,
     };
-    if !(1..=days_in_month).contains(&day) {
+    if year == 0 || !(1..=days_in_month).contains(&day) {
         return None;
     }
     i32::try_from(days_from_civil(year, month, day)).ok()
 }
 
 /// Parses `H:M:S[.F]` into seconds and nanoseconds. Only an INTERVAL has more than 23 hours.
+#[optimize(speed)]
 fn parse_clock(text: &[u8]) -> Option<(i64, i64)> {
-    let (clock, fraction) = split_byte(text, b'.').unwrap_or((text, b""));
-    let (hours, rest) = split_byte(clock, b':')?;
-    let (minutes, seconds) = split_byte(rest, b':')?;
-    let (minutes, seconds) = (parse_digits(minutes)?, parse_digits(seconds)?);
+    // How BigQuery sends a TIME, a DATETIME and the time of most intervals.
+    let padded = |(clock, rest): (&[u8; 8], _)| Some((parse_pairs(*clock, b':')?, rest));
+    let ([hours, minutes, seconds], rest) = match text.split_first_chunk().and_then(padded) {
+        Some(padded) => padded,
+        None => parse_unpadded_clock(text)?,
+    };
     if minutes > 59 || seconds > 59 {
         return None;
     }
-    let seconds = parse_digits(hours)?
-        .checked_mul(3_600)?
-        .checked_add(minutes * 60 + seconds)?;
-    let mut nanoseconds = 0;
-    // Digits past the ninth add nothing.
-    let mut unit = 100_000_000;
-    for byte in fraction {
-        let digit = byte.wrapping_sub(b'0');
-        if digit > 9 {
-            return None;
+    let seconds = hours.checked_mul(3_600)?.checked_add(minutes * 60 + seconds)?;
+    let nanoseconds = match rest {
+        [] | [b'.'] => 0,
+        // Digits past the ninth add nothing.
+        [b'.', fraction @ ..] => {
+            let (fraction, excess) = fraction.split_at(fraction.len().min(9));
+            if !excess.iter().all(u8::is_ascii_digit) {
+                return None;
+            }
+            parse_digits(fraction)? * POWERS_OF_TEN.get(9 - fraction.len())?
         }
-        nanoseconds += i64::from(digit) * unit;
-        unit /= 10;
-    }
+        _ => return None,
+    };
     Some((seconds, nanoseconds))
+}
+
+fn parse_unpadded_clock(text: &[u8]) -> Option<([i64; 3], &[u8])> {
+    let (hours, rest) = split_byte(text, b':')?;
+    let (minutes, rest) = split_byte(rest, b':')?;
+    let end = rest.iter().position(|&byte| byte == b'.').unwrap_or(rest.len());
+    let (seconds, rest) = rest.split_at_checked(end)?;
+    Some((
+        [parse_digits(hours)?, parse_digits(minutes)?, parse_digits(seconds)?],
+        rest,
+    ))
 }
 
 /// Parses `H:M:S[.F]` into microseconds since midnight.
@@ -167,16 +242,40 @@ pub(super) fn parse_bignumeric(text: &[u8]) -> Option<i256> {
 /// Parses a decimal with an optional exponent into an integer scaled by `10^scale`, which must be
 /// exact.
 fn parse_decimal<T: ArrowNativeTypeOp + From<i64>>(text: &[u8], scale: i8) -> Option<T> {
-    /// The largest power of ten that a chunk can be multiplied with.
-    const CHUNK: i64 = 10_i64.pow(18);
-
     let (negative, text) = split_sign(text.trim_ascii());
-    let (coefficient, exponent) = match text.iter().position(|byte| matches!(byte, b'e' | b'E')) {
-        Some(index) => (text.get(..index)?, parse_integer(text.get(index + 1..)?)?),
-        None => (text, 0),
+    let mut value = T::ZERO;
+    // A negative value accumulates below zero, since `i256::MIN` has no magnitude.
+    read_scaled(text, scale, &mut |power, chunk| {
+        let chunk = with_sign(negative, chunk).into();
+        value = value
+            .mul_checked(power.into())
+            .and_then(|value| value.add_checked(chunk))
+            .ok()?;
+        Some(())
+    })?;
+    Some(value)
+}
+
+/// Reads the integer that [`parse_decimal`] returns, without its sign, as few chunks. Each call of
+/// `append` multiplies the integer by a power of ten and adds a number below that power.
+#[optimize(speed)]
+fn read_scaled(text: &[u8], scale: i8, append: &mut dyn FnMut(i64, i64) -> Option<()>) -> Option<()> {
+    let digits_end = |text: &[u8]| {
+        text.iter()
+            .position(|byte| !byte.is_ascii_digit())
+            .unwrap_or(text.len())
     };
-    let (whole, fraction) = split_byte(coefficient, b'.').unwrap_or((coefficient, b""));
-    // How many digits the scaled integer has, the leading zeros of `text` included.
+    let (whole, mut rest) = text.split_at_checked(digits_end(text))?;
+    let mut fraction = &[][..];
+    if let [b'.', decimals @ ..] = rest {
+        (fraction, rest) = decimals.split_at_checked(digits_end(decimals))?;
+    }
+    let exponent = match rest {
+        [] => 0,
+        [b'e' | b'E', exponent @ ..] => parse_integer(exponent)?,
+        _ => return None,
+    };
+    // How many digits the integer has, the leading zeros of `text` included.
     let length = i64::try_from(whole.len())
         .ok()?
         .checked_add(exponent)?
@@ -184,35 +283,35 @@ fn parse_decimal<T: ArrowNativeTypeOp + From<i64>>(text: &[u8], scale: i8) -> Op
     if (whole.is_empty() && fraction.is_empty()) || length > 1_000 {
         return None;
     }
+    let length = usize::try_from(length).unwrap_or(0);
 
-    // Eighteen digits at a time are added to the wide value, whose arithmetic is slow. A negative
-    // one accumulates below zero, since `i256::MIN` has no magnitude.
-    let (mut value, mut chunk, mut power) = (T::ZERO, 0_i64, 1_i64);
-    let add_chunk = |value: T, chunk: i64, power: i64| {
-        value
-            .mul_checked(power.into())
-            .and_then(|value| value.add_checked(with_sign(negative, chunk).into()))
-            .ok()
-    };
-    let mut digits = whole.iter().chain(fraction).map(|byte| byte.wrapping_sub(b'0'));
-    for _ in 0..length {
-        // A text with fewer digits continues with zeros.
-        let digit = digits.next().unwrap_or(0);
-        if digit > 9 {
+    let (mut digits, mut number, mut missing) = (0, 0_i64, length);
+    for part in [whole, fraction] {
+        let (part, excess) = part.split_at(part.len().min(missing));
+        // Digits past the scale must be zeros.
+        if excess.iter().any(|&digit| digit != b'0') {
             return None;
         }
-        if power == CHUNK {
-            value = add_chunk(value, chunk, power)?;
-            (chunk, power) = (0, 1);
+        missing -= part.len();
+        for chunk in part.chunks(CHUNK) {
+            if digits + chunk.len() > CHUNK {
+                append(*POWERS_OF_TEN.get(digits)?, number)?;
+                (digits, number) = (0, 0);
+            }
+            digits += chunk.len();
+            number = number * POWERS_OF_TEN.get(chunk.len())? + parse_digits(chunk)?;
         }
-        chunk = chunk * 10 + i64::from(digit);
-        power *= 10;
     }
-    // Digits past the scale must be zeros.
-    if digits.any(|digit| digit != 0) {
-        return None;
+    // A text with fewer digits continues with zeros.
+    loop {
+        let zeros = missing.min(CHUNK - digits);
+        append(*POWERS_OF_TEN.get(digits + zeros)?, number * POWERS_OF_TEN.get(zeros)?)?;
+        missing -= zeros;
+        if missing == 0 {
+            return Some(());
+        }
+        (digits, number) = (0, 0);
     }
-    add_chunk(value, chunk, power)
 }
 
 #[cfg(test)]

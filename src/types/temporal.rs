@@ -55,15 +55,17 @@ pub(crate) fn format_epoch_millis(epoch_ms: i64, always_millis: bool) -> String 
     }
 }
 
-/// The count of days since the Unix epoch of a civil (proleptic Gregorian) date.
+/// The count of days since the Unix epoch of a civil (proleptic Gregorian) date, from the year 1 on.
+#[inline]
 pub(crate) fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
-    let year = year - i64::from(month <= 2);
-    let era = year.div_euclid(400);
-    let year_of_era = year.rem_euclid(400);
-    let shifted_month = month + if month > 2 { -3 } else { 9 };
-    let day_of_year = (153 * shifted_month + 2) / 5 + day - 1;
-    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
-    era * 146_097 + day_of_era - 719_468
+    // Counted from March, so that a leap day ends its year.
+    let (year, month) = if month > 2 {
+        (year, month - 3)
+    } else {
+        (year - 1, month + 9)
+    };
+    let leap_days = year / 4 - year / 100 + year / 400;
+    year * 365 + leap_days + (153 * month + 2) / 5 + day - 719_469
 }
 
 #[cfg(test)]

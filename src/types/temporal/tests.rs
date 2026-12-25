@@ -46,8 +46,17 @@ fn civil_conversions_are_inverses() {
         assert_eq!(civil_from_days(days), (year, month, day));
         assert_eq!(days_from_civil(year, month, day), days);
     }
-    for days in -1_000_000..1_000_000 {
+    // Every DATE.
+    for days in -719_162..=2_932_896 {
         let (year, month, day) = civil_from_days(days);
         assert_eq!(days_from_civil(year, month, day), days);
+    }
+    // A day that no DATE can be has a year that shows it.
+    for (days, date) in [
+        (-1_000_000, (-768, 2, 4)),
+        (-719_163, (0, 12, 31)),
+        (2_932_897, (10_000, 1, 1)),
+    ] {
+        assert_eq!(civil_from_days(days), date);
     }
 }
