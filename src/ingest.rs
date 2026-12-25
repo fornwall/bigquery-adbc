@@ -357,6 +357,7 @@ impl<'a> Target<'a> {
             } else {
                 UNCANCELLABLE_DDL_TIMEOUT_MS
             },
+            true,
         )
         .map_err(|source| {
             let failure = labelled(source);

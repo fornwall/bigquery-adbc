@@ -3,8 +3,8 @@
 //!
 //! [`RestClient`] retries resend an identical request. Only this module runs the SQL itself again,
 //! always under a fresh identity: when BigQuery confirms that the job failed for a transient reason
-//! and its statement type rules out partly committed work, and once in another session when
-//! BigQuery refused the query because its session had ended.
+//! and its statement type rules out partly committed work. A dry run is repeated once outside its
+//! session if that had ended.
 
 use adbc_core::error::{Error, Result, Status};
 
@@ -146,8 +146,8 @@ fn explain_job_timeout(mut failure: Error, job_timeout_ms: i64) -> Error {
     failure
 }
 
-/// Runs a statement the driver issues itself (session control, ingest DDL) for its metadata. A
-/// failed job's error starts with `what`.
+/// Runs a statement the driver issues itself (session control, ingest DDL) for `results`. A failed
+/// job's error starts with `what`.
 ///
 /// Session control runs as a named job. BigQuery does not deduplicate `BEGIN`, `COMMIT` or
 /// `ROLLBACK TRANSACTION` by `jobs.query` request ID, so replaying one whose answer was lost runs
@@ -159,9 +159,10 @@ pub(super) fn execute_driver_query(
     session_id: Option<&str>,
     sql: &str,
     options: &StatementQueryOptions,
+    results: ResultMode,
     what: &str,
 ) -> Result<QueryResponse> {
-    let mut plan = QueryPlan::new(context, sql, options, ResultMode::Metadata)?;
+    let mut plan = QueryPlan::new(context, sql, options, results)?;
     if session_id.is_some() || options.create_session {
         plan.identity = QueryIdentity::job();
     }
@@ -232,9 +233,10 @@ impl<'a> Execution<'a> {
             match outcome {
                 Ok(mut complete) => {
                     // Both the session and the state of its transaction depend on the statement
-                    // type. Outside a session only the result's reader may need the job, and
-                    // fetches it itself.
-                    if (plan.session_id.is_some() || plan.options.create_session)
+                    // type, unless the statement is the driver's own. Outside a session only the
+                    // result's reader may need the job, and fetches it itself.
+                    let driver_statement = matches!(plan.results, ResultMode::Outcome | ResultMode::Nothing);
+                    if (plan.options.create_session || plan.session_id.is_some() && !driver_statement)
                         && complete.job.is_none()
                         && complete.statement_type.is_empty()
                     {
@@ -360,12 +362,15 @@ impl<'a> Execution<'a> {
             ..QueryResponse::default()
         };
         complete.absorb_job(job);
-        if !dry_run {
-            self.wait(plan.results, &mut complete).await?;
-        } else if !done {
-            return Err(QueryFailure::Request(invalid_data(
-                "a BigQuery dry-run jobs.insert response is missing a completed status",
-            )));
+        match plan.results {
+            ResultMode::Nothing => {}
+            ResultMode::DryRun | ResultMode::Outcome if done => {}
+            ResultMode::DryRun => {
+                return Err(QueryFailure::Request(invalid_data(
+                    "a BigQuery dry-run jobs.insert response is missing a completed status",
+                )));
+            }
+            results => self.wait(results, &mut complete).await?,
         }
         Ok(complete)
     }

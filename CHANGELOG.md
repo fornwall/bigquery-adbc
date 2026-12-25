@@ -8,6 +8,11 @@ Release notes for bigquery-adbc. The project is experimental and releases may br
 
 - Building from source requires Rust 1.101.0.
 
+### Changed
+
+- Closing a connection, or turning autocommit on, no longer waits for BigQuery to end the session of
+  its transactions. It still waits for the rollback or the commit.
+
 ### Fixed
 
 - If someone else cancels the job of a query, the error has the `failed` verdict of other failed jobs,

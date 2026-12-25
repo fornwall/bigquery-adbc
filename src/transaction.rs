@@ -230,7 +230,7 @@ impl TransactionState {
             return Ok(());
         };
         let Some(finish) = finish else {
-            abort(context, &session_id);
+            abort(context, &session_id, false);
             return Ok(());
         };
         let committing = action != FinishAction::Rollback;
@@ -258,7 +258,7 @@ impl TransactionState {
             finish.enter(State::Idle(None))?;
             "the next statement starts a new transaction"
         };
-        let ended = abort(context, &session_id);
+        let ended = abort(context, &session_id, outcome.is_err());
         outcome.map_err(|mut failure| {
             let what = if transaction_lost(&failure) {
                 // It ended outside the driver's view: its session expired, or a script ended it and
@@ -303,12 +303,9 @@ impl TransactionState {
 /// An abandoned session keeps its open transaction's locks until BigQuery times it out, which can
 /// block DML on the tables it touched.
 pub(crate) fn end_released_session(context: &ExecutionContext, session_id: &Arc<str>, open_transaction: bool) {
-    if open_transaction {
-        // Aborting the session leaves its transaction for the service to roll back on its own
-        // schedule.
-        let _ = run_to_verdict(context, session_id, "ROLLBACK TRANSACTION");
-    }
-    abort(context, session_id);
+    // Aborting the session leaves its transaction for the service to roll back on its own schedule.
+    let rolled_back = !open_transaction || run_to_verdict(context, session_id, "ROLLBACK TRANSACTION").is_ok();
+    abort(context, session_id, !rolled_back);
 }
 
 /// Where to create a transaction session when no `bigquery.location` is configured: the default
@@ -413,7 +410,7 @@ pub(crate) fn execution_session(context: StatementQueryContext<'_>) -> Result<Op
         // Nothing else ends the session now. Its transaction has run nothing, so there is nothing
         // to roll back first.
         if let Some(session_id) = &session_id {
-            abort(context.execution, session_id);
+            abort(context.execution, session_id, false);
         }
         return Err(released);
     }
@@ -440,7 +437,7 @@ fn start(context: StatementQueryContext<'_>, previous: Option<Arc<str>>) -> (Opt
                  in a new session"
             ),
             Err(source) if outcome_unknown(&source) => {
-                let ended = abort(execution, &session_id);
+                let ended = abort(execution, &session_id, true);
                 let remedy = format!(
                     "whether the transaction began is unknown, so the driver gave up the session, \
                      with its temporary tables and variables. {ended} and the next statement opens \
@@ -477,7 +474,7 @@ fn begin_in_new_session(execution: &ExecutionContext, operation: &Operation, tim
         query::begin_in_new_session(&context)
     };
     let end = |context: &ExecutionContext, session_id| {
-        abort(context, &session_id);
+        abort(context, &session_id, false);
     };
     run_detached(execution, operation, timeout, "BEGIN TRANSACTION", begin, end)
 }
@@ -527,14 +524,15 @@ fn run_detached<T: Send + 'static>(
 /// every later statement in the session. [`outcome_unknown`] says when a failure leaves the
 /// outcome open.
 fn run_to_verdict(context: &ExecutionContext, session_id: &Arc<str>, sql: &str) -> Result<()> {
-    run_within(context, CONTROL_TIMEOUT, session_id, sql)
+    run_within(context, CONTROL_TIMEOUT, session_id, sql, true)
 }
 
-/// Runs `sql` in `session_id`, waiting for at most `timeout`.
-fn run_within(execution: &ExecutionContext, timeout: Duration, session_id: &Arc<str>, sql: &str) -> Result<()> {
-    let (session_id, statement) = (session_id.clone(), sql.to_owned());
+/// Runs `sql` in `session`, or without `wait` only submits it, for at most `timeout`.
+fn run_within(context: &ExecutionContext, timeout: Duration, session: &Arc<str>, sql: &str, wait: bool) -> Result<()> {
+    let (session, statement) = (session.clone(), sql.to_owned());
     let work = move |context: ExecutionContext| {
-        execute_driver_statement(&context, &UNCANCELLABLE, Some(&session_id), &statement, 0).map_err(|mut failure| {
+        let ran = execute_driver_statement(&context, &UNCANCELLABLE, Some(&session), &statement, 0, wait);
+        ran.map_err(|mut failure| {
             // Callers branch on the status, and one from a job lookup says nothing of `sql`.
             if outcome_unknown(&failure) && !retryable_failure(failure.status) {
                 failure.status = Status::IO;
@@ -542,17 +540,17 @@ fn run_within(execution: &ExecutionContext, timeout: Duration, session_id: &Arc<
             failure
         })
     };
-    run_detached(execution, &UNCANCELLABLE, timeout, sql, work, |_, ()| {})
+    run_detached(context, &UNCANCELLABLE, timeout, sql, work, |_, ()| {})
 }
 
-/// Ends the session, waiting at most
-/// [`Timing::session_end`](crate::rest::retry::Timing::session_end). Best-effort: a failure is only
-/// written as a diagnostic. Returns the sentence that an error about the session closes on, up to
-/// what the connection does next.
-fn abort(context: &ExecutionContext, session_id: &Arc<str>) -> &'static str {
+/// Submits the job that ends the session and, with `wait`, waits for it to finish, in all for at
+/// most [`Timing::session_end`](crate::rest::retry::Timing::session_end). Best-effort: a failure is
+/// only written as a diagnostic. After a wait, returns the sentence that an error about the session
+/// closes on, up to what the connection does next.
+fn abort(context: &ExecutionContext, session_id: &Arc<str>, wait: bool) -> &'static str {
     // GoogleSQL reads every escape in a JSON string as JSON does.
     let sql = format!("CALL BQ.ABORT_SESSION({})", serde_json::Value::from(&**session_id));
-    let failure = match run_within(context, context.state.timing.session_end, session_id, &sql) {
+    let failure = match run_within(context, context.state.timing.session_end, session_id, &sql, wait) {
         Err(failure) if !session_expired(&failure) => failure,
         _ => return "The session was ended",
     };

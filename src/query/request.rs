@@ -31,6 +31,10 @@ pub(super) enum ResultMode {
     Job,
     /// A description of the query, which does not run.
     DryRun,
+    /// Whether the statement succeeded, which a finished job says without a read of its results.
+    Outcome,
+    /// Nothing. A job that BigQuery has taken runs on by itself.
+    Nothing,
 }
 
 impl ResultMode {

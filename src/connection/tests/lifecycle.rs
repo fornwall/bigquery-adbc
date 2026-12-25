@@ -116,12 +116,28 @@ fn release_rolls_back_an_open_transaction() {
     }
 }
 
-/// On a host thread, the release returns only once BigQuery has answered the rollback, so another
+/// On a host thread, the release returns only once BigQuery has run the rollback, so another
 /// transaction can change the rows at once. A rollback left running in the background would race
-/// that transaction and fail it with a concurrent-update conflict.
+/// that transaction and fail it with a concurrent-update conflict. The job that ends the session only
+/// has to be submitted.
 #[test]
 fn release_waits_for_its_rollback() {
-    let (endpoint, requests, held) = holding("ROLLBACK TRANSACTION", 4);
+    let (polled, rollback_polled) = std::sync::mpsc::channel();
+    let (finish, rollback_finished) = std::sync::mpsc::channel::<()>();
+    // A sixth request, which must not arrive, would poll the job that ends the session.
+    let (endpoint, requests) = capture_statements_responding(6, move |request| {
+        if creates_a_session(request) {
+            return Some((200, session_created("mock-session")));
+        }
+        if request.line.starts_with("GET") {
+            polled.send(()).unwrap();
+            let _ = rollback_finished.recv();
+            return Some(ok(json!({"jobComplete": true})));
+        }
+        let mut running = complete();
+        running["status"] = json!({"state": "RUNNING"});
+        Some((200, running))
+    });
     let mut connection = test_connection_at(&endpoint);
     open_transaction(&mut connection);
     let (released, release_returned) = std::sync::mpsc::channel();
@@ -130,17 +146,19 @@ fn release_waits_for_its_rollback() {
         released.send(()).unwrap();
     });
 
-    held.seen.recv().unwrap();
+    rollback_polled.recv().unwrap();
     assert!(
         release_returned
             .recv_timeout(std::time::Duration::from_millis(300))
             .is_err(),
-        "the release returned before BigQuery answered its rollback"
+        "the release returned before BigQuery had run its rollback"
     );
-    held.resume.send(()).unwrap();
+    drop(finish);
     release_returned.recv().unwrap();
     releaser.join().unwrap();
-    assert_exchange(requests, "ROLLBACK, END mock");
+    let requests = requests.stop();
+    assert_eq!(exchange(&requests), "BEGIN, INSERT 42, ROLLBACK, END mock");
+    assert_eq!(requests.len(), 5);
 }
 
 /// A committed transaction leaves its session for the next one, so release still ends it, with

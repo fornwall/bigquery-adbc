@@ -140,7 +140,8 @@ pub(crate) fn read_query_partition(
     result_reader(execution, execution.attach(reference)?)
 }
 
-/// Runs a statement the driver issues itself (session control, ingest DDL) for its effect.
+/// Runs a statement the driver issues itself (session control, ingest DDL) for its effect. Without
+/// `wait`, one in a session is only submitted.
 /// A nonzero `job_timeout_ms` has BigQuery stop the job at that age.
 pub(crate) fn execute_driver_statement(
     context: &ExecutionContext,
@@ -148,12 +149,14 @@ pub(crate) fn execute_driver_statement(
     session_id: Option<&str>,
     sql: &str,
     job_timeout_ms: i64,
+    wait: bool,
 ) -> Result<()> {
     let options = StatementQueryOptions {
         job_timeout_ms,
         ..StatementQueryOptions::default()
     };
-    execute::execute_driver_query(context, operation, session_id, sql, &options, QUERY_FAILED).map(drop)
+    let results = if wait { ResultMode::Outcome } else { ResultMode::Nothing };
+    execute::execute_driver_query(context, operation, session_id, sql, &options, results, QUERY_FAILED).map(drop)
 }
 
 pub(crate) fn execute_update(
@@ -220,6 +223,7 @@ pub(crate) fn begin_in_new_session(context: &ExecutionContext) -> Result<Arc<str
         None,
         "BEGIN TRANSACTION",
         &options,
+        ResultMode::Outcome,
         "beginning a BigQuery transaction in a new session failed",
     )?;
     metadata

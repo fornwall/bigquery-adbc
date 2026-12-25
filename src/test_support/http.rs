@@ -228,8 +228,7 @@ fn gated(
 /// Like [`capture_requests`], for a connection's statements, whose session control runs as jobs.
 ///
 /// Each statement takes the next staged answer whichever route it arrives on: [`job_answer`] turns
-/// one for a `jobs.insert` into the job BigQuery would name. Polls of a finished job are answered
-/// here and neither captured nor staged, so the captured requests are the statements.
+/// one for a `jobs.insert` into the job BigQuery would name.
 pub(crate) fn capture_statements(responses: Vec<(u16, JsonValue)>) -> (String, CapturedServer) {
     capture_statements_gated(responses, || true)
 }
@@ -251,9 +250,9 @@ pub(crate) fn capture_statements_responding(
 }
 
 /// What BigQuery answers a real `jobs.insert` with, given the answer staged for its statement: a
-/// 200 is the finished job, naming the session a staged `sessionInfo` names as a job that creates
-/// one does, and a statement it refuses is a finished job with an `errorResult`. A 409, a 5xx, a
-/// dry run and any other request keep the staged answer.
+/// 200 is the finished job, unless a `status` is staged, naming the session a staged `sessionInfo`
+/// names as a job that creates one does. A statement it refuses is a finished job with an
+/// `errorResult`. A 409, a 5xx, a dry run and any other request keep the staged answer.
 fn job_answer(request: &CapturedRequest, status: u16, answer: JsonValue) -> (u16, JsonValue) {
     let mut reference = request.body["jobReference"].clone();
     if reference.is_null() || request.body["configuration"]["dryRun"] == true || status == 409 || status >= 500 {
@@ -262,7 +261,8 @@ fn job_answer(request: &CapturedRequest, status: u16, answer: JsonValue) -> (u16
     if reference["location"].is_null() {
         reference["location"] = json!("EU");
     }
-    let mut job = json!({"jobReference": reference, "status": {"state": "DONE"}});
+    let state = answer["status"]["state"].as_str().unwrap_or("DONE");
+    let mut job = json!({"jobReference": reference, "status": {"state": state}});
     if !answer["sessionInfo"].is_null() {
         job["statistics"] = json!({"sessionInfo": answer["sessionInfo"]});
     }
@@ -274,14 +274,6 @@ fn job_answer(request: &CapturedRequest, status: u16, answer: JsonValue) -> (u16
             .unwrap_or_else(|| json!({"reason": "invalid", "message": error["message"]}));
     }
     (200, job)
-}
-
-/// Whether the driver polls the results of the job `response` names next. A dry run has none.
-fn names_a_finished_job(request: &CapturedRequest, status: u16, response: &JsonValue) -> bool {
-    status == 200
-        && response["status"]["state"] == "DONE"
-        && response["status"]["errorResult"].is_null()
-        && request.body["configuration"]["dryRun"] != true
 }
 
 /// Derives each of `count` responses from its request, for example to echo a generated job ID.
@@ -370,8 +362,7 @@ fn serve(
         // Retire the port even after a panic, so stray requests cannot reach another test.
         let listener = std::mem::DropGuard::new(listener, retire);
         let mut requests = Vec::with_capacity(count);
-        let mut poll_owed = false;
-        while requests.len() < count || poll_owed {
+        while requests.len() < count {
             let Some(mut stream) = accept(&listener, Some(&stopped)) else {
                 break;
             };
@@ -379,15 +370,9 @@ fn serve(
             let Some(request) = read_captured_request(&mut stream) else {
                 continue;
             };
-            if jobs && request.line.starts_with("GET") && request.path().contains("/queries/") {
-                poll_owed = false;
-                write_response(&mut stream, 200, &json!({"jobComplete": true}));
-                continue;
-            }
             if let Some((mut status, mut response)) = respond(&request) {
                 if jobs {
                     (status, response) = job_answer(&request, status, response);
-                    poll_owed = names_a_finished_job(&request, status, &response);
                 }
                 write_response(&mut stream, status, &response);
             }
