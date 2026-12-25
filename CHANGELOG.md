@@ -25,6 +25,8 @@ Release notes for bigquery-adbc. The project is experimental and releases may br
   round trips and about 15 million CPU instructions for each result.
 - Bulk ingest of dictionary columns, such as the categories of pandas, takes 2% to 28% fewer CPU
   instructions.
+- Decoding results that are read over REST takes 50% to 70% less CPU time, depending on the columns.
+  1,000 rows with 16 columns of integers and strings take 0.3 ms instead of 1 ms.
 
 ### Fixed
 
