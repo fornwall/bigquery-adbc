@@ -58,7 +58,7 @@ fn resource_options_cannot_redirect_the_request() {
 fn each_resource_option_is_checked_before_a_request() {
     const BATCH: &[(Key, &str)] = &[
         (Key::CreateBatchParent, "projects/p/locations/eu"),
-        (Key::CreateBatchBatchYml, "pyspark_batch: {}"),
+        (Key::CreateBatchBatchYml, "pyspark_batch: {}\n"),
         (Key::DataprocComputeRegion, "eu"),
     ];
     const CLUSTER_JOB: &[(Key, &str)] = &[

@@ -145,6 +145,10 @@ seconds, for Dataproc and Vertex AI. Zero means no limit. When the time is up, o
 driver asks the service to stop the work. A notebook that already runs cannot be stopped, nor can
 work whose submission got no answer. The error says if the work may still be running.
 
+`adbc.bigquery.create_batch.batch_yml` takes a Dataproc batch as a mapping in the form of YAML that
+dbt writes: indented blocks without comments, tags, anchors or folded text, and no flow collections
+except `{}` and `[]`.
+
 A BigQuery DataFrames notebook needs a batch ID, and either a template ID or an existing `ONE_CLICK`
 runtime template. It runs as the first of these that is known: the impersonation target, the service
 account that a credential file or document names, or the template's own identity. A user's login and

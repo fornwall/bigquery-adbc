@@ -15,6 +15,7 @@ pub(crate) mod statement;
 pub(crate) mod table_copy;
 pub(crate) mod table_mutation;
 pub(crate) mod vertex;
+mod yaml;
 
 use adbc_core::error::{Error, Result};
 use serde_json::{Map, Value as JsonValue};

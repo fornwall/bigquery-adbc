@@ -16,17 +16,17 @@ use crate::test_support::options::set_option;
 
 /// A batch document as dbt writes one. Its quotes decide string or number, and Dataproc takes
 /// either spelling of a field name.
-const BATCH_YML: &str = r#"
+const BATCH_YML: &str = "\
 runtime_config:
-  version: "1.1"
+  version: '1.1'
   properties:
-    spark.executor.instances: "2"
+    spark.executor.instances: '2'
 pysparkBatch:
-  mainPythonFileUri: "gs://dbt-python/analytics/model.py"
+  mainPythonFileUri: gs://dbt-python/analytics/model.py
   jarFileUris: []
 labels:
   attempts: 3
-"#;
+";
 
 const PARENT: &str = "projects/exec-project/locations/us-central1";
 const OPERATION: &str = "projects/exec-project/locations/us-central1/operations/op-1";
@@ -128,18 +128,10 @@ fn a_cluster_model_runs_one_pyspark_job() {
 
 #[test]
 fn a_malformed_batch_document_is_not_echoed() {
-    const SECRET: &str = "create-batch-secret-sentinel";
-    for document in [
-        format!("{{{SECRET}"),
-        format!("a:\n\t- {SECRET}\n"),
-        format!("a: {SECRET}\n---\nb: 1\n"),
-        SECRET.to_owned(),
-        format!("- {SECRET}\n"),
-    ] {
-        let failure = batch_resource(&document).unwrap_err();
-        assert_failure(&failure, Status::InvalidArguments, &[Key::CreateBatchBatchYml.as_str()]);
-        assert_message_omits(&failure, &[SECRET]);
-    }
+    let failure = batch_resource("labels:\n  secret: [sentinel]\n").unwrap_err();
+    let expected = [Key::CreateBatchBatchYml.as_str(), "line 2"];
+    assert_failure(&failure, Status::InvalidArguments, &expected);
+    assert_message_omits(&failure, &["sentinel"]);
 }
 
 /// The operation completing does not say how the batch or job ended, and only one state is a

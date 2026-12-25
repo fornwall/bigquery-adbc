@@ -213,6 +213,7 @@ The Go driver has none of these, so this compares with dbt's fork.
 | --- | --- | --- |
 | Python model timeout | One deadline covers submission and waiting. Zero means no limit. | Zero fails at once. For notebooks, the time starts again after creation. |
 | Cancelling a Python model | Asks the service to stop the work, which Vertex AI cannot do once the notebook runs | Leaves the work running, and a notebook wait does not react |
+| Dataproc batch document | Only the [form of YAML that dbt writes](DBT.md#python-models) | Any YAML |
 | Notebook operations | Must belong to their execution job | Polls whatever precedes `/operations/` |
 | Identity of a notebook | [A known service account](DBT.md#python-models), or else the template's. An impersonation target comes before the credentials. | The account or user that Google names for the token. With JSON credentials it is their `client_email`, even when impersonating. |
 | Location of seeds and table copies | The destination dataset's | Left to BigQuery |

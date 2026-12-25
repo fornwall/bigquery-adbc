@@ -19,6 +19,7 @@ use serde_json::Value as JsonValue;
 use super::lro::{LroPoller, operation_failure, resource_name, resource_url};
 use super::resource::{region_segment, resource_path, resource_segment};
 use super::statement::Run;
+use super::yaml;
 use crate::error::{error, invalid_argument, invalid_data};
 use crate::options::BigQueryStatementOption as Key;
 use crate::rest::jobs::next_identity;
@@ -168,29 +169,17 @@ fn cancel_url(endpoint: &str, name: &str, job_id: Option<&str>) -> String {
     resource_url(endpoint, name, ":cancel")
 }
 
-/// The `Batch` resource the configured YAML document describes, as JSON.
-///
-/// The profile's `dataproc_batch` block reaches `batch_yml` verbatim, so it needs a real YAML
-/// parser. Only the top-level mapping is checked; Dataproc validates its own fields. Quoting
-/// survives, so `spark.executor.instances: "2"` stays the string `runtime_config.properties`
-/// requires.
-///
-/// The parser's message is omitted because it may quote profile content; the error names only
-/// the option and position.
+/// The `Batch` resource that the configured YAML document describes, as JSON. Dataproc validates its
+/// fields. Quoting survives, so `spark.executor.instances: '2'` stays the string that
+/// `runtime_config.properties` requires.
 fn batch_resource(batch_yml: &str) -> Result<JsonValue> {
     let key = Key::CreateBatchBatchYml.as_str();
-    let batch: JsonValue = serde_norway::from_str(batch_yml).map_err(|source| {
-        let location = source.location().map_or_else(String::new, |location| {
-            format!(" at line {}, column {}", location.line(), location.column())
-        });
-        invalid_argument(format!("BigQuery option {key} is not a valid YAML document{location}"))
-    })?;
-    if !batch.is_object() {
-        return Err(invalid_argument(format!(
-            "BigQuery option {key} must be a YAML mapping describing a Dataproc batch"
-        )));
-    }
-    Ok(batch)
+    // The profile that the document comes from may hold secrets, so the error does not quote it.
+    yaml::read(batch_yml).map_err(|line| {
+        invalid_argument(format!(
+            "BigQuery option {key} must be a mapping in the YAML form that dbt writes; line {line} is not"
+        ))
+    })
 }
 
 /// Checks how a completed operation's work ended. Every state but the success state fails,

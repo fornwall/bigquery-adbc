@@ -8,6 +8,9 @@ Release notes for bigquery-adbc. The project is experimental and releases may br
 
 - The option `adbc.bigquery.notebook_execute_job.service_account` is gone. No version of dbt sets
   it. A notebook still runs as the service account that the credentials name.
+- `adbc.bigquery.create_batch.batch_yml` takes only the
+  [form of YAML that dbt writes](docs/DBT.md#python-models). It used to take any YAML, for which the
+  library contained a general parser.
 
 ### Platforms and requirements
 

@@ -186,8 +186,6 @@ rustls = { version = "0.23.49", default-features = false, features = [
 serde = { version = "1.0.230", default-features = false, features = ["derive", "std"] }
 # Borrow nested metadata bytes instead of building an intermediate Value tree.
 serde_json = { version = "1.0.157", default-features = false, features = ["std", "raw_value"] }
-# YAML input for dbt 2.0's Dataproc batch option.
-serde_norway = { version = "0.9.42", default-features = false }
 tokio = { version = "1.55.0", default-features = false, features = ["net", "rt-multi-thread", "sync"] }
 # ReaderStream bounds asynchronous CSV upload reads to one chunk at a time.
 tokio-util = { version = "0.7.20", default-features = false, features = ["io"] }
@@ -206,6 +204,8 @@ flatbuffers-arrow-ipc = { package = "flatbuffers", version = "25.12.19", default
 lz4_flex = { version = "0.14.2", default-features = false, features = ["frame"] }
 # Cleartext HTTP/2 server for multiplexing tests.
 h2 = { version = "0.4.21", default-features = false }
+# A YAML emitter like that of dbt, and a complete parser, to check src/dbt/yaml.rs against.
+serde_norway = { version = "0.9.42", default-features = false }
 # Paused-clock tests reach upstream's token-cache refresh without waiting it out.
 tokio = { version = "1.55.0", default-features = false, features = ["test-util"] }
 
