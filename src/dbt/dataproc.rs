@@ -16,7 +16,7 @@ use std::time::Duration;
 use adbc_core::error::{Result, Status};
 use serde_json::Value as JsonValue;
 
-use super::lro::{LroPoller, operation_failure, resource_name, resource_url};
+use super::lro::{LroPoller, operation_failure, resource_name, resource_url, text};
 use super::resource::{region_segment, resource_path, resource_segment};
 use super::statement::Run;
 use super::yaml;
@@ -139,12 +139,6 @@ fn submit(run: &Run<'_>, target: &str, path: &str, body: &JsonValue, verdict: &V
         let batch = || text(&completed, "/response/name").map(str::to_owned);
         Ok(OptionOnlyOutcome::job(None, job_id.or_else(batch).unwrap_or(name)))
     }))
-}
-
-/// The nonempty string at `pointer`.
-fn text<'a>(document: &'a JsonValue, pointer: &str) -> Option<&'a str> {
-    let text = document.pointer(pointer).and_then(JsonValue::as_str);
-    text.filter(|text| !text.is_empty())
 }
 
 /// `jobs.cancel` for a cluster job, or `operations.cancel` for a batch, which has no cancel method

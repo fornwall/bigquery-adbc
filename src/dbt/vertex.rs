@@ -9,13 +9,12 @@
 //! client-side deadline covers all of it.
 
 use std::collections::HashSet;
-use std::fmt::Write as _;
 use std::time::Duration;
 
 use adbc_core::error::{Result, Status};
 use serde_json::Value as JsonValue;
 
-use super::lro::{LroPoller, operation_failure, resource_name, rpc_status_error};
+use super::lro::{LroPoller, operation_failure, resource_name, rpc_status_error, text};
 use super::resource::{region_segment, resource_path, resource_segment};
 use super::statement::Run;
 use crate::error::{error, invalid_data, not_found};
@@ -162,41 +161,23 @@ async fn wait_for_job(poller: &mut LroPoller<'_>, job_name: &str) -> Result<()> 
 /// A project without one fails rather than being given one: a template outlives the job and
 /// decides the network it runs on.
 async fn one_click_template(poller: &LroPoller<'_>, parent: &str) -> Result<String> {
-    let mut url = poller.resource_url(parent, &format!("/notebookRuntimeTemplates?filter={ONE_CLICK_FILTER}"));
-    let first_page_url_len = url.len();
+    let first_page = poller.resource_url(parent, &format!("/notebookRuntimeTemplates?filter={ONE_CLICK_FILTER}"));
+    let mut url = first_page.clone();
     let mut page_tokens = HashSet::new();
     let context = format!("list the BigQuery Vertex AI notebook runtime templates in {parent}");
     loop {
         let listed = Box::pin(poller.request(Request::get(&url), &context)).await?;
-        let templates = match listed.get("notebookRuntimeTemplates") {
-            None | Some(JsonValue::Null) => None,
-            Some(JsonValue::Array(templates)) => templates.first(),
-            Some(_) => {
-                return Err(invalid_data(format!(
-                    "the response to {context} has a non-array notebookRuntimeTemplates field"
-                )));
-            }
-        };
-        if let Some(template) = templates {
+        if let Some(template) = listed.pointer("/notebookRuntimeTemplates/0") {
             return resource_name(template, "Vertex AI notebook runtime template");
         }
         // A filtered page can be empty before the end of the collection (AIP-158).
-        match listed.get("nextPageToken") {
-            None | Some(JsonValue::Null) => break,
-            Some(JsonValue::String(token)) if token.is_empty() => break,
-            Some(JsonValue::String(token)) => {
-                if !page_tokens.insert(token.to_owned()) {
-                    return Err(invalid_data(format!("the response to {context} repeated a page token")));
-                }
-                url.truncate(first_page_url_len);
-                let _ = write!(url, "&pageToken={}", escape_url_component(token));
-            }
-            Some(_) => {
-                return Err(invalid_data(format!(
-                    "the response to {context} has a non-string nextPageToken field"
-                )));
-            }
+        let Some(token) = text(&listed, "/nextPageToken") else {
+            break;
+        };
+        if !page_tokens.insert(token.to_owned()) {
+            return Err(invalid_data(format!("the response to {context} repeated a page token")));
         }
+        url = format!("{first_page}&pageToken={}", escape_url_component(token));
     }
     Err(not_found(format!(
         "{parent} has no ONE_CLICK notebook runtime template; set {} to an existing \

@@ -134,16 +134,10 @@ fn a_template_listing_that_names_no_template_fails() {
             "repeated a page token",
         ),
         (
-            vec![json!({"notebookRuntimeTemplates": {}})],
-            Status::InvalidData,
-            "non-array",
-        ),
-        (
             vec![json!({"notebookRuntimeTemplates": [{"name": ""}]})],
             Status::InvalidData,
             "no resource name",
         ),
-        (vec![json!({"nextPageToken": 1})], Status::InvalidData, "non-string"),
     ] {
         let count = pages.len();
         let (endpoint, captured) = capture_requests(pages.into_iter().map(ok).collect());

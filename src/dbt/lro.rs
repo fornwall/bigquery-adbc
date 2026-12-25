@@ -231,10 +231,7 @@ pub(super) fn resource_url(endpoint: &str, name: &str, suffix: &str) -> String {
 
 /// Reads a resource name, rejecting segments that URL parsing would normalize away.
 pub(super) fn resource_name(response: &JsonValue, what: &str) -> Result<String> {
-    let name = response
-        .get("name")
-        .and_then(JsonValue::as_str)
-        .filter(|name| !name.is_empty())
+    let name = text(response, "/name")
         .ok_or_else(|| invalid_data(format!("the BigQuery {what} response carries no resource name")))?;
     if name.split('/').any(|segment| matches!(segment, "" | "." | "..")) {
         return Err(invalid_data(format!(
@@ -244,16 +241,18 @@ pub(super) fn resource_name(response: &JsonValue, what: &str) -> Result<String> 
     Ok(name.to_owned())
 }
 
+/// The nonempty string at `pointer`.
+pub(super) fn text<'a>(document: &'a JsonValue, pointer: &str) -> Option<&'a str> {
+    let text = document.pointer(pointer).and_then(JsonValue::as_str);
+    text.filter(|text| !text.is_empty())
+}
+
 /// Bounds the extra wait for remote cancellation before returning the caller's error.
 const REMOTE_CANCEL_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Maps a `google.rpc.Status` and preserves its structured details.
 pub(super) fn rpc_status_error(context: &str, status: Option<&JsonValue>, fallback: &str) -> Error {
-    let detail = status
-        .and_then(|status| status.get("message"))
-        .and_then(JsonValue::as_str)
-        .filter(|message| !message.is_empty())
-        .unwrap_or(fallback);
+    let detail = status.and_then(|status| text(status, "/message")).unwrap_or(fallback);
     let code = status
         .and_then(|status| status.get("code"))
         .and_then(JsonValue::as_i64)
