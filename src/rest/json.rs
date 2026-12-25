@@ -3,7 +3,6 @@
 //! Errors name the document and the field rather than quoting them.
 
 use std::borrow::Cow;
-use std::collections::BTreeMap;
 use std::fmt::{Display, Formatter};
 
 use adbc_core::error::{Error, Result};
@@ -266,17 +265,6 @@ impl<T: FromJson> FromJson for Vec<T> {
     }
 }
 
-impl FromJson for BTreeMap<String, String> {
-    fn from_json(json: &mut dyn Json<'_>) -> Decoded<Self> {
-        let mut entries = Self::new();
-        json.fields(&mut |name, value| {
-            entries.insert(name.to_owned(), String::from_json(value)?);
-            Ok(())
-        })?;
-        Ok(entries)
-    }
-}
-
 /// Reads `field` from `json`.
 pub(crate) fn read<T: FromJson>(field: &mut T, json: &mut dyn Json<'_>) -> Decoded<()> {
     *field = T::from_json(json)?;
@@ -284,20 +272,20 @@ pub(crate) fn read<T: FromJson>(field: &mut T, json: &mut dyn Json<'_>) -> Decod
 }
 
 /// Defines the messages of a response, giving each field's name in JSON, if it is read. A field
-/// that is absent keeps its default. Other fields are ignored, or kept in the map named after `..`.
-/// The fields are `pub(crate)`.
+/// that is absent keeps its default. Other fields are ignored, or kept in the map named after `..`
+/// and its attributes. The fields are `pub(crate)`.
 macro_rules! messages {
     ($(
         $(#[$attribute:meta])*
         $visibility:vis struct $message:ident {
             $($(#[$field_attribute:meta])* $($($name:literal)|+ =>)? $field:ident: $type:ty,)*
-            $(..$others:ident)?
+            $(..$(#[$others_attribute:meta])* $others:ident)?
         }
     )*) => {$(
         $(#[$attribute])*
         $visibility struct $message {
             $($(#[$field_attribute])* pub(crate) $field: $type,)*
-            $(#[serde(flatten)] pub(crate) $others: serde_json::Map<String, serde_json::Value>,)?
+            $($(#[$others_attribute])* pub(crate) $others: serde_json::Map<String, serde_json::Value>,)?
         }
 
         impl $crate::rest::json::FromJson for $message {
@@ -333,8 +321,6 @@ impl<T: Display> Serialize for JsonInt<T> {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
-
     use super::decode_message;
 
     #[test]
@@ -374,7 +360,6 @@ mod tests {
             "signed" => signed: Option<i64>,
             "unsigned" => unsigned: u64,
             "list" => list: Vec<String>,
-            "map" => map: BTreeMap<String, String>,
             "inner" => inner: Option<Box<Message>>,
         }
     }
@@ -388,13 +373,12 @@ mod tests {
             signed: Some(-12),
             unsigned: 9_007_199_254_740_993,
             list: vec!["a".to_owned(), "b".to_owned()],
-            map: BTreeMap::from([("k".to_owned(), "v".to_owned())]),
             inner: Some(Box::new(Message::default())),
         };
         assert_eq!(
             read(
                 r#" {"text": "\u00e9\n", "flag": false, "signed": "-12", "unsigned": 9007199254740993,
-                    "list": ["a", "b"], "map": {"k": "v"}, "inner": {}} "#
+                    "list": ["a", "b"], "inner": {}} "#
             ),
             message
         );
@@ -402,13 +386,13 @@ mod tests {
         assert_eq!(
             read(
                 r#"{"unknown": [{"text": 1}], "t\u0065xt": "\u00e9\n", "flag": false, "signed": -12,
-                    "unsigned": "9007199254740993", "list": ["a", "b"], "map": {"k": "v"}, "inner": {"unknown": 1}}"#
+                    "unsigned": "9007199254740993", "list": ["a", "b"], "inner": {"unknown": 1}}"#
             ),
             message
         );
         for absent in [
             "{}",
-            r#"{"text": null, "flag": null, "signed": null, "unsigned": null, "list": null, "map": null, "inner": null}"#,
+            r#"{"text": null, "flag": null, "signed": null, "unsigned": null, "list": null, "inner": null}"#,
         ] {
             assert_eq!(read(absent), Message::default());
         }
@@ -429,8 +413,6 @@ mod tests {
             (r#"{"unsigned": true}"#, "not a valid u64 in unsigned"),
             (r#"{"list": {"first": "a"}}"#, "unexpected JSON structure in list"),
             (r#"{"list": ["a", null]}"#, "unexpected JSON structure in list"),
-            (r#"{"map": []}"#, "unexpected JSON structure in map"),
-            (r#"{"map": {"k": 1}}"#, "unexpected JSON structure in k in map"),
             (
                 r#"{"inner": {"inner": {"text": []}}}"#,
                 "unexpected JSON structure in text in inner in inner",

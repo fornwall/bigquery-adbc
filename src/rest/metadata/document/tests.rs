@@ -1,8 +1,8 @@
 use super::{Dataset, DatasetPage, Table};
 use crate::rest::json::decode_message;
 
-/// Every field `get_table_schema`, `get_objects`, and `get_statistics` report, decoded from the
-/// spellings BigQuery sends (int64s as JSON strings).
+/// Every field `get_objects` and `get_statistics` report, decoded from the spellings BigQuery sends
+/// (int64s as JSON strings).
 #[test]
 fn a_table_decodes_every_field_the_driver_reports() {
     let table = decode_message::<Table>(
@@ -10,18 +10,8 @@ fn a_table_decodes_every_field_the_driver_reports() {
             "kind": "bigquery#table",
             "etag": "table-etag",
             "type": "MATERIALIZED_VIEW",
-            "description": "test table",
-            "labels": {"env": "dev"},
-            "resourceTags": {"tagKeys/1": "tagValues/2"},
-            "clustering": {"fields": ["id"]},
             "schema": {"fields": [{"name": "id", "type": "INTEGER"}]},
-            "timePartitioning": {"type": "DAY", "field": "event_date"},
-            "rangePartitioning": {"field": "bucket", "range": {"start": "0", "end": "9"}},
-            "materializedView": {"enableRefresh": true, "refreshIntervalMs": "1800000"},
-            "encryptionConfiguration": {"kmsKeyName": "projects/p/cryptoKeys/k"},
             "tableConstraints": {"primaryKey": {"columns": ["id"]}},
-            "maxStaleness": "0-0 0 8:0:0",
-            "expirationTime": "1767225600000",
             "lastModifiedTime": "1756382400123",
             "numRows": "42",
             "numBytes": "1024",
@@ -33,7 +23,6 @@ fn a_table_decodes_every_field_the_driver_reports() {
             "numTotalPhysicalBytes": "8192",
             "numTimeTravelPhysicalBytes": "64",
             "numPartitions": "3",
-            "requirePartitionFilter": true,
             "tableReference": {"projectId": "p", "datasetId": "d", "tableId": "events"},
             "aFieldBigQueryAddedLater": {"nested": ["anything"]}
         }"#,
@@ -47,33 +36,7 @@ fn a_table_decodes_every_field_the_driver_reports() {
         (reference.dataset_id.as_str(), reference.table_id.as_str()),
         ("d", "events")
     );
-    assert_eq!(table.require_partition_filter, Some(true));
-    assert_eq!(table.description, "test table");
-    assert_eq!(table.labels.get("env").map(String::as_str), Some("dev"));
-    assert_eq!(
-        table.resource_tags.get("tagKeys/1").map(String::as_str),
-        Some("tagValues/2")
-    );
-    assert_eq!(
-        table.clustering.map(|clustering| clustering.fields),
-        Some(vec!["id".to_owned()])
-    );
     assert_eq!(table.schema.map(|schema| schema.fields.len()), Some(1));
-    let time_partitioning = table.time_partitioning.unwrap();
-    assert_eq!(time_partitioning.r#type, "DAY");
-    assert_eq!(time_partitioning.field.as_deref(), Some("event_date"));
-    let range = table.range_partitioning.unwrap().range.unwrap();
-    assert_eq!((range.start.as_str(), range.end.as_str()), ("0", "9"));
-    let materialized_view = table.materialized_view.unwrap();
-    assert_eq!(materialized_view.enable_refresh, Some(true));
-    assert_eq!(materialized_view.refresh_interval_ms, Some(1_800_000));
-    assert_eq!(
-        table
-            .encryption_configuration
-            .and_then(|configuration| configuration.kms_key_name)
-            .as_deref(),
-        Some("projects/p/cryptoKeys/k")
-    );
     assert_eq!(
         table
             .table_constraints
@@ -81,8 +44,6 @@ fn a_table_decodes_every_field_the_driver_reports() {
             .map(|key| key.columns),
         Some(vec!["id".to_owned()])
     );
-    assert_eq!(table.max_staleness, "0-0 0 8:0:0");
-    assert_eq!(table.expiration_time, Some(1_767_225_600_000));
     assert_eq!(table.last_modified_time, 1_756_382_400_123);
     assert_eq!(table.num_rows, Some(42));
     assert_eq!(table.num_bytes, Some(1_024));

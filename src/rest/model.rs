@@ -64,7 +64,7 @@ messages! {
     pub(crate) struct TableSchema {
         #[serde(skip_serializing_if = "Vec::is_empty")]
         "fields" => fields: Vec<TableFieldSchema>,
-        ..other
+        ..#[serde(flatten)] other
     }
 
     /// One column of a table schema, at any nesting depth.
@@ -113,7 +113,7 @@ messages! {
         /// (`build_columns`, `src/connection/objects.rs`); its shape is never inspected.
         #[serde(skip_serializing_if = "Option::is_none")]
         "generatedColumn" => generated_column: Option<JsonValue>,
-        ..other
+        ..#[serde(flatten)] other
     }
 
     /// The element type of a `RANGE` column: `DATE`, `DATETIME` or `TIMESTAMP`.
@@ -276,101 +276,6 @@ impl JobStatus {
 }
 
 messages! {
-    /// The clustering columns of a table, in order.
-    #[derive(Debug, Default)]
-    pub(crate) struct Clustering {
-        "fields" => fields: Vec<String>,
-    }
-
-    /// A table's ingestion-time or column-based time partitioning.
-    #[derive(Debug, Default)]
-    pub(crate) struct TimePartitioning {
-        /// The partition granularity: `HOUR`, `DAY`, `MONTH` or `YEAR`.
-        "type" => r#type: String,
-        /// The partitioning column, absent for ingestion-time partitioning.
-        "field" => field: Option<String>,
-        /// How long a partition is kept, in milliseconds, absent when partitions never expire.
-        "expirationMs" => expiration_ms: Option<u64>,
-    }
-
-    /// A table's integer-range partitioning.
-    #[derive(Debug, Default)]
-    pub(crate) struct RangePartitioning {
-        "field" => field: String,
-        "range" => range: Option<PartitionRange>,
-    }
-
-    /// The bounds and width of an integer-range partitioning.
-    ///
-    /// BigQuery sends all three as `int64` strings, which the driver reports verbatim.
-    #[derive(Debug, Default)]
-    pub(crate) struct PartitionRange {
-        /// The inclusive lower bound.
-        "start" => start: String,
-        /// The exclusive upper bound.
-        "end" => end: String,
-        "interval" => interval: String,
-    }
-
-    /// A table's customer-managed encryption key.
-    #[derive(Debug, Default)]
-    pub(crate) struct EncryptionConfiguration {
-        "kmsKeyName" => kms_key_name: Option<String>,
-    }
-
-    /// The refresh settings of a materialized view.
-    #[derive(Debug, Default)]
-    pub(crate) struct MaterializedViewDefinition {
-        "query" => query: String,
-        "enableRefresh" => enable_refresh: Option<bool>,
-        /// The automatic refresh interval, in milliseconds.
-        "refreshIntervalMs" => refresh_interval_ms: Option<u64>,
-        /// Whether the definition may be one BigQuery cannot refresh incrementally.
-        "allowNonIncrementalDefinition" => allow_non_incremental_definition: Option<bool>,
-    }
-
-    /// The definition of a logical view.
-    #[derive(Debug, Default)]
-    pub(crate) struct ViewDefinition {
-        "query" => query: String,
-        /// Whether the query is legacy SQL. Reported, not acted on: it tells a caller why a visible
-        /// view cannot be read through this GoogleSQL-only driver.
-        "useLegacySql" => use_legacy_sql: Option<bool>,
-    }
-
-    /// Where an external table's data lives and how BigQuery reads it.
-    #[derive(Debug, Default)]
-    pub(crate) struct ExternalDataConfiguration {
-        /// The data format, such as `CSV`, `PARQUET` or `GOOGLE_SHEETS`.
-        "sourceFormat" => source_format: String,
-        "sourceUris" => source_uris: Vec<String>,
-        /// Whether BigQuery infers the schema from the data. Spelled `autodetect` on the wire.
-        "autodetect" => auto_detect: Option<bool>,
-        /// The compression of the source data, such as `GZIP`.
-        "compression" => compression: String,
-        /// Whether rows with extra values are read rather than rejected.
-        "ignoreUnknownValues" => ignore_unknown_values: Option<bool>,
-        /// How many bad records a scan tolerates before it fails.
-        "maxBadRecords" => max_bad_records: Option<i64>,
-        "hivePartitioningOptions" => hive_partitioning_options: Option<HivePartitioningOptions>,
-        /// The types a source decimal may be read as, in preference order.
-        "decimalTargetTypes" => decimal_target_types: Vec<String>,
-        "connectionId" => connection_id: String,
-        /// The file whose schema describes the whole source, for self-describing formats.
-        "referenceFileSchemaUri" => reference_file_schema_uri: String,
-        /// How long BigQuery may serve cached metadata for the source: `AUTOMATIC` or `MANUAL`.
-        "metadataCacheMode" => metadata_cache_mode: String,
-    }
-
-    /// How an external table's source URIs encode its partition columns.
-    #[derive(Debug, Default)]
-    pub(crate) struct HivePartitioningOptions {
-        /// How the partition keys are detected: `AUTO`, `STRINGS` or `CUSTOM`.
-        "mode" => mode: String,
-        "sourceUriPrefix" => source_uri_prefix: String,
-        "requirePartitionFilter" => require_partition_filter: Option<bool>,
-    }
-
     /// A table's declared key constraints. BigQuery does not enforce them; it reports them.
     #[derive(Debug, Default)]
     pub(crate) struct TableConstraints {

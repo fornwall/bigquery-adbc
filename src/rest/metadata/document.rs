@@ -1,39 +1,21 @@
 //! The table, dataset and listing documents BigQuery answers with. The types nested in them are in
 //! [`crate::rest::model`].
 
-use std::collections::BTreeMap;
-
 use serde_json::value::RawValue;
 
 use crate::rest::json::messages;
-use crate::rest::model::{
-    Clustering, DatasetReference, EncryptionConfiguration, ExternalDataConfiguration, MaterializedViewDefinition,
-    RangePartitioning, TableConstraints, TableReference, TableSchema, TimePartitioning, ViewDefinition,
-};
+use crate::rest::model::{DatasetReference, TableConstraints, TableReference, TableSchema};
 
 messages! {
-    /// The `tables.get` fields the driver reads, and only those.
+    /// The `tables.get` fields the driver asks for.
     #[derive(Debug, Default)]
     pub(crate) struct Table {
         /// The dataset and table IDs BigQuery resolved the requested names to.
         "tableReference" => table_reference: Option<TableReference>,
         /// BigQuery's own name for the object kind: `TABLE`, `VIEW`, `MATERIALIZED_VIEW`, ...
         "type" => table_type: String,
-        "description" => description: String,
-        "labels" => labels: BTreeMap<String, String>,
-        "resourceTags" => resource_tags: BTreeMap<String, String>,
-        "clustering" => clustering: Option<Clustering>,
         "schema" => schema: Option<TableSchema>,
-        "timePartitioning" => time_partitioning: Option<TimePartitioning>,
-        "rangePartitioning" => range_partitioning: Option<RangePartitioning>,
-        "requirePartitionFilter" => require_partition_filter: Option<bool>,
-        "view" => view: Option<ViewDefinition>,
-        "materializedView" => materialized_view: Option<MaterializedViewDefinition>,
-        "externalDataConfiguration" => external_data_configuration: Option<ExternalDataConfiguration>,
-        "encryptionConfiguration" => encryption_configuration: Option<EncryptionConfiguration>,
         "tableConstraints" => table_constraints: Option<TableConstraints>,
-        "maxStaleness" => max_staleness: String,
-        "expirationTime" => expiration_time: Option<i64>,
         "lastModifiedTime" => last_modified_time: u64,
         "numRows" => num_rows: Option<u64>,
         "streamingBuffer" => streaming_buffer: StreamingBuffer,
@@ -46,6 +28,8 @@ messages! {
         "numTotalPhysicalBytes" => num_total_physical_bytes: Option<i64>,
         "numTimeTravelPhysicalBytes" => num_time_travel_physical_bytes: Option<i64>,
         "numPartitions" => num_partitions: Option<i64>,
+        // The rest is the configuration, which only `get_table_schema` asks for.
+        ..configuration
     }
 
     /// Rows that `numRows` does not include yet.

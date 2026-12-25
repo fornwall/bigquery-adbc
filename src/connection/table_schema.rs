@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use adbc_core::error::Result;
 use arrow_schema::Metadata;
+use serde_json::Value as JsonValue;
 
 use super::BigQueryConnection;
 use super::table_metadata::reported_table_type;
@@ -13,107 +14,84 @@ use crate::identifiers::{ProjectIdentifier, is_dot_segment};
 use crate::rest::metadata::{Table, TableId};
 use crate::types::temporal::format_epoch_millis;
 
-/// A table's configuration under the keys dbt 2.0 reads. Missing values are omitted except `Type`,
-/// which dbt 2.0 requires.
-///
-/// Moves text from the response, including potentially large view definitions.
+/// The metadata keys that dbt 2.0 reads beside `Type`, and the paths of their values in `tables.get`.
+/// Types for the objects on these paths would add 15 KB to the library.
+#[rustfmt::skip]
+const CONFIGURATION: [(&str, &str); 34] = [
+    ("Description", "description"),
+    ("ViewQuery", "view.query"),
+    // Tells why a view cannot be read: this driver runs GoogleSQL only.
+    ("UseLegacySQL", "view.useLegacySql"),
+    ("Labels", "labels"),
+    ("ResourceTags", "resourceTags"),
+    ("Clustering.Fields", "clustering.fields"),
+    ("TimePartitioning.Type", "timePartitioning.type"),
+    ("TimePartitioning.Field", "timePartitioning.field"),
+    ("TimePartitioning.Expiration", "timePartitioning.expirationMs"),
+    ("RangePartitioning.Field", "rangePartitioning.field"),
+    ("RangePartitioning.Range.Start", "rangePartitioning.range.start"),
+    ("RangePartitioning.Range.End", "rangePartitioning.range.end"),
+    ("RangePartitioning.Range.Interval", "rangePartitioning.range.interval"),
+    // Governs time and range partitioning alike.
+    ("RequirePartitionFilter", "requirePartitionFilter"),
+    ("ExpirationTime", "expirationTime"),
+    ("ExternalDataConfig.SourceFormat", "externalDataConfiguration.sourceFormat"),
+    ("ExternalDataConfig.Compression", "externalDataConfiguration.compression"),
+    ("ExternalDataConfig.ConnectionID", "externalDataConfiguration.connectionId"),
+    ("ExternalDataConfig.ReferenceFileSchemaURI", "externalDataConfiguration.referenceFileSchemaUri"),
+    ("ExternalDataConfig.MetadataCacheMode", "externalDataConfiguration.metadataCacheMode"),
+    ("ExternalDataConfig.SourceURIs", "externalDataConfiguration.sourceUris"),
+    ("ExternalDataConfig.DecimalTargetTypes", "externalDataConfiguration.decimalTargetTypes"),
+    ("ExternalDataConfig.AutoDetect", "externalDataConfiguration.autodetect"),
+    ("ExternalDataConfig.IgnoreUnknownValues", "externalDataConfiguration.ignoreUnknownValues"),
+    ("ExternalDataConfig.MaxBadRecords", "externalDataConfiguration.maxBadRecords"),
+    ("ExternalDataConfig.HivePartitioningOptions.Mode", "externalDataConfiguration.hivePartitioningOptions.mode"),
+    ("ExternalDataConfig.HivePartitioningOptions.SourceURIPrefix",
+        "externalDataConfiguration.hivePartitioningOptions.sourceUriPrefix"),
+    ("ExternalDataConfig.HivePartitioningOptions.RequirePartitionFilter",
+        "externalDataConfiguration.hivePartitioningOptions.requirePartitionFilter"),
+    ("EncryptionConfig.KMSKeyName", "encryptionConfiguration.kmsKeyName"),
+    ("MaterializedView.Query", "materializedView.query"),
+    ("MaterializedView.MaxStaleness", "maxStaleness"),
+    ("MaterializedView.EnableRefresh", "materializedView.enableRefresh"),
+    ("MaterializedView.AllowNonIncrementalDefinition", "materializedView.allowNonIncrementalDefinition"),
+    ("MaterializedView.RefreshInterval", "materializedView.refreshIntervalMs"),
+];
+
+/// A table's configuration under the keys dbt 2.0 reads. Missing and empty values are omitted, except
+/// `Type`, which dbt 2.0 requires.
 pub(super) fn table_schema_metadata(table: Table) -> Metadata {
-    // A table-level field that is published only for a materialized view.
-    let max_staleness = table.materialized_view.is_some().then_some(table.max_staleness);
-    let view = table.view.unwrap_or_default();
-    let materialized_view = table.materialized_view.unwrap_or_default();
-    let time = table.time_partitioning.unwrap_or_default();
-    let range_partitioning = table.range_partitioning.unwrap_or_default();
-    let range = range_partitioning.range.unwrap_or_default();
-    let external = table.external_data_configuration.unwrap_or_default();
-    let hive = external.hive_partitioning_options.unwrap_or_default();
-    let encryption = table.encryption_configuration.unwrap_or_default();
-    // dbt 2.0 parses this with an RFC 3339 parser, so the rendering must be exact.
-    let expiration_time = table.expiration_time.filter(|&milliseconds| milliseconds > 0);
-    let expiration_time = expiration_time.map(|milliseconds| format_epoch_millis(milliseconds, false));
     // The REST spelling, as dbt's fork of the Go driver reports.
     let table_type = reported_table_type(&table.table_type).replace(' ', "_");
-    let entries = [
-        ("Type", table_type),
-        ("Description", table.description),
-        ("ViewQuery", view.query),
-        ("UseLegacySQL", text(view.use_legacy_sql)),
-        ("Labels", json(&table.labels)),
-        ("ResourceTags", json(&table.resource_tags)),
-        ("Clustering.Fields", json(&table.clustering.unwrap_or_default().fields)),
-        ("TimePartitioning.Type", time.r#type),
-        ("TimePartitioning.Field", text(time.field)),
-        ("TimePartitioning.Expiration", duration(time.expiration_ms)),
-        ("RangePartitioning.Field", range_partitioning.field),
-        ("RangePartitioning.Range.Start", range.start),
-        ("RangePartitioning.Range.End", range.end),
-        ("RangePartitioning.Range.Interval", range.interval),
-        // Governs time and range partitioning alike.
-        ("RequirePartitionFilter", text(table.require_partition_filter)),
-        ("ExpirationTime", text(expiration_time)),
-        ("ExternalDataConfig.SourceFormat", external.source_format),
-        ("ExternalDataConfig.Compression", external.compression),
-        ("ExternalDataConfig.ConnectionID", external.connection_id),
-        (
-            "ExternalDataConfig.ReferenceFileSchemaURI",
-            external.reference_file_schema_uri,
-        ),
-        ("ExternalDataConfig.MetadataCacheMode", external.metadata_cache_mode),
-        ("ExternalDataConfig.SourceURIs", json(&external.source_uris)),
-        (
-            "ExternalDataConfig.DecimalTargetTypes",
-            json(&external.decimal_target_types),
-        ),
-        ("ExternalDataConfig.AutoDetect", text(external.auto_detect)),
-        (
-            "ExternalDataConfig.IgnoreUnknownValues",
-            text(external.ignore_unknown_values),
-        ),
-        ("ExternalDataConfig.MaxBadRecords", text(external.max_bad_records)),
-        ("ExternalDataConfig.HivePartitioningOptions.Mode", hive.mode),
-        (
-            "ExternalDataConfig.HivePartitioningOptions.SourceURIPrefix",
-            hive.source_uri_prefix,
-        ),
-        (
-            "ExternalDataConfig.HivePartitioningOptions.RequirePartitionFilter",
-            text(hive.require_partition_filter),
-        ),
-        ("EncryptionConfig.KMSKeyName", text(encryption.kms_key_name)),
-        ("MaterializedView.Query", materialized_view.query),
-        ("MaterializedView.MaxStaleness", text(max_staleness)),
-        ("MaterializedView.EnableRefresh", text(materialized_view.enable_refresh)),
-        (
-            "MaterializedView.AllowNonIncrementalDefinition",
-            text(materialized_view.allow_non_incremental_definition),
-        ),
-        (
-            "MaterializedView.RefreshInterval",
-            duration(materialized_view.refresh_interval_ms),
-        ),
-    ];
-    let given = entries.into_iter().filter(|(_, value)| !value.is_empty());
-    // Collecting them would add a sort of string pairs to the library.
-    given.fold(Metadata::new(), |metadata, (key, value)| metadata.with(key, value))
-}
-
-fn text(value: Option<impl ToString>) -> String {
-    value.map_or_default(|value| value.to_string())
-}
-
-/// A list in its significant order, or a map in key order; nothing if it is empty.
-fn json(value: &impl serde::Serialize) -> String {
-    let json = serde_json::to_string(value).expect("strings serialize to JSON");
-    if matches!(json.as_str(), "[]" | "{}") {
-        String::new()
-    } else {
-        json
+    let mut metadata = Metadata::new().with("Type", table_type);
+    let mut configuration = JsonValue::Object(table.configuration);
+    for &(key, path) in &CONFIGURATION {
+        let value = path
+            .split('.')
+            .try_fold(&mut configuration, |object, field| object.get_mut(field));
+        let text = match value.map(JsonValue::take) {
+            None | Some(JsonValue::Null) => continue,
+            Some(JsonValue::String(text)) => text,
+            Some(JsonValue::Array(list)) if list.is_empty() => continue,
+            Some(JsonValue::Object(map)) if map.is_empty() => continue,
+            // A list in its significant order, or a map in key order.
+            Some(value) => value.to_string(),
+        };
+        let milliseconds = || text.parse().ok().filter(|&milliseconds: &i64| milliseconds > 0);
+        let text = match key {
+            // Other tables can have one too, which is not published.
+            "MaterializedView.MaxStaleness" if configuration.get("materializedView").is_none() => None,
+            // dbt 2.0 parses this with an RFC 3339 parser, so the rendering must be exact.
+            "ExpirationTime" => milliseconds().map(|milliseconds| format_epoch_millis(milliseconds, false)),
+            "TimePartitioning.Expiration" | "MaterializedView.RefreshInterval" => milliseconds()
+                .map(|milliseconds| format_go_duration(Duration::from_millis(milliseconds.unsigned_abs()))),
+            _ => Some(text),
+        };
+        if let Some(text) = text.filter(|text| !text.is_empty()) {
+            metadata.insert(key, text);
+        }
     }
-}
-
-fn duration(milliseconds: Option<u64>) -> String {
-    let milliseconds = milliseconds.filter(|&milliseconds| milliseconds > 0);
-    text(milliseconds.map(|milliseconds| format_go_duration(Duration::from_millis(milliseconds))))
+    metadata
 }
 
 impl BigQueryConnection {

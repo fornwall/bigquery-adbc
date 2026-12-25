@@ -126,10 +126,11 @@ fn table_schema_metadata_has_the_keys_dbt_reads() {
             ]),
         ),
         (
-            json!({"rangePartitioning": {
-                "field": "bucket",
-                "range": {"start": "0", "end": "1000", "interval": "10"}
-            }}),
+            // Only a materialized view reports its staleness.
+            json!({
+                "rangePartitioning": {"field": "bucket", "range": {"start": "0", "end": "1000", "interval": "10"}},
+                "maxStaleness": "0-0 0 8:0:0"
+            }),
             Metadata::from([
                 ("Type", "TABLE"),
                 ("RangePartitioning.Field", "bucket"),
@@ -194,8 +195,18 @@ fn table_schema_metadata_has_the_keys_dbt_reads() {
             ]),
         ),
         (
-            json!({"type": "EXTERNAL", "externalDataConfiguration": {}}),
-            Metadata::from([("Type", "EXTERNAL")]),
+            // Empty and zero values are left out.
+            json!({
+                "type": "EXTERNAL",
+                "description": "{}",
+                "labels": {},
+                "clustering": {"fields": []},
+                "timePartitioning": {"type": "", "field": null, "expirationMs": "0"},
+                "expirationTime": "0",
+                "externalDataConfiguration": {},
+                "view": null
+            }),
+            Metadata::from([("Type", "EXTERNAL"), ("Description", "{}")]),
         ),
     ] {
         let table: Table = decode_message(table.to_string().as_bytes(), "the table").unwrap();
