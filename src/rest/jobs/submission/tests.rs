@@ -973,38 +973,25 @@ fn an_expired_query_is_not_sent_again() {
     }
 }
 
-/// A cancelled query is sent again only if it may have run, to learn its job.
+/// Nor is one that was cancelled, not even to learn its job: if the attempt without an answer never
+/// arrived, the replay would start the statement after the cancel.
 #[test]
-fn a_cancelled_query_is_replayed_only_to_name_its_job() {
-    let started = || (1, QUERIES, exists("Job p:EU.job-a"));
-    for (steps, recovered) in [
-        (vec![(1, QUERIES, limited())], false),
-        (
-            vec![(1, QUERIES, unavailable()), (1, QUERIES, limited()), started()],
-            true,
-        ),
-        (
-            vec![
-                (1, QUERIES, refused(403, "responseTooLarge", "exceeds max row limit")),
-                started(),
-            ],
-            true,
-        ),
+fn a_cancelled_query_is_not_sent_again() {
+    for answer in [
+        limited(),
+        unavailable(),
+        Lost,
+        refused(403, "responseTooLarge", "exceeds max row limit"),
     ] {
         let (submitting, submitted) = mpsc::channel::<Arc<Cancellation>>();
-        let script = Script::observed(steps, move |request| {
-            if request == 0 {
-                OperationCancelHandle(submitted.recv().unwrap()).try_cancel().unwrap();
-            }
+        let script = Script::observed(vec![(1, QUERIES, answer)], move |_| {
+            OperationCancelHandle(submitted.recv().unwrap()).try_cancel().unwrap();
         });
         let (runtime, client) = job_client(&script.endpoint);
         let (cancellation, operation) = operation_at(&runtime, &script.endpoint);
         submitting.send(cancellation).unwrap();
-        match runtime.block_on(client.query(&operation, "p", Bytes::from_static(b"{}"))) {
-            Ok(QueryAnswer::Replayed(job)) => assert!(recovered && job.job_id == "job-a", "{job:?}"),
-            Ok(answer) => panic!("unexpected {answer:?}"),
-            Err(failure) => assert!(!recovered && failure.status == Status::Cancelled, "{failure:?}"),
-        }
+        let answer = runtime.block_on(client.query(&operation, "p", Bytes::from_static(b"{}")));
+        assert_eq!(answer.unwrap_err().status, Status::Cancelled);
         script.played();
     }
 }

@@ -160,8 +160,9 @@ impl RestClient {
     /// kept its job, so it is replayed once to name that job, whose rows only Storage Read can
     /// return.
     ///
-    /// A cancel ends the attempts until one may have run the statement. Only a replay names the
-    /// job then, so the attempts continue, for a caller that uses [`Operation::submit`].
+    /// A cancel ends the attempts, except that one already sent runs to its answer, for a caller that
+    /// uses [`Operation::submit`]. If that answer is lost, the job keeps running: a replay would name
+    /// it, but would start the statement after the cancel if the lost attempt never arrived.
     pub(crate) async fn query(&self, operation: &Operation, project_id: &str, body: Bytes) -> Result<QueryAnswer> {
         let url = format!("{}/{}/queries", self.projects, escape_url_component(project_id));
         let request = Request::post_json(&url, body)
@@ -170,17 +171,15 @@ impl RestClient {
             .run_to_answer();
         let delays = self.timing.service;
         let mut answer = self.call(operation, &request, delays).await;
-        if let Err(failure) = &answer {
-            let too_large = failure_reason(&failure.error) == Some("responseTooLarge");
-            let cancelled = failure.rejection.is_none() && failure.error.status == Status::Cancelled;
-            if too_large || (cancelled && failure.unsettled) {
-                if !request.has_expired() {
-                    answer = self.call(&UNCANCELLABLE, &request, delays).await;
-                }
-                if let Err(failure) = &mut answer {
-                    failure.unsettled = true;
-                    failure.replayed = true;
-                }
+        if let Err(failure) = &answer
+            && failure_reason(&failure.error) == Some("responseTooLarge")
+        {
+            if !request.has_expired() {
+                answer = self.call(operation, &request, delays).await;
+            }
+            if let Err(failure) = &mut answer {
+                failure.unsettled = true;
+                failure.replayed = true;
             }
         }
         let failure = match answer {

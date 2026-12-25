@@ -16,7 +16,7 @@
 ## Known problems
 
 - [Cancelling](QUERIES.md#cancelling) a short query can come too late, and a job can go on after the
-  program has exited.
+  program has exited or the connection broke.
 - A row over 20 MiB can be read only with
   [Storage Read](QUERIES.md#when-storage-read-is-not-available).
 - [Table statistics](METADATA.md#statistics) trail writes, as BigQuery's metadata does.
