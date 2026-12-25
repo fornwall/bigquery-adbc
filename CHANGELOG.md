@@ -100,8 +100,8 @@ Release notes for bigquery-adbc. The project is experimental and releases may br
 - If Google's IAM API is unavailable, impersonation fails with `IO`, since it can work later. It used
   to fail with `UNAUTHENTICATED`.
 - An executable that supplies the token of an external account gets the environment variables that
-  Google specifies, and may leave a process behind. If it fails or takes too long, the query fails with
-  `UNAUTHENTICATED` and not `IO`, and does not run it again.
+  Google specifies, and may leave a process behind. If it fails or takes too long, the driver does not
+  run it again for the same query, which fails with `UNAUTHENTICATED` and not `IO`.
 - A file with the token of an external account may end with a newline.
 - Without credentials, and on a network where the metadata server of Google Cloud does not answer, the
   error comes after 10 seconds instead of 30.
