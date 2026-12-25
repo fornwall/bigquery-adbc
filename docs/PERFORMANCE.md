@@ -85,10 +85,10 @@ A closed database passes its HTTP connections on to the next one that the same d
 | Measurement | New connections | Reused connections |
 | --- | ---: | ---: |
 | User-mode instructions for each later database, against a local server | 15.3 million | 0.15 million |
-| Extra time of a later database's first `SELECT 1` over its second, on BigQuery with user ADC | 160 ms | 125 ms |
+| Extra time of a later database's first `SELECT 1` over its second, on BigQuery with user ADC | 148 ms | 76 ms |
 
 The first row is what 50 databases take beyond a single one, divided by 49. The first database takes
-17 million instructions. The second row is the median of four runs with eleven databases each. Both
+17 million instructions. The second row is the median of five runs with eleven databases each. Both
 were measured on Linux x86-64.
 
 To repeat the measurement without reuse, change `RestClient::new` in

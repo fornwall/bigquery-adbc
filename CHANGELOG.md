@@ -38,6 +38,8 @@ Release notes for bigquery-adbc. The project is experimental and releases may br
 - The library is 615 KB, or 12%, smaller on x86-64 Linux. The driver gets access tokens itself, without
   Google's library for Rust.
 - The access token of an open database that nobody uses is no longer renewed.
+- The first query of each further database in a process takes about 45 ms less with the credentials of
+  a user. Its token request uses a connection that is still open.
 
 ### Fixed
 
