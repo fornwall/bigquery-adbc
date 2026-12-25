@@ -11,7 +11,7 @@ use std::ops::Range;
 
 use adbc_core::error::{Error, Result};
 use arrow_array::cast::AsArray as _;
-use arrow_array::{Array, ArrayRef, OffsetSizeTrait, downcast_primitive_array};
+use arrow_array::{Array, ArrayRef, OffsetSizeTrait, downcast_dictionary_array, downcast_primitive_array};
 use arrow_buffer::{ArrowNativeType, Buffer};
 use arrow_schema::{DataType, Field, Fields, IntervalUnit, Metadata, TimeUnit};
 
@@ -149,6 +149,22 @@ pub(crate) fn list_entries(column: &dyn Array) -> Option<(&ArrayRef, Entries<'_>
         }
         _ => return None,
     })
+}
+
+/// Which of the values of a dictionary each row has that is not NULL.
+pub(crate) type Keys<'a> = Box<dyn Fn(usize) -> usize + 'a>;
+
+/// The values of a dictionary `column`, and which of them each row has.
+pub(crate) fn dictionary_keys(column: &dyn Array) -> Option<(&ArrayRef, Keys<'_>)> {
+    Some(downcast_dictionary_array!(
+        column => {
+            let keys: &[_] = column.keys().values();
+            #[expect(clippy::indexing_slicing, reason = "each row has a key, if only a hidden one")]
+            let key = move |row: usize| keys[row].as_usize();
+            (column.values(), Box::new(key))
+        },
+        _ => return None,
+    ))
 }
 
 /// The Arrow extension-type metadata keys defined by the Arrow specification.

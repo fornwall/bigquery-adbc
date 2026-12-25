@@ -8,10 +8,10 @@
 use std::ops::Range;
 
 use arrow_array::cast::AsArray as _;
-use arrow_array::{Array, ArrayRef, OffsetSizeTrait, RecordBatch, downcast_dictionary_array};
+use arrow_array::{Array, ArrayRef, OffsetSizeTrait, RecordBatch};
 use arrow_schema::{DataType, Fields, Schema};
 
-use crate::types::list_entries;
+use crate::types::{dictionary_keys, list_entries};
 
 /// The bytes that a range of a column's rows takes once normalized.
 type Size<'a> = Box<dyn Fn(Range<usize>) -> usize + 'a>;
@@ -100,18 +100,16 @@ fn size_of<'a>(column: &'a dyn Array, target: &'a DataType, limit: usize) -> Siz
             Box::new(move |rows| rows.len().saturating_mul(width))
         }
         (DataType::Struct(_), DataType::Struct(fields)) => size_of_all(column.as_struct().columns(), fields, limit),
-        (DataType::Dictionary(_, _), DataType::Utf8 | DataType::Binary | DataType::List(_) | DataType::Struct(_)) => {
+        (DataType::Dictionary(_, _), DataType::Utf8 | DataType::Binary | DataType::List(_) | DataType::Struct(_))
+            if let Some((values, key)) = dictionary_keys(column) =>
+        {
             let null = null_bytes(target, 1);
-            downcast_dictionary_array!(
-                column => {
-                    let value = size_of(column.values(), target, limit);
-                    Box::new(move |rows| {
-                        let sizes = rows.map(|row| column.key(row).map_or(null, |key| value(key..key + 1)));
-                        add_up(0, sizes, limit)
-                    })
-                },
-                _ => unreachable!("the column has a dictionary data type"),
-            )
+            let value = size_of(values, target, limit);
+            let size = move |key| value(key..key + 1);
+            Box::new(move |rows| {
+                let sizes = rows.map(|row| if column.is_valid(row) { size(key(row)) } else { null });
+                add_up(0, sizes, limit)
+            })
         }
         (source, DataType::List(item)) if let Some((values, entry)) = list_entries(column) => {
             let elements = size_of(values, item.data_type(), limit);

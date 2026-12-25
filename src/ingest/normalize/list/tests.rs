@@ -3,6 +3,7 @@ use arrow_array::{
     Date32Array, FixedSizeListArray, Int32Array, Int64Array, LargeListArray, LargeListViewArray, ListViewArray,
     NullArray, StructArray,
 };
+use arrow_buffer::OffsetBuffer;
 use arrow_schema::DataType;
 
 use super::super::tests::{CALENDAR, assert_refused, normalize, normalize_to};

@@ -23,6 +23,8 @@ Release notes for bigquery-adbc. The project is experimental and releases may br
   than `SELECT` statements.
 - Large results that are read one after another use the same Storage Read connection. This saves two
   round trips and about 15 million CPU instructions for each result.
+- Bulk ingest of dictionary columns, such as the categories of pandas, takes 2% to 28% fewer CPU
+  instructions.
 
 ### Fixed
 

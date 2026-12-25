@@ -111,8 +111,9 @@ These figures are from paired builds at the time of each choice.
   that `serde` derives for each type. That saved 123,264 bytes, and a page of `tables.list` takes a
   quarter of the instructions. Result rows have a [reader](../src/rows/rest.rs) of their own, which
   takes a quarter of the CPU cycles that `serde_json` does.
-- Arrow arrays are gathered with `arrow-data`, which does not have a copy of the code for each type,
-  as `arrow-select` does.
+- To unpack the dictionaries and lists of an ingest, the driver
+  [copies rows](../src/ingest/normalize/gather.rs) itself. `MutableArrayData` from `arrow-data` would
+  add 59,936 bytes and need more instructions. `arrow-select` has a copy of its code for each type.
 - Trait objects keep generic code from being compiled for every caller: `DriverRuntime::block_on`
   (101,792 bytes), the entry points of the C interface (16,640) and spawned tasks (34,240).
 - aws-lc-rs provides TLS because it has a post-quantum key exchange. Before the options above, it

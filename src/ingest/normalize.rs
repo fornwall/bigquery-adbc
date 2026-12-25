@@ -14,12 +14,14 @@ use arrow_buffer::NullBuffer;
 use arrow_schema::{ArrowError, DataType, Field, Fields, SchemaRef};
 
 use crate::error::invalid_data;
-use crate::types::cast::cast_array;
-use crate::types::range_metadata;
+use crate::types::{dictionary_keys, range_metadata};
 
 mod decimal;
+mod gather;
 mod list;
 mod values;
+
+use gather::Rows;
 
 /// Why a batch cannot be written. The field and row are filled in on the way out, so that valid
 /// columns need not keep track of them.
@@ -116,8 +118,10 @@ fn normalize_column(column: &ArrayRef, field: &Field, hidden: Option<&NullBuffer
         // The table settled the type of an all-NULL column. Its NULLs are normalized like any
         // others: a NULL list becomes an empty array.
         (DataType::Null, target) => normalize_column(&new_null_array(target, column.len()), field, None),
-        (DataType::Dictionary(_, value_type), _) => {
-            normalize_column(&cast_array(&masked(column, hidden)?, value_type)?, field, None)
+        (DataType::Dictionary(..), _) if let Some((values, key)) = dictionary_keys(column) => {
+            let nulls = NullBuffer::union(column.nulls(), hidden);
+            let rows = Rows::new(column.len(), nulls.as_ref(), key);
+            normalize_column(&rows.gather(values)?, field, None)
         }
         (DataType::Struct(_), DataType::Struct(fields)) => {
             let array = column.as_struct();

@@ -14,7 +14,7 @@ use crate::rest::model::{QueryParameterType, QueryParameterValue, RangeValue};
 use crate::types::cast::cast_array;
 use crate::types::decimal::spans_full_physical_domain;
 use crate::types::temporal::{MICROSECONDS_PER_DAY, civil_from_days, interval_holds};
-use crate::types::{canonical_scalar_data_type, list_entries, timestamp_is_zoned, values_buffer};
+use crate::types::{canonical_scalar_data_type, dictionary_keys, list_entries, timestamp_is_zoned, values_buffer};
 
 /// The error follows the name of the parameter: the path to a value inside it, if it is nested, and
 /// what is wrong with that value, which the error must not contain.
@@ -42,11 +42,11 @@ pub(super) fn parameter_value(
     if array.is_null(row) || array.data_type().is_null() {
         return Ok(QueryParameterValue::default());
     }
+    if let Some((values, key)) = dictionary_keys(array) {
+        return parameter_value(parameter_type, values, key(row));
+    }
     let Some((values, entry)) = list_entries(array) else {
         return match array.data_type() {
-            DataType::Dictionary(_, value_type) => {
-                parameter_value(parameter_type, &cast(&array.slice(row, 1), value_type)?, 0)
-            }
             DataType::Struct(_) => struct_value(parameter_type, array, row),
             _ => scalar_value(array, row).map(text),
         };

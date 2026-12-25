@@ -9,20 +9,18 @@ use std::sync::Arc;
 use arrow_array::builder::GenericByteBuilder;
 use arrow_array::cast::AsArray;
 use arrow_array::types::{
-    ArrowDictionaryKeyType, BinaryType, BinaryViewType, ByteArrayType, ByteViewType, Date32Type, Date64Type,
-    Decimal128Type, Decimal256Type, DecimalType, Float16Type, Float32Type, Float64Type, Int8Type, Int16Type, Int32Type,
-    Int64Type, IntervalDayTimeType, IntervalMonthDayNanoType, IntervalYearMonthType, LargeBinaryType, LargeUtf8Type,
-    StringViewType, Time32MillisecondType, Time32SecondType, Time64MicrosecondType, Time64NanosecondType,
-    TimestampMicrosecondType, TimestampMillisecondType, TimestampNanosecondType, TimestampSecondType, UInt8Type,
-    UInt16Type, UInt32Type, Utf8Type,
+    BinaryType, BinaryViewType, ByteArrayType, ByteViewType, Date32Type, Date64Type, Decimal128Type, Decimal256Type,
+    DecimalType, Float16Type, Float32Type, Float64Type, Int8Type, Int16Type, Int32Type, Int64Type, IntervalDayTimeType,
+    IntervalMonthDayNanoType, IntervalYearMonthType, LargeBinaryType, LargeUtf8Type, StringViewType,
+    Time32MillisecondType, Time32SecondType, Time64MicrosecondType, Time64NanosecondType, TimestampMicrosecondType,
+    TimestampMillisecondType, TimestampNanosecondType, TimestampSecondType, UInt8Type, UInt16Type, UInt32Type,
+    Utf8Type,
 };
 use arrow_array::{
     Array, ArrayRef, ArrowNativeTypeOp, ArrowPrimitiveType, BinaryArray, FixedSizeBinaryArray, GenericByteArray,
-    GenericByteViewArray, PrimitiveArray, downcast_dictionary_array, make_array,
+    GenericByteViewArray, PrimitiveArray,
 };
-use arrow_buffer::{ArrowNativeType, Buffer, IntervalMonthDayNano, MutableBuffer, NullBuffer, OffsetBuffer};
-use arrow_data::ArrayData;
-use arrow_data::transform::MutableArrayData;
+use arrow_buffer::{ArrowNativeType, IntervalMonthDayNano, OffsetBuffer};
 use arrow_schema::{DataType, IntervalUnit, TimeUnit};
 
 use crate::types::temporal::MILLISECONDS_PER_DAY;
@@ -36,9 +34,6 @@ pub(crate) fn cast_array(column: &ArrayRef, data_type: &DataType) -> CastResult 
         return Ok(column.clone());
     }
     Ok(match (column.data_type(), data_type) {
-        (DataType::Dictionary(_, _), _) => {
-            return cast_array(&unpack_dictionary(column)?, data_type);
-        }
         // Integers and floats whose whole domain fits the target, so no value can be rejected.
         (DataType::Int8, DataType::Int64) => unary::<Int8Type, Int64Type>(column, i64::from),
         (DataType::Int16, DataType::Int64) => unary::<Int16Type, Int64Type>(column, i64::from),
@@ -107,125 +102,6 @@ fn unsupported() -> String {
 #[cold]
 fn out_of_range() -> String {
     "value is out of range".to_owned()
-}
-
-/// Materializes a dictionary as its value type, the shape the Storage Write API expects.
-///
-/// This is `arrow_select::take::take(values, keys)`, without linking its kernels for each type.
-fn unpack_dictionary(column: &ArrayRef) -> CastResult {
-    downcast_dictionary_array!(
-        column => expand_dictionary(column.values(), column.keys()),
-        _ => Err(unsupported()),
-    )
-}
-
-/// The index of a NULL row, among those of the values that a gather copies.
-const NULL_ROW: usize = usize::MAX;
-
-/// The average run from which a type-erased `MutableArrayData` extend for each run is faster than
-/// copying the values one at a time.
-const MIN_RUN_ROWS: usize = 8;
-
-/// Only reading the keys is generic, so each gather is compiled once.
-fn expand_dictionary<K: ArrowDictionaryKeyType>(values: &ArrayRef, keys: &PrimitiveArray<K>) -> CastResult {
-    let indices = keys.values().iter().map(|key| key.to_usize().unwrap_or(NULL_ROW));
-    gather(values, indices.collect(), keys.nulls())
-}
-
-/// Splits indices into runs that ascend by one and runs of [`NULL_ROW`].
-fn runs(indices: &[usize]) -> impl Iterator<Item = &[usize]> {
-    indices.chunk_by(|&index, &next| next == if index == NULL_ROW { NULL_ROW } else { index + 1 })
-}
-
-fn gather(values: &ArrayRef, mut indices: Vec<usize>, nulls: Option<&NullBuffer>) -> CastResult {
-    for (row, index) in indices.iter_mut().enumerate() {
-        if nulls.is_some_and(|nulls| nulls.is_null(row)) {
-            *index = NULL_ROW;
-        } else if *index >= values.len() {
-            return Err("a dictionary key is out of bounds".to_owned());
-        }
-    }
-    let run_count = runs(&indices).count();
-    // One run is a slice, which shares its buffers.
-    if let Some(&first) = indices.first()
-        && first != NULL_ROW
-        && run_count == 1
-    {
-        return Ok(values.slice(first, indices.len()));
-    }
-    let scattered = run_count * MIN_RUN_ROWS > indices.len();
-    match values.data_type() {
-        DataType::Utf8 => gather_bytes::<Utf8Type>(values, &indices, scattered),
-        DataType::LargeUtf8 => gather_bytes::<LargeUtf8Type>(values, &indices, scattered),
-        DataType::Binary => gather_bytes::<BinaryType>(values, &indices, scattered),
-        DataType::LargeBinary => gather_bytes::<LargeBinaryType>(values, &indices, scattered),
-        data_type => match data_type.primitive_width() {
-            Some(width) if scattered => gather_fixed_width(&values.to_data(), &indices, width),
-            _ => gather_runs(values, &indices),
-        },
-    }
-}
-
-fn gather_runs(values: &ArrayRef, indices: &[usize]) -> CastResult {
-    let values = values.to_data();
-    let mut gathered = MutableArrayData::new(vec![&values], indices.contains(&NULL_ROW), indices.len());
-    for run in runs(indices) {
-        match run.first() {
-            Some(&first) if first != NULL_ROW => gathered.try_extend(0, first, first + run.len()),
-            _ => gathered.try_extend_nulls(run.len()),
-        }
-        .map_err(|source| format!("failed to expand the dictionary: {source}"))?;
-    }
-    Ok(make_array(gathered.freeze()))
-}
-
-/// Gathers strings or binary values, refusing more bytes than their offsets can address before
-/// copying any.
-fn gather_bytes<T: ByteArrayType>(values: &ArrayRef, indices: &[usize], scattered: bool) -> CastResult {
-    let array = values.as_bytes::<T>();
-    let length = indices
-        .iter()
-        .filter(|&&index| index != NULL_ROW)
-        .map(|&index| array.value_length(index).as_usize())
-        .sum::<usize>();
-    if T::Offset::from_usize(length).is_none() {
-        return Err(format!(
-            "{length} bytes of expanded dictionary values do not fit {}-bit offsets",
-            size_of::<T::Offset>() * 8
-        ));
-    }
-    if !scattered {
-        return gather_runs(values, indices);
-    }
-    let mut gathered = GenericByteBuilder::<T>::with_capacity(indices.len(), length);
-    for &index in indices {
-        if index == NULL_ROW || array.is_null(index) {
-            gathered.append_null();
-        } else {
-            gathered.append_value(array.value(index));
-        }
-    }
-    Ok(Arc::new(gathered.finish()))
-}
-
-/// Gathers primitive values, whose layout only depends on their `width` in bytes.
-fn gather_fixed_width(values: &ArrayData, indices: &[usize], width: usize) -> CastResult {
-    let source = values.buffers().first().map_or(&[][..], Buffer::as_slice);
-    let mut gathered = MutableBuffer::from_len_zeroed(indices.len() * width);
-    for (value, &index) in gathered.chunks_exact_mut(width).zip(indices) {
-        if index != NULL_ROW {
-            let start = (values.offset() + index) * width;
-            value.copy_from_slice(source.get(start..start + width).ok_or_else(out_of_range)?);
-        }
-    }
-    let valid = NullBuffer::from_iter(indices.iter().map(|&index| index != NULL_ROW && values.is_valid(index)));
-    ArrayData::builder(values.data_type().clone())
-        .len(indices.len())
-        .add_buffer(gathered.into())
-        .nulls(Some(valid).filter(|nulls| nulls.null_count() > 0))
-        .build()
-        .map(make_array)
-        .map_err(|source| format!("failed to expand the dictionary: {source}"))
 }
 
 /// Rebases 64-bit offsets onto the values they address, so that they fit 32 bits whenever those

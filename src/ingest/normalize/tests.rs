@@ -3,12 +3,15 @@ use std::sync::Arc;
 
 use adbc_core::error::{Result, Status};
 use arrow_array::cast::AsArray;
-use arrow_array::types::{Date32Type, Int8Type, Int64Type};
-use arrow_array::{
-    Array, ArrayRef, Date32Array, Date64Array, DictionaryArray, Int8Array, Int64Array, ListArray, RecordBatch,
-    StringArray, StructArray,
+use arrow_array::types::{
+    ArrowDictionaryKeyType, Date32Type, Int8Type, Int16Type, Int32Type, Int64Type, UInt8Type, UInt16Type, UInt32Type,
+    UInt64Type,
 };
-use arrow_buffer::NullBuffer;
+use arrow_array::{
+    Array, ArrayRef, Date32Array, Date64Array, DictionaryArray, Int8Array, Int64Array, ListArray, PrimitiveArray,
+    RecordBatch, StringArray, StructArray,
+};
+use arrow_buffer::{ArrowNativeType, NullBuffer};
 use arrow_schema::{DataType, Field, Schema};
 
 use super::normalize_rows;
@@ -165,9 +168,23 @@ fn a_different_number_of_fields_is_refused() {
 
 #[test]
 fn a_dictionary_is_unpacked() {
-    let categories: DictionaryArray<Int8Type> = vec![Some("first"), None].into_iter().collect();
-    let expected = StringArray::from(vec![Some("first"), None]);
-    assert_eq!(normalize(Arc::new(categories)).unwrap().as_ref(), &expected);
+    fn unpacks<K: ArrowDictionaryKeyType>() {
+        // A key behind a NULL can be anything.
+        let keys = [1, 100, 0, 2].map(K::Native::usize_as).to_vec();
+        let keys = PrimitiveArray::<K>::new(keys.into(), Some(vec![true, false, true, true].into()));
+        let values = Int8Array::from(vec![Some(-1), Some(7), None]);
+        let normalized = normalize(Arc::new(DictionaryArray::new(keys, Arc::new(values)))).unwrap();
+        let expected = Int64Array::from(vec![Some(7), None, Some(-1), None]);
+        assert_eq!(normalized.as_ref(), &expected, "keys of type {}", K::DATA_TYPE);
+    }
+    unpacks::<Int8Type>();
+    unpacks::<Int16Type>();
+    unpacks::<Int32Type>();
+    unpacks::<Int64Type>();
+    unpacks::<UInt8Type>();
+    unpacks::<UInt16Type>();
+    unpacks::<UInt32Type>();
+    unpacks::<UInt64Type>();
 
     let lists = ListArray::from_iter_primitive::<Int64Type, _, _>([Some(vec![Some(1)]), None]);
     let keys = Int8Array::from(vec![1, 0]);

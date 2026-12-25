@@ -1,13 +1,11 @@
-use arrow_array::types::UInt64Type;
 use arrow_array::{
-    BinaryViewArray, Date32Array, Date64Array, Decimal128Array, Decimal256Array, DictionaryArray, Float16Array,
-    Float32Array, Float64Array, Int8Array, Int32Array, Int64Array, IntervalDayTimeArray, IntervalMonthDayNanoArray,
-    IntervalYearMonthArray, LargeBinaryArray, LargeStringArray, ListArray, StringArray, StringViewArray,
-    Time32MillisecondArray, Time32SecondArray, Time64MicrosecondArray, Time64NanosecondArray,
-    TimestampMicrosecondArray, TimestampMillisecondArray, TimestampNanosecondArray, TimestampSecondArray, UInt64Array,
+    BinaryViewArray, Date32Array, Date64Array, Decimal128Array, Decimal256Array, Float16Array, Float32Array,
+    Float64Array, Int64Array, IntervalDayTimeArray, IntervalMonthDayNanoArray, IntervalYearMonthArray,
+    LargeBinaryArray, LargeStringArray, StringArray, StringViewArray, Time32MillisecondArray, Time32SecondArray,
+    Time64MicrosecondArray, Time64NanosecondArray, TimestampMicrosecondArray, TimestampMillisecondArray,
+    TimestampNanosecondArray, TimestampSecondArray, UInt64Array,
 };
-use arrow_buffer::{IntervalDayTime, i256};
-use arrow_select::take::take;
+use arrow_buffer::{IntervalDayTime, NullBuffer, i256};
 
 use super::*;
 use crate::test_support::arrow::{decimal_array, typed};
@@ -133,14 +131,6 @@ fn values_convert_to_the_canonical_type() {
                 month_day_nano(0, 2, -3_000_000),
                 None,
             ])),
-        ),
-        // The values of a dictionary are cast after it is expanded.
-        (
-            col(DictionaryArray::<Int32Type>::new(
-                Int32Array::from(vec![Some(0), None]),
-                col(Int8Array::from(vec![7])),
-            )),
-            col(Int64Array::from(vec![Some(7), None])),
         ),
     ];
     for (column, expected) in cases {
@@ -268,157 +258,4 @@ fn decimals_widen_in_type_and_scale() {
     let widened = cast(decimal_array(garbage, 10, 2), &DataType::Decimal128(38, 9));
     let widened = typed::<Decimal128Array>(&widened);
     assert_eq!((widened.value(0), widened.is_null(1)), (1_230_000_000, true));
-}
-
-#[test]
-fn dictionary_expansion_matches_arrow_select_take() {
-    // One representative per value layout the gathers must copy correctly: each byte type, with
-    // values sliced away from their buffers' start, primitives, decimals with parameters, zoned
-    // timestamps, lists.
-    let value_arrays: Vec<ArrayRef> = vec![
-        Arc::new(StringArray::from(vec![Some("skipped"), Some("a"), None, Some("bcd")]).slice(1, 3)),
-        Arc::new(LargeStringArray::from(vec![Some("a"), None, Some("bcd")])),
-        Arc::new(LargeBinaryArray::from_opt_vec(vec![
-            Some(b"ab".as_slice()),
-            None,
-            Some(b""),
-        ])),
-        Arc::new(Int64Array::from(vec![Some(9), Some(1), None, Some(i64::MAX)]).slice(1, 3)),
-        Arc::new(BinaryArray::from_opt_vec(vec![
-            Some(b"ab".as_slice()),
-            None,
-            Some(b"c"),
-        ])),
-        decimal_array(Decimal128Array::from(vec![Some(1), None, Some(-2)]), 38, 9),
-        Arc::new(TimestampMicrosecondArray::from(vec![Some(1), None, Some(-1)]).with_timezone("UTC".to_string())),
-        Arc::new(ListArray::from_iter_primitive::<Int64Type, _, _>(vec![
-            Some(vec![Some(1), Some(2)]),
-            None,
-            Some(vec![]),
-        ])),
-    ];
-    let keys = Int32Array::from(vec![
-        Some(2),
-        None,
-        Some(0),
-        Some(1),
-        Some(2),
-        None,
-        None,
-        Some(2),
-        Some(0),
-    ]);
-    for values in value_arrays {
-        let dictionary = DictionaryArray::new(keys.clone(), values.clone());
-        let expanded = cast(dictionary.clone(), values.data_type());
-        let expected = take(values.as_ref(), &keys, None).unwrap();
-        assert_eq!(expanded.as_ref(), expected.as_ref(), "{}", values.data_type());
-
-        // A sliced dictionary gathers through its logical key window.
-        let sliced = dictionary.slice(1, 3);
-        let expanded = cast(sliced, values.data_type());
-        let expected = take(values.as_ref(), &keys.slice(1, 3), None).unwrap();
-        assert_eq!(expanded.as_ref(), expected.as_ref(), "sliced {}", values.data_type());
-    }
-
-    // The narrowest signed keys and the widest unsigned ones.
-    let values: ArrayRef = Arc::new(StringArray::from(vec!["a", "b"]));
-    let keys = vec![Some(1), None, Some(0)];
-    let narrow = DictionaryArray::<Int8Type>::new(keys.into(), values.clone());
-    let wide = DictionaryArray::<UInt64Type>::new(vec![Some(1), None, Some(0)].into(), values);
-    let expected = StringArray::from(vec![Some("b"), None, Some("a")]);
-    assert_casts(&col(narrow), &expected);
-    assert_casts(&col(wide), &expected);
-}
-
-#[test]
-fn contiguous_dictionary_keys_reuse_buffers() {
-    let values: ArrayRef = Arc::new(StringArray::from(vec![
-        Some("outside"),
-        Some("first"),
-        None,
-        Some("last"),
-        Some("outside"),
-    ]));
-    let dictionary = DictionaryArray::<Int32Type>::new(Int32Array::from(vec![4, 1, 2, 3, 0]), values.clone());
-    let expanded = cast(dictionary.slice(1, 3), &DataType::Utf8);
-    assert_eq!(expanded.as_ref(), values.slice(1, 3).as_ref());
-    assert_eq!(
-        typed::<StringArray>(&expanded).value_data().as_ptr(),
-        typed::<StringArray>(&values).value_data().as_ptr(),
-    );
-
-    let empty = expand_dictionary(&values, &Int32Array::from(Vec::<i32>::new())).unwrap();
-    assert_eq!(empty.as_ref(), values.slice(0, 0).as_ref());
-}
-
-#[test]
-fn dictionary_runs_match_arrow_take() {
-    // Five values make ascending key runs too short for `MutableArrayData`, so they are copied row
-    // by row; sixty-four make them long enough for it. A NULL value inside a run ends it.
-    let text = |count: usize| -> ArrayRef {
-        Arc::new(StringArray::from_iter(
-            (0..count).map(|index| (index % 7 != 1).then(|| format!("value {index}"))),
-        ))
-    };
-    let numbers = |count: usize| -> ArrayRef {
-        Arc::new(Int64Array::from_iter(
-            (0..count).map(|index| (index % 7 != 1).then(|| i64::try_from(index).unwrap())),
-        ))
-    };
-    let valid: [fn(usize) -> bool; 4] = [|_| true, |_| false, |row| row % 32 < 28, |row| row % 2 == 0];
-    for values in [text(5), numbers(5), text(64), numbers(64)] {
-        for valid in valid {
-            // An invalid key behind a NULL is never read.
-            let keys = Int32Array::new(
-                (0..160)
-                    .map(|row| {
-                        if valid(row) {
-                            i32::try_from(row % values.len()).unwrap()
-                        } else {
-                            -1
-                        }
-                    })
-                    .collect(),
-                Some(NullBuffer::from_iter((0..160).map(valid))),
-            );
-            for start in [0, 1, 7, 8, 31, 63, 64] {
-                for length in [0, 1, 3, 32, 65] {
-                    let keys = keys.slice(start, length);
-                    let expanded = expand_dictionary(&values, &keys).unwrap();
-                    let expected = take(values.as_ref(), &keys, None).unwrap();
-                    assert_eq!(
-                        expanded.as_ref(),
-                        expected.as_ref(),
-                        "{} values, {start}/{length}",
-                        values.len()
-                    );
-                }
-            }
-        }
-    }
-}
-
-/// Repeating one value can expand a small dictionary past 32-bit offsets. That is refused from the
-/// keys alone, before gigabytes are copied into a buffer that could never be an array.
-#[test]
-fn oversized_dictionary_expansion_is_refused() {
-    let values: ArrayRef = Arc::new(StringArray::from(vec!["x".repeat(1 << 20)]));
-    let keys = Int32Array::from(vec![0; 2048]);
-    let message = expand_dictionary(&values, &keys).unwrap_err();
-    assert_eq!(
-        message,
-        "2147483648 bytes of expanded dictionary values do not fit 32-bit offsets"
-    );
-}
-
-#[test]
-fn out_of_bounds_dictionary_keys_are_rejected() {
-    let values: ArrayRef = Arc::new(StringArray::from(vec!["a"]));
-    for key in [5, 1, -1] {
-        for keys in [vec![Some(key)], vec![None, Some(0), Some(key), None]] {
-            let message = expand_dictionary(&values, &Int32Array::from(keys)).unwrap_err();
-            assert_eq!(message, "a dictionary key is out of bounds");
-        }
-    }
 }

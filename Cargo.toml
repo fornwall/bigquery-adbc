@@ -134,7 +134,7 @@ adbc_core = "0.25.0"
 adbc_ffi = { version = "0.25.0", optional = true }
 arrow-array = { version = "60.2.0", default-features = false, features = ["ffi"] }
 arrow-buffer = { version = "60.2.0", default-features = false }
-# Type-erased gathers avoid linking arrow-select's per-type kernels; see docs/BINARY-SIZE.md.
+# Builds arrays of any type from their buffers.
 arrow-data = { version = "60.2.0", default-features = false }
 arrow-schema = { version = "60.2.0", default-features = false }
 # The BigQuery-scoped IPC codec avoids linking the general-purpose arrow-ipc crate.
@@ -194,7 +194,7 @@ tracing = { version = "0.1.45", default-features = false, features = ["std"] }
 
 [dev-dependencies]
 adbc_driver_manager = "0.25.0"
-# Oracle for the type-erased gathers.
+# Oracle for src/ingest/normalize/gather.rs.
 arrow-select = { version = "60.2.0", default-features = false }
 # Independent IPC oracle and compressed test fixtures; excluded from the shipped driver.
 arrow-ipc = { version = "60.2.0", default-features = false, features = ["lz4"] }
