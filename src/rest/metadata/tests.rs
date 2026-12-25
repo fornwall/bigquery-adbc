@@ -287,7 +287,7 @@ fn only_a_harmless_write_is_repeated() {
     };
     let blind: Write = |runtime, client| {
         runtime
-            .block_on(client.patch_table_description(&UNCANCELLABLE, TABLE, "described"))
+            .block_on(client.patch_table(&UNCANCELLABLE, TABLE, None, Some("described")))
             .is_ok()
     };
     for (write, path, repeated) in [
@@ -318,7 +318,7 @@ fn a_write_refused_as_too_large_is_not_explained() {
     let runtime = crate::runtime::new_runtime().unwrap();
     let (endpoint, captured) = capture_requests(vec![(413, json!("<!DOCTYPE html>"))]);
     let failure = runtime
-        .block_on(RestClient::for_test(&endpoint).patch_table_description(&UNCANCELLABLE, TABLE, "described"))
+        .block_on(RestClient::for_test(&endpoint).patch_table(&UNCANCELLABLE, TABLE, None, Some("described")))
         .map_err(|failure| failure.into_error("failed to describe p.d.t"))
         .unwrap_err();
     assert_eq!(captured.join().unwrap().len(), 1);

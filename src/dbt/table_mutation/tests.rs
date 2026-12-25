@@ -167,27 +167,33 @@ fn column_names_match_as_bigquery_folds_case() {
     }
 }
 
-/// Columns are patched first, then the description alone. Neither patch has a precondition, which
-/// a materialized view's initial refresh can fail: it changes the ETag while reads still return the
-/// old one. So replaying the same bytes after a 503 that may have applied leaves the same table, and
-/// a rate limit applied nothing. The schema is read once.
+/// One patch updates the description and the columns, if any. It has no precondition, which a
+/// materialized view's initial refresh can fail: it changes the ETag while reads still return the old
+/// one. So replaying the same bytes after a 503 that may have applied leaves the same table, and a
+/// rate limit applied nothing. The schema is read once.
 #[test]
-fn failed_table_patches_are_resent_with_the_same_body() {
-    for failure in [
-        (403, error_body("rateLimitExceeded", "too many table updates")),
-        (503, error_body("backendError", "Backend error.")),
+fn a_failed_table_patch_is_resent_with_the_same_body() {
+    for (columns, failure) in [
+        (
+            r#"{"id":"Required identifier."}"#,
+            (403, error_body("rateLimitExceeded", "too many table updates")),
+        ),
+        ("", (503, error_body("backendError", "Backend error."))),
     ] {
-        let (endpoint, captured) = capture_requests(vec![
-            ok(json!({"schema": {"fields": [{"name": "id", "type": "INTEGER"}]}})),
-            failure.clone(),
-            ok(json!({})),
-            failure,
-            ok(json!({})),
-        ]);
+        let mut responses = vec![failure, ok(json!({}))];
+        let mut patched = json!({"description": "A documented relation."});
+        if !columns.is_empty() {
+            let mut schema = json!({"fields": [{"name": "id", "type": "INTEGER"}]});
+            responses.insert(0, ok(json!({"schema": schema})));
+            schema["fields"][0]["description"] = "Required identifier.".into();
+            patched["schema"] = schema;
+        }
+        let sent = responses.len();
+        let (endpoint, captured) = capture_requests(responses);
         let mut statement = test_statement_at(&endpoint);
         for (option, value) in [
             (Key::DestinationTable, "data-project.docs.documented_model"),
-            (Key::UpdateColumnsDescription, r#"{"id":"Required identifier."}"#),
+            (Key::UpdateColumnsDescription, columns),
             (Key::UpdateDescription, "A documented relation."),
         ] {
             set_option(&mut statement, option, value);
@@ -195,18 +201,13 @@ fn failed_table_patches_are_resent_with_the_same_body() {
 
         assert_eq!(statement.execute_update().unwrap(), Some(0));
 
-        let requests = captured.served(5);
-        assert!(requests[0].line.starts_with("GET "), "{}", requests[0].line);
-        for patch in &requests[1..] {
+        let requests = captured.served(sent);
+        let patches = &requests[sent - 2..];
+        for patch in patches {
             assert!(patch.line.starts_with("PATCH "), "{}", patch.line);
             assert_eq!(patch.header("If-Match"), None);
+            assert_eq!(patch.body, patched);
         }
-        assert_eq!(
-            requests[1].body["schema"]["fields"][0]["description"],
-            "Required identifier."
-        );
-        assert_eq!(requests[1].raw_body, requests[2].raw_body);
-        assert_eq!(requests[3].body, json!({"description": "A documented relation."}));
-        assert_eq!(requests[3].raw_body, requests[4].raw_body);
+        assert_eq!(patches[0].raw_body, patches[1].raw_body);
     }
 }

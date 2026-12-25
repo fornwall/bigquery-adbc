@@ -37,7 +37,7 @@ pub(super) fn checked<V: DeserializeOwned + Serialize>(option: Key, payload: &st
     )
 }
 
-/// Applies column metadata before the table description, as dbt's `persist_docs` does.
+/// Updates the columns, the table description or both in one request.
 pub(crate) fn run(run: &Run<'_>) -> Result<OptionOnlyOutcome> {
     let table = run.destination_table()?.id();
     let payload = |option| run.options.text(option).unwrap_or_default();
@@ -47,6 +47,7 @@ pub(crate) fn run(run: &Run<'_>) -> Result<OptionOnlyOutcome> {
     let operation = run.operation;
     let client = context.state.rest_client(&context.runtime)?;
     context.runtime.block_on(async {
+        let mut schema = None;
         if descriptions.is_some() || policy_tags.is_some() {
             let metadata = client
                 .get_table(operation, table, TableView::Schema)
@@ -56,29 +57,24 @@ pub(crate) fn run(run: &Run<'_>) -> Result<OptionOnlyOutcome> {
                         "failed to fetch BigQuery table metadata for {table} before updating its columns"
                     ))
                 })?;
-            let mut schema = metadata.schema.ok_or_else(|| {
+            let fetched = schema.insert(metadata.schema.ok_or_else(|| {
                 invalid_data(format!("BigQuery returned table metadata without a schema for {table}"))
+            })?);
+            apply_column_metadata(fetched, &descriptions, &policy_tags);
+        }
+        // The patch replaces the schema, so it carries every field as fetched, REPEATED modes included.
+        // The last writer wins: an ETag precondition can fail after a materialized view's automatic
+        // refresh while reads still return its old ETag.
+        let description = run.options.text(Key::UpdateDescription);
+        client
+            .patch_table(operation, table, schema.as_ref(), description)
+            .await
+            .map_err(|source| {
+                source.into_error(&match schema {
+                    Some(_) => format!("failed to update BigQuery column metadata for {table}"),
+                    None => format!("failed to update the description of BigQuery table {table}"),
+                })
             })?;
-            apply_column_metadata(&mut schema, &descriptions, &policy_tags);
-            // The patch replaces the schema, so it carries every field as fetched, REPEATED
-            // modes included. There is no ETag precondition: the last writer wins.
-            client
-                .patch_table_schema(operation, table, &schema)
-                .await
-                .map_err(|source| {
-                    source.into_error(&format!("failed to update BigQuery column metadata for {table}"))
-                })?;
-        }
-        if let Some(description) = run.options.text(Key::UpdateDescription) {
-            // Last write wins for this scalar field. An ETag precondition can fail after
-            // a materialized view's automatic refresh while reads still return its old ETag.
-            client
-                .patch_table_description(operation, table, description)
-                .await
-                .map_err(|source| {
-                    source.into_error(&format!("failed to update the description of BigQuery table {table}"))
-                })?;
-        }
         Ok(OptionOnlyOutcome::rows(Some(0)))
     })
 }

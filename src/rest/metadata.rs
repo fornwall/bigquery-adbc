@@ -286,43 +286,28 @@ impl RestClient {
         let url = response_fields(tables, ETAG_FIELDS);
         let definition = TableDefinition {
             table_reference: Some(table),
-            schema,
+            schema: Some(schema),
+            description: None,
         };
         let body = encode_json(&definition, "the BigQuery table definition")?;
         self.write(operation, &Request::post_json(&url, body)).await
     }
 
-    /// `tables.patch` of the table schema alone, sent blind: see the caller for why it carries no
-    /// `If-Match`.
-    pub(crate) async fn patch_table_schema(
+    /// `tables.patch` of what is given, resent like a read. It is sent blind: see the caller for why
+    /// it carries no `If-Match`.
+    pub(crate) async fn patch_table(
         &self,
         operation: &Operation,
         table: TableId<'_>,
-        schema: &TableSchema,
+        schema: Option<&TableSchema>,
+        description: Option<&str>,
     ) -> MetadataResult<()> {
         let definition = TableDefinition {
             table_reference: None,
             schema,
+            description,
         };
-        let body = encode_json(&definition, "the BigQuery column metadata")?;
-        self.patch_table(operation, table, body).await
-    }
-
-    /// `tables.patch` of the table description alone, sent blind: see the caller for why it
-    /// carries no `If-Match`.
-    pub(crate) async fn patch_table_description(
-        &self,
-        operation: &Operation,
-        table: TableId<'_>,
-        description: &str,
-    ) -> MetadataResult<()> {
-        let description = TableDescription { description };
-        let body = encode_json(&description, "the BigQuery table description")?;
-        self.patch_table(operation, table, body).await
-    }
-
-    /// One `tables.patch` without a precondition, resent like a read.
-    async fn patch_table(&self, operation: &Operation, table: TableId<'_>, body: Vec<u8>) -> MetadataResult<()> {
+        let body = encode_json(&definition, "the BigQuery table metadata")?;
         let url = response_fields(self.table_url(table), ETAG_FIELDS);
         self.write(operation, &Request::patch(&url, "", body)).await
     }
@@ -409,8 +394,8 @@ fn response_fields(mut url: String, fields: &str) -> String {
 /// a few requests.
 pub(crate) const METADATA_PAGE_SIZE: u32 = 1_000;
 
-/// The `tables.insert` and `tables.patch` request bodies: a schema, and for a creation the
-/// reference naming the table to create.
+/// The `tables.insert` and `tables.patch` request bodies. A patch leaves alone what it omits, and a
+/// creation names the table in `table_reference`.
 ///
 /// A struct rather than `serde_json::json!`, which would build a `Value` tree and link a second
 /// serializer for `TableSchema` and everything under it.
@@ -419,13 +404,10 @@ pub(crate) const METADATA_PAGE_SIZE: u32 = 1_000;
 struct TableDefinition<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     table_reference: Option<TableId<'a>>,
-    schema: &'a TableSchema,
-}
-
-/// The `tables.patch` body that sets the description and nothing else.
-#[derive(serde::Serialize)]
-struct TableDescription<'a> {
-    description: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    schema: Option<&'a TableSchema>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    description: Option<&'a str>,
 }
 
 #[cfg(test)]
