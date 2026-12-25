@@ -78,6 +78,16 @@ cursor.execute("SELECT ? AS n", pa.table({"n": pa.nulls(1)}, schema=pa.schema([f
 `BIGQUERY:type` can name any scalar type here. For a NULL array or struct, bind a null of the Arrow
 list or struct type.
 
+## Empty lists
+
+An empty Python list binds as an empty `ARRAY<STRING>`, which BigQuery does not cast to an array of
+another type. Where it needs one, bind a typed Arrow list:
+
+```python
+ids = pa.array([[]], pa.list_(pa.int64()))
+cursor.execute("SELECT 1 IN UNNEST(?)", pa.table({"ids": ids}))
+```
+
 ## Type mapping
 
 The Arrow type of a column decides the parameter's BigQuery type. `BIGQUERY:type` field metadata
