@@ -278,6 +278,8 @@ fn method_of(call: &request::Parts) -> &str {
 async fn serve(listener: std::net::TcpListener, plan: Arc<MockPlan>, state: Arc<Mutex<MockState>>) {
     let listener = tokio::net::TcpListener::from_std(listener).unwrap();
     while let Ok((socket, _)) = listener.accept().await {
+        // Or else a second write waits 40 ms for the driver to acknowledge the first.
+        socket.set_nodelay(true).unwrap();
         lock(&state).connections += 1;
         let (plan, state) = (plan.clone(), state.clone());
         tokio::spawn(async move {
@@ -295,8 +297,14 @@ async fn serve(listener: std::net::TcpListener, plan: Arc<MockPlan>, state: Arc<
                 .await
             };
             while let Some(Ok((request, responder))) = accept().await {
-                let (plan, state) = (plan.clone(), state.clone());
-                tokio::spawn(serve_call(request, responder, close.clone(), plan, state));
+                let (close, plan, state) = (close.clone(), plan.clone(), state.clone());
+                tokio::spawn(async move {
+                    let is_read = request.uri().path().ends_with("/ReadRows");
+                    serve_call(request, responder, close, &plan, &state).await;
+                    if let Some(closed) = plan.read_closed.as_ref().filter(|_| is_read) {
+                        let _ = closed.send(());
+                    }
+                });
             }
         });
     }
@@ -308,14 +316,14 @@ async fn serve_call(
     request: Request<RecvStream>,
     mut responder: SendResponse<Bytes>,
     close: tokio::sync::mpsc::UnboundedSender<()>,
-    plan: Arc<MockPlan>,
-    state: Arc<Mutex<MockState>>,
+    plan: &MockPlan,
+    state: &Mutex<MockState>,
 ) {
     let (parts, mut body) = request.into_parts();
     let method = method_of(&parts).to_owned();
     // The index of this call among those to its method.
     let call = {
-        let mut state = lock(&state);
+        let mut state = lock(state);
         state.calls.push(parts);
         state.calls_to(&method) - 1
     };
@@ -328,7 +336,7 @@ async fn serve_call(
         return;
     };
     if method != "AppendRows" {
-        lock(&state).record(&method, &request);
+        lock(state).record(&method, &request);
     }
     let refusals = match method.as_str() {
         "CreateReadSession" => &plan.session_refusals,
@@ -336,7 +344,7 @@ async fn serve_call(
         "CreateWriteStream" => &plan.create_refusals,
         "FinalizeWriteStream" => &plan.finalize_refusals,
         "AppendRows" if plan.lose_first_call && call == 0 => {
-            lock(&state).written_rows += appended_row_count(&request, &mut None).unwrap();
+            lock(state).written_rows += appended_row_count(&request, &mut None).unwrap();
             &vec![UNAVAILABLE]
         }
         _ => &vec![],
@@ -349,28 +357,18 @@ async fn serve_call(
         let _ = responder.send_response(refusal, true);
         return;
     }
-    let report_closed = || {
-        if let Some(closed) = plan.read_closed.as_ref().filter(|_| method == "ReadRows") {
-            let _ = closed.send(());
-        }
-    };
     let mut response = Response::new(());
     response.headers_mut().insert("content-type", GRPC);
     let Ok(mut sender) = responder.send_response(response, false) else {
         // The driver dropped the call before its response began.
-        report_closed();
         return;
     };
 
     let status = match method.as_str() {
-        "ReadRows" => {
-            let status = read_rows(&request, &mut sender, &plan, call).await;
-            report_closed();
-            status
-        }
-        "AppendRows" => append_rows(request, buffer, &mut body, &mut sender, &plan, &state, call).await,
+        "ReadRows" => read_rows(&request, &mut sender, plan, call).await,
+        "AppendRows" => append_rows(request, buffer, &mut body, &mut sender, plan, state, call).await,
         _ => {
-            let answer = answer_unary(&method, &request, &plan, &mut lock(&state), call);
+            let answer = answer_unary(&method, &request, plan, &mut lock(state), call);
             answer.map_or_else(|status| status, |message| send(&mut sender, &message))
         }
     };
@@ -685,6 +683,7 @@ pub(crate) fn answer_calls(
     runtime.spawn(async move {
         let listener = tokio::net::TcpListener::from_std(listener).unwrap();
         while let Ok((socket, _)) = listener.accept().await {
+            socket.set_nodelay(true).unwrap();
             let mut connection = h2::server::handshake(socket).await.unwrap();
             while let Some(Ok((request, mut responder))) = connection.accept().await {
                 lock(&received).push(request.headers().clone());

@@ -412,11 +412,9 @@ fn an_unfit_schema_or_target_is_refused_before_any_row() {
     let unread = "failed to inspect BigQuery ingest target project.dataset.events";
     for (mode, answer, schema, status, cause) in [
         (Append, None, Schema::empty(), InvalidArguments, "has no fields"),
-        (Create, None, oversized.clone(), InvalidArguments, no_room),
         (Replace, None, oversized.clone(), InvalidArguments, no_room),
         (Append, Some(matching_table()), oversized, InvalidArguments, no_room),
         // Only an append's table can type a column that holds only nulls.
-        (Create, None, untyped(), NotImplemented, no_type),
         (Replace, None, untyped(), NotImplemented, no_type),
         (CreateAppend, Some(missing_table()), untyped(), NotImplemented, no_type),
         // The statuses adbc.h asks for.

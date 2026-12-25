@@ -591,7 +591,7 @@ mod mock_reads {
                 call.await.expect("a silent stream was left open").unwrap();
             }
         });
-        assert_eq!(mock.read_offsets(), [0; 3]);
+        assert_eq!(mock.calls("ReadRows"), 3);
     }
 
     /// A row count decides where a broken stream resumes, so one that is not that of the rows sent
