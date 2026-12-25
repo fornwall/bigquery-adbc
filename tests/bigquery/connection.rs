@@ -150,7 +150,8 @@ fn script_failing_after_commit_blocks_further_sql() {
 
 /// Releasing a manual-commit connection rolls back its open transaction, so another transaction
 /// can change the same rows, which BigQuery otherwise refuses as a "concurrent update". That the
-/// release waits for the rollback is `release_waits_for_its_rollback` in the offline tests.
+/// release waits for the rollback is `release_waits_for_its_rollback` in the offline tests. A
+/// transaction that only read refuses nothing while it is open, so its release runs no rollback.
 #[test]
 #[ignore = "requires Google Cloud ADC and write access to the integration project scratch dataset"]
 fn release_rolls_back_the_open_transaction() {
@@ -164,7 +165,12 @@ fn release_rolls_back_the_open_transaction() {
             connection.commit().unwrap();
         }
     }
-    assert_eq!(query_i64(&mut setup, &format!("SELECT value FROM `{table}`")), 2);
+    let select = format!("SELECT value FROM `{table}`");
+    let mut reader = transactional(connect_with_dataset());
+    assert_eq!(query_i64(&mut reader, &select), 2);
+    execute_sql(&mut setup, &update);
+    assert_eq!(query_i64(&mut reader, &select), 2);
+    execute_sql(&mut setup, &format!("DROP TABLE `{table}`"));
 }
 
 /// Checks `ended` once a second until it holds; BigQuery ends a session asynchronously.

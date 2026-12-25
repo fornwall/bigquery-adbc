@@ -87,6 +87,9 @@ fn execute_in_session(context: StatementQueryContext<'_>, plan: &mut QueryPlan<'
         if let Some(session_id) = session_id {
             match ended_transaction(execution.client, context.operation, &complete).await? {
                 Some(true) => context.transaction.ended_by_statement(session_id),
+                Some(false) if complete.statement_type == "SELECT" && plan.options.destination_table.is_none() => {
+                    context.transaction.only_read(session_id);
+                }
                 Some(false) => {}
                 None => context.transaction.mark_uncertain(session_id),
             }

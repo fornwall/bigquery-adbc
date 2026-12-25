@@ -38,7 +38,8 @@ Release notes for bigquery-adbc. The project is experimental and releases may br
 ### Changed
 
 - Closing a connection, or turning autocommit on, no longer waits for BigQuery to end the session of
-  its transactions. It still waits for the rollback or the commit.
+  its transactions. It still waits for the commit, or for the rollback of a transaction that ran more
+  than `SELECT` statements.
 
 ## [0.10.0] - 2026-12-22
 

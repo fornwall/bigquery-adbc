@@ -29,6 +29,8 @@ pub(crate) enum State {
         session_id: Arc<str>,
         /// A query may have ended the transaction, but its outcome could not be checked.
         uncertain: bool,
+        /// The statements begun in the transaction, less those that [only read](TransactionState::only_read).
+        changes: usize,
     },
     /// A [`Transition`] is under way, and every other transaction call is refused.
     Changing,
@@ -153,7 +155,12 @@ impl TransactionState {
         let mut state = self.settled()?;
         match &mut *state {
             State::Active { uncertain: true, .. } => Err(uncertain_transaction()),
-            State::Active { session_id, .. } => Ok((Some(session_id.clone()), None)),
+            State::Active {
+                session_id, changes, ..
+            } => {
+                *changes += 1;
+                Ok((Some(session_id.clone()), None))
+            }
             // Whether the session survives an interrupted start is unknown, so it is not restored.
             State::Idle(session_id) => Ok((session_id.take(), Some(Transition::new(self, &mut state)))),
             _ => Ok((None, None)),
@@ -165,10 +172,25 @@ impl TransactionState {
         if let State::Active {
             session_id: active,
             uncertain,
+            ..
         } = &mut *self.state()
             && **active == *session_id
         {
             *uncertain = true;
+        }
+    }
+
+    /// Notes that a statement in `session_id` changed nothing that would need a rollback.
+    pub(crate) fn only_read(&self, session_id: &str) {
+        if let State::Active {
+            session_id: active,
+            changes,
+            ..
+        } = &mut *self.state()
+            && **active == *session_id
+        {
+            // A statement of an earlier transaction in the session can end late.
+            *changes = changes.saturating_sub(1);
         }
     }
 
@@ -278,7 +300,7 @@ impl TransactionState {
     }
 
     /// Takes the server-side session a released connection owns, and whether a transaction is
-    /// still open in it.
+    /// still open in it that may have changed something.
     ///
     /// A connection released in manual mode leaves its state [`State::Released`], so a statement
     /// that outlives it refuses to run rather than silently autocommitting work meant for a
@@ -292,7 +314,9 @@ impl TransactionState {
         }
         match std::mem::replace(&mut *state, State::Released) {
             State::Idle(session_id) => session_id.map(|session_id| (session_id, false)),
-            State::Active { session_id, .. } => Some((session_id, true)),
+            State::Active {
+                session_id, changes, ..
+            } => Some((session_id, changes > 0)),
             _ => None,
         }
     }
@@ -301,10 +325,11 @@ impl TransactionState {
 /// Ends the BigQuery session a released connection owned, best effort.
 ///
 /// An abandoned session keeps its open transaction's locks until BigQuery times it out, which can
-/// block DML on the tables it touched.
-pub(crate) fn end_released_session(context: &ExecutionContext, session_id: &Arc<str>, open_transaction: bool) {
+/// block DML on the tables it touched. A transaction that only read
+/// [has no locks](https://cloud.google.com/bigquery/docs/transactions#transaction_concurrency).
+pub(crate) fn end_released_session(context: &ExecutionContext, session_id: &Arc<str>, changed: bool) {
     // Aborting the session leaves its transaction for the service to roll back on its own schedule.
-    let rolled_back = !open_transaction || run_to_verdict(context, session_id, "ROLLBACK TRANSACTION").is_ok();
+    let rolled_back = !changed || run_to_verdict(context, session_id, "ROLLBACK TRANSACTION").is_ok();
     abort(context, session_id, !rolled_back);
 }
 
@@ -403,6 +428,7 @@ pub(crate) fn execution_session(context: StatementQueryContext<'_>) -> Result<Op
         Some(session_id) if begun.is_ok() => State::Active {
             session_id: session_id.clone(),
             uncertain: false,
+            changes: 1,
         },
         _ => State::Idle(session_id.clone()),
     };

@@ -148,6 +148,7 @@ fn release_hands_out_the_session_once() {
         }
     };
     let state = active_state();
+    assert!(is_open_in(&state, "session"));
     assert_eq!(state.release(), Some((Arc::from("session"), true)));
     assert_released(&state);
 
@@ -232,6 +233,7 @@ pub(crate) fn open_in(state: &TransactionState, session_id: &str) {
     let next = State::Active {
         session_id: Arc::from(session_id),
         uncertain: false,
+        changes: 0,
     };
     starting(state).1.enter(next).unwrap();
 }

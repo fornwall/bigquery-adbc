@@ -2,6 +2,7 @@
 //! and what it must not issue.
 
 use super::*;
+use crate::options::BigQueryStatementOption;
 use crate::test_support::driver::unlocated_connection_at;
 use crate::test_support::errors::assert_message_omits;
 use crate::test_support::http::{capture_statements, capture_statements_responding, done_job};
@@ -113,6 +114,40 @@ fn release_rolls_back_an_open_transaction() {
             drop(connection);
         }
         assert_exchange(requests, "ROLLBACK, END mock");
+    }
+}
+
+/// A transaction that only read has no locks, so its release does not wait for a rollback. A statement
+/// that failed, or wrote its result to a table, may have changed something.
+#[test]
+fn release_does_not_roll_back_reads() {
+    let [select, insert] =
+        ["SELECT", "INSERT"].map(|statement| ok(json!({"jobComplete": true, "statementType": statement})));
+    let failed = (400, error_body("invalidQuery", "division by zero"));
+    for (destination, answers, outcomes, rollback) in [
+        ("", vec![&select], vec![true], ""),
+        ("", vec![&select; 2], vec![true; 2], ""),
+        ("", vec![&insert, &select], vec![true; 2], "ROLLBACK, "),
+        ("", vec![&select, &failed], vec![true, false], "ROLLBACK, "),
+        // A job, and then its results.
+        ("dataset.table", vec![&select; 2], vec![true], "ROLLBACK, "),
+    ] {
+        let mut responses = vec![ok(session_created("mock-session"))];
+        responses.extend(answers.into_iter().cloned());
+        responses.extend([ok(complete()), ok(complete())]);
+        let (endpoint, requests) = capture_statements(responses);
+        let mut connection = test_connection_at(&endpoint);
+        set_option(&mut connection, OptionConnection::AutoCommit, false);
+        for succeeds in &outcomes {
+            let mut statement = connection.new_statement().unwrap();
+            statement.set_sql_query("SELECT 1").unwrap();
+            set_option(&mut statement, BigQueryStatementOption::DestinationTable, destination);
+            assert_eq!(statement.execute_update().is_ok(), *succeeds);
+        }
+        drop(connection);
+        let selects = "SELECT 1, ".repeat(outcomes.len());
+        let expected = format!("BEGIN, {selects}{rollback}END mock");
+        assert_eq!(exchange(&requests.stop()), expected);
     }
 }
 
