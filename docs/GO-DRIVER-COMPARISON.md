@@ -17,12 +17,13 @@ Reasons to choose the Go driver:
 - It supports Legacy SQL.
 - It can return small results as Arrow without creating a job, and read large ones without
   permission to create read sessions.
+- It can split one result into several partitions, for reading on several machines.
 
 Reasons to choose this driver:
 
 - A short query takes a single request and needs no job.
-- It supports partitioned results, dry runs of an ingest, parameter type discovery and progress.
-- It has options for job labels, reservations, access tokens and workload identity federation.
+- It supports dry runs of an ingest, parameter type discovery and progress.
+- It has options for job labels, reservations and workload identity federation.
 - It binds and ingests more Arrow types, such as intervals, small integers and all decimal widths.
 - Errors have structured details, and transient failures are retried with protection against running
   a statement twice.
@@ -37,10 +38,11 @@ Reasons to choose this driver:
 | Use Legacy SQL, or `max_billing_tier` | Port the query to GoogleSQL and use `max_bytes_billed`. |
 | Set `result_buffer_size`, a job creation mode, a result format or Arrow compression | Remove them. The driver decides these itself. |
 | Set credentials or a user agent on a connection | Set them on the database. |
+| Set `bigquery.auth_type` to `access_token` | Write `temporary_access_token`. The token's option is the same. |
 | Write booleans as `1`, `0`, `t` or `f` | Write `true` or `false`. |
-| Read credentials back from options | Keep them elsewhere. Reading a secret or an option that is not set returns `NOT_FOUND`, not an empty string. |
+| Read credentials back from options | Keep them elsewhere. Neither driver returns a secret. Any other option that is not set returns `NOT_FOUND`, where the Go driver can return an empty string. |
 | Use a Storage, OAuth or other endpoint outside Google | Set `bigquery.allow_untrusted_endpoint=true`. See [where credentials may be sent](AUTHENTICATION.md#where-credentials-may-be-sent). |
-| Use an emulator over HTTP | Write `http://` in the endpoint. A bare host means HTTPS here, but plaintext for a Storage host in the Go driver. |
+| Use an emulator over HTTP | Write `http://` in the endpoint. A bare host means HTTPS here. For a Storage host, the Go driver uses plaintext with anonymous authentication, and the fork always does. |
 | Branch on error statuses | Check the [table below](#errors). |
 | Rely on case-insensitive metadata filters | Match the case. |
 | Expect constraints when listing tables | Set `bigquery.get_objects.skip_table_metadata=false`. The default saves a request for each table. |
@@ -59,12 +61,12 @@ Option names that start with `adbc.bigquery.sql.`
 | Storage Read not permitted or not applicable | Falls back to REST. | Returns the error. |
 | Storage Read connections | One for each result that is being read, shared by its streams. | One for all results of a connection, including paused ones. |
 | Scripts | Returns the script's own result. | Follows child jobs. Some scripts that end in DML, DDL or `ASSERT` hang, or return nothing in the fork. |
-| Partitioned execution | Supported, and partitions can be read repeatedly. | `NOT_IMPLEMENTED` |
-| Lost or failed requests | Retried with the same ID. Lost jobs are looked up, and [some failed ones](QUERIES.md#retries-and-timeouts) run again. | Duplicate or lost submissions are errors. |
+| [Partitioned execution](QUERIES.md#partitioned-results) | One partition for each parameter row, so one for an ordinary query. It names the job and keeps the statement's read options. | Splits a result into up to four partitions, or as many as `bigquery.query.partitions.max_streams` allows, which name streams of a read session. Parameters are refused, an empty result has no partitions, and the common schema lacks `BIGQUERY:type`. |
+| Lost or failed requests | Retried with the same ID. Lost jobs are looked up, and [some failed ones](QUERIES.md#retries-and-timeouts) run again. | Duplicate or lost submissions are errors. The fork finds the job of a duplicate submission, and can return the job ID after a time limit so that the client can submit it again. |
 | Waiting for a job | Gives up after ten minutes in which every poll failed. | Polls until cancelled. |
 | Slow downloads | Continue while data arrives. A stalled stream is reopened. | Left to Google's Go library. |
 | Cancelling during submission | [Cancels the job](QUERIES.md#cancelling) after the submission, in the background. | Aborts the request and polls for the job ID it chose. |
-| Row counts | `-1` for DDL, dry runs and destination tables. | `0` for DDL. A dry run or destination table can report bytes processed or the table's size. In the fork, DML can report the table's size. |
+| Row counts | `-1` for DDL, dry runs and destination tables. | `0` for DDL. A dry run or destination table can report bytes processed or the table's size. |
 | Job statistics | Left out if BigQuery did not report them. | Zero if missing. |
 | `SELECT` into a destination table | Returns the schema without rows. | Returns the table's rows. |
 | Progress | Reports bytes processed. | `NOT_FOUND` |
@@ -77,10 +79,10 @@ Option names that start with `adbc.bigquery.sql.`
 | `JSON`, `GEOGRAPHY`, `RANGE` and typed NULL | Bound as annotated with [`BIGQUERY:type`](TYPES.md#choosing-a-bigquery-type). | Bound as `STRING`, `STRUCT` and `STRING` NULL. |
 | Intervals and durations | Supported | Refused |
 | Decimals | All four widths and negative scales. Precision and scale choose the type. | The width in bits chooses the type, and values may be rounded. |
-| Arrays and structs | Empty and NULL ones work. NULL elements and arrays of arrays are refused before sending. | Empty arrays work, except in the fork. Empty structs fail, and NULL arrays and structs are `NOT_IMPLEMENTED`. NULL elements and arrays of arrays are left to BigQuery. |
+| Arrays and structs | Empty and NULL ones work. NULL elements and arrays of arrays are refused before sending. | Empty arrays work. Empty structs fail, and NULL arrays and structs are `NOT_IMPLEMENTED`. NULL elements and arrays of arrays are left to BigQuery. |
 | `UInt64` above the `INT64` range | Refused before sending | Left to BigQuery |
 | `Float16`, `Float32` | Converted to the exact value | Converted through the shortest decimal text |
-| Several parameter rows | Results stream in order. DML, DDL and destination queries finish every row first. | Results are buffered, can arrive out of order and can block when the buffer is full. |
+| Several parameter rows | Results stream in order. DML, DDL and destination queries finish every row first. `execute` reads the binding until it knows whether a second row follows. | Results stream in order. DML and DDL finish every row first, but a destination query runs its later rows only as results are read. |
 | Parameter types | Can be [discovered](PARAMETERS.md#binding-again). `adbc.statement.bind_by_name` is supported. | `NOT_IMPLEMENTED` for both |
 | Dry run with parameters | Keeps the binding | Uses it up |
 | New SQL after `ExecuteSchema` with bound rows | Runs once, without the rows | Runs once for each row |
@@ -93,21 +95,22 @@ Option names that start with `adbc.bigquery.sql.`
 | --- | --- | --- |
 | Method | Storage Write, uncompressed | Parquet load jobs, or Storage Write, always compressed with ZSTD |
 | Batches | Split to fit BigQuery's request limit | One request for each batch |
-| Failures | Resumes an interrupted upload without duplicating rows, and checks the commit | Retries some not-found errors and ignores the commit's response |
+| Failures | Resumes an interrupted upload without duplicating rows, and checks the commit | Retries some not-found errors. Up to version 1.17.0, and in the fork, a commit that fails or that BigQuery refuses is reported as success. |
 | Schema mismatch on append | `ALREADY_EXISTS` before sending. Also checks decimal precision and text length. | Depends on the error the service returns |
 | Order of work | Checks the configuration and the first rows before touching the table | Prepares the table first, so a failed ingest may have changed it |
 | `replace` | [One statement](INGEST.md#modes), which needs permission to run jobs | Deletes the table, then creates it. A failure in between leaves no table. |
 | `create_append` or `replace` while another writer creates the table | Uses that table | Fails with the conflict |
 | Views, external tables and snapshots | Refused | `replace` can delete them |
 | Intervals and `Date64` | Converted. `Date64` values must be whole days. | Cannot create such columns. Storage Write sends values unconverted, and a load can truncate `Date64`. |
-| Small integers and floats | Widened | Cannot create columns from them |
+| Creating columns from [`BIGQUERY:type`](TYPES.md#choosing-a-bigquery-type) | Used, with precision, scale and length | Ignored. The fork uses it, but without precision, scale or length. |
+| Small integers and floats | Widened | Cannot create columns from `Int8`, unsigned integers or `Float16` |
 | Arrays of decimals | Correct | Storage Write can silently change the values |
 | Arrays of timestamps | Refused before writing | Storage Write fails after creating the table |
 | Rejected rows | Reports their positions | Reports the status only |
 | Dry run | Checks target and schema, and writes nothing | Writes the data |
-| Credentials | As configured, with quota project, impersonation and endpoint | Storage Write uses ambient credentials and the public endpoint |
+| Credentials | As configured, with quota project, impersonation and endpoint | The same, but Storage Write refuses access tokens |
 | Ingest target options | Can be read. Invalid names are refused when set. A SQL query clears them all. | Cannot be read. Invalid names fail when writing. A query clears only the table. |
-| `ExecutePartitions` on an ingest | Runs the ingest and returns no partitions | `NOT_IMPLEMENTED` |
+| `ExecutePartitions` on an ingest | Runs the ingest and returns no partitions | `INVALID_STATE` |
 
 ## Transactions
 
@@ -150,11 +153,11 @@ temporary file or to a custom logger.
 | Filters | An empty list of table types matches nothing. An exact name is looked up directly. | An empty list means any type. Lists all datasets. |
 | `disable_wildcards` | Supported, as in the fork | Not supported |
 | Parallel table requests | 16 | 8 |
-| Objects deleted or denied during a listing | Skipped. Other refusals fail the call. | An unexplained 403 for a table fails the call. The fork skips every 403 for a table, but fails if a dataset is deleted while its tables are listed. |
+| Objects deleted or denied during a listing | Skipped. Other refusals fail the call. | An unexplained 403 for a table fails the call. With `skip_table_metadata`, the fork fails if a dataset is deleted while its tables are listed. |
 | Locations that BigQuery cannot reach during a listing | Their datasets are missing, and the log names the locations | Their datasets are missing without a trace |
 | View without a usable schema | `GetTableSchema` returns an error | Returns an empty schema |
 | Column types | GoogleSQL names. Repeated columns are not nullable, and XDBC fields that do not apply are null. | REST names. Repeated columns are nullable, and XDBC fields have placeholders. |
-| Spelling of table types | `MATERIALIZED VIEW`. Filters also accept `MATERIALIZED_VIEW`, and `BASE TABLE` for `TABLE`. | The same, except in the fork, which uses `MATERIALIZED_VIEW` and accepts no other spelling |
+| Spelling of table types | `MATERIALIZED VIEW`. Filters also accept `MATERIALIZED_VIEW`, and `BASE TABLE` for `TABLE`. | The same |
 | Unknown table types | Reported as `TABLE` | Passed through, which dbt cannot handle |
 | Table metadata | [The table's definition](METADATA.md#describing-a-table), under dbt's keys, without absent values | Also storage sizes, with other names, defaults and policy tag spelling |
 | Statistics | From table metadata, hidden datasets included | From partition statistics, without hidden datasets. Adds total billable bytes. |
@@ -167,20 +170,21 @@ temporary file or to a custom logger.
 | Topic | This driver | Go driver |
 | --- | --- | --- |
 | Changing catalog or schema | Checked first. Existing statements follow, unless they set their own. Clearing the catalog restores the configured project. | The catalog is not checked, the schema changes before its check ends, and statements keep their first values |
-| URI | Resets earlier configuration, and refuses repeated and unused parameters. Credential sources are [restricted](AUTHENTICATION.md#where-credentials-may-be-sent). | Keeps some earlier settings, tolerates unused parameters and extra path segments, and decodes credentials twice |
+| URI | Resets earlier configuration, and refuses repeated and unused parameters. Credential sources are [restricted](AUTHENTICATION.md#where-credentials-may-be-sent). | Keeps some earlier settings, uses the first of repeated parameters, and tolerates unused ones and extra path segments |
 | Option keys and values | Ignore ASCII case | Must match exactly |
-| Domain-scoped projects and four-part names | Both work | `example.com:p.d.t` is read as project `example`. The fork handles the domain but refuses four-part names. |
+| Domain-scoped projects and four-part names | Both work | `example.com:p.d.t` is read as project `example`, except in the fork |
 | The fork's endpoint names | Accepted | Refused |
 | OAuth scopes | Can be set for the credentials themselves | Fixed |
 | Scopes without a target principal | [Apply to the credentials](AUTHENTICATION.md#authentication-scopes), except user credentials from ADC or JSON | Need a target. The fork applies them to the credentials, and Go's library drops them when it refreshes those user credentials. |
 | Impersonated tokens | Always refreshed | Not refreshed if a lifetime is set |
-| Impersonation source and quota project | As configured. Unused credentials and anonymous impersonation are refused. | Can silently use ambient credentials, except in the fork, and drop the quota project |
+| Impersonation source and quota project | As configured. Unused credentials and anonymous impersonation are refused. | As configured. Unused credentials are ignored, and impersonation with an access token or without credentials is refused. |
+| Acting as a Google Workspace user | Not supported. `bigquery.impersonate.subject` returns `NOT_IMPLEMENTED`. | `bigquery.impersonate.subject` names the user |
 | The login that `gcloud` writes | Found through `HOME`, or `APPDATA` on Windows. A file that cannot be read is an error. | Also found without `HOME`. A file that cannot be read is skipped, so the metadata server can supply another identity. |
 | Refused credentials | An ADC file is read again, but never exchanged for another source | ADC is read once for each connection |
 | A clock that is wrong | Service account keys work if it is off by at most five minutes. A token is renewed in time even if the clock is set back. | Service account keys allow for ten seconds, and tokens expire by the clock only |
-| JSON credential types | Four. Workforce user files work only through ADC. | Also `external_account_authorized_user` |
+| JSON credential types | Four, detected from the document. Workforce user files work only through ADC. | The same four, but any other than `service_account` needs `bigquery.auth.credentials_type`. The fork detects them. |
 | External accounts | X.509 certificates do not work. Errors leave out what an executable printed. | X.509 certificates work. Errors quote the executable. |
-| Credential files | At most 1 MiB, and errors leave out the path | Read whole, and errors quote the path |
+| Credential files | At most 1 MiB, and errors leave out the path. An option can name a pipe, and connecting waits until it is written. | At most 1 MiB, and must be regular files. The fork checks neither. Errors about the contents quote the path. |
 | Internationalized host names | Must be written in Punycode | Converted |
 | `temporary`, `readonly` and `incremental` set to `false` | Accepted | Refused |
 | Reading project or dataset from a statement | Points to the statement's default options | Returns the connection's values |
@@ -219,6 +223,8 @@ The Go driver has none of these, so this compares with dbt's fork.
 | Dataproc batch document | Only the [form of YAML that dbt writes](DBT.md#python-models) | Any YAML |
 | Notebook operations | Must belong to their execution job | Polls whatever precedes `/operations/` |
 | Identity of a notebook | [A known service account](DBT.md#python-models), or else the template's. An impersonation target comes before the credentials. | The account or user that Google names for the token. With JSON credentials it is their `client_email`, even when impersonating. |
+| Copying several tables into one | Refused with `INVALID_ARGUMENT` | One job, with the sources separated by commas |
 | Location of seeds and table copies | The destination dataset's | Left to BigQuery |
 | Authorized views | A numeric project is resolved first, and a conflicting change is merged | Compares the project as written, so a grant may be duplicated |
+| `bigquery.query.job_creation_timeout`, `bigquery.query.job_id` and `bigquery.connection.get_objects.concurrency` | `NOT_IMPLEMENTED` | Supported |
 | Clearing `csv_schema` with empty bytes | Clears it | Fails with `UNKNOWN` and keeps the old schema |
