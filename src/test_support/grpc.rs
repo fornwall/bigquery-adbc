@@ -421,7 +421,7 @@ fn answer_unary(
                 return Err(status);
             }
             let Some(errors) = &plan.commit_errors else {
-                // `commit_time`, whose absence the driver reads as an uncommitted stream.
+                // `commit_time`, without which the driver reports an unknown outcome.
                 return Ok(pb::message(1, &pb::int64_message(1, 1)));
             };
             let mut response = Vec::new();

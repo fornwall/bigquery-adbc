@@ -96,7 +96,8 @@ pub(crate) struct RowError {
 
 #[derive(Clone, PartialEq, Message)]
 pub(crate) struct BatchCommitWriteStreamsResponse {
-    /// Without one, nothing was committed. The time itself is not read.
+    /// Without one, and without stream errors, it is unknown whether the rows were committed: the
+    /// API's definition says both that they were and that they were not. The time itself is not read.
     #[prost(message, optional, tag = "1")]
     pub(crate) commit_time: Option<()>,
     #[prost(message, repeated, tag = "2")]
