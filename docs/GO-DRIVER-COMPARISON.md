@@ -56,7 +56,7 @@ Option names that start with `adbc.bigquery.sql.`
 | Topic | This driver | Go driver |
 | --- | --- | --- |
 | Submission | `jobs.query`, without a job for a short query. A result that fits the first page stays on REST. | `jobs.insert`, then Storage Read for every result. |
-| Optional-job mode | Not an option. Both ways of reading have the same schema, with collation. | Offers inline Arrow and streams that need no session permission. Inline results can have an inferred schema and other job metadata, and fail on columns with a collation. |
+| Optional-job mode | Not an option. Both ways of reading have the same schema, with collation. | Offers inline Arrow and streams that need no session permission. Inline results can have an inferred schema and other job metadata, and lose a column's collation. |
 | Order of rows | Kept, unless you ask for [parallel reading](QUERIES.md#order-and-parallelism). | Kept if it finds `ORDER BY` in the SQL, which can miss valid clauses. |
 | Storage Read not permitted or not applicable | Falls back to REST. | Returns the error. |
 | Storage Read connections | One for each result that is being read, shared by its streams. | One for all results of a connection, including paused ones. |
