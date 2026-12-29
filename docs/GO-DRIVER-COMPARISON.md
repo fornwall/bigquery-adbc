@@ -183,7 +183,7 @@ temporary file or to a custom logger.
 | A clock that is wrong | Service account keys work if it is off by at most five minutes. A token is renewed in time even if the clock is set back. | Service account keys allow for ten seconds, and tokens expire by the clock only |
 | JSON credential types | Four, detected from the document. Workforce user files work only through ADC. | The same four, but any other than `service_account` needs `bigquery.auth.credentials_type`. The fork detects them. |
 | External accounts | X.509 certificates do not work. Errors leave out what an executable printed. | X.509 certificates work. Errors quote the executable. |
-| Credential files | At most 1 MiB, and errors leave out the path. An option can name a pipe, and connecting waits until it is written. | At most 1 MiB, and must be regular files. The fork checks neither. Errors about the contents quote the path. |
+| Credential files | At most 1 MiB, and errors leave out the path. An option can name a pipe, which has to be written within 30 seconds. | At most 1 MiB, and must be regular files. The fork checks neither. Errors about the contents quote the path. |
 | Internationalized host names | Must be written in Punycode | Converted |
 | `temporary`, `readonly` and `incremental` set to `false` | Accepted | Refused |
 | Reading project or dataset from a statement | Points to the statement's default options | Returns the connection's values |

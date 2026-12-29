@@ -18,6 +18,15 @@ Release notes for bigquery-adbc. The project is experimental and releases may br
 - Patched dbt is built from dbt main at `b0c589603a`, and with the latest versions of its
   dependencies. `copy` models work, which failed in dbt itself before, and a BigQuery profile no
   longer needs a dataset.
+- A proxy that asks for a user name and password, or refuses them, gives `UNAUTHENTICATED` at once,
+  and the error says where to set them. It used to be `IO` after several attempts.
+
+### Fixed
+
+- Connecting fails if reading the credential file takes longer than 30 seconds, for example because
+  it is a pipe that nobody writes to. The driver used to wait for ever.
+- If the answer to emptying or replacing the table of a `replace` ingest is lost, and BigQuery
+  refuses the repeated statement, the error says that the previous rows may be gone.
 
 ## [0.11.0] - 2026-12-25
 
