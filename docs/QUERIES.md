@@ -208,9 +208,7 @@ therefore makes one, however large its result is, and several readers cannot div
 import pyarrow as pa
 
 regions = pa.table({"region": ["EU", "US"]})
-partitions, schema = cursor.adbc_execute_partitions(
-    "SELECT * FROM my_dataset.events WHERE region = ?", regions
-)
+partitions, schema = cursor.adbc_execute_partitions("SELECT * FROM my_dataset.events WHERE region = ?", regions)
 for partition in partitions:  # One for each region
     cursor.adbc_read_partition(partition)
     print(cursor.fetch_arrow_table().num_rows)
