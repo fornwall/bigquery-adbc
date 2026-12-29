@@ -223,7 +223,6 @@ The Go driver has none of these, so this compares with dbt's fork.
 | Dataproc batch document | Only the [form of YAML that dbt writes](DBT.md#python-models) | Any YAML |
 | Notebook operations | Must belong to their execution job | Polls whatever precedes `/operations/` |
 | Identity of a notebook | [A known service account](DBT.md#python-models), or else the template's. An impersonation target comes before the credentials. | The account or user that Google names for the token. With JSON credentials it is their `client_email`, even when impersonating. |
-| Copying several tables into one | Refused with `INVALID_ARGUMENT` | One job, with the sources separated by commas |
 | Location of seeds and table copies | The destination dataset's | Left to BigQuery |
 | Authorized views | A numeric project is resolved first, and a conflicting change is merged | Compares the project as written, so a grant may be duplicated |
 | `bigquery.query.job_creation_timeout`, `bigquery.query.job_id` and `bigquery.connection.get_objects.concurrency` | `NOT_IMPLEMENTED` | Supported |

@@ -164,7 +164,7 @@ fn option_sample(option: BqOption) -> OptionValue {
         }
         BqOption::BulkIngestMethod => "storage_write".into(),
         BqOption::CopyTableDestination => "data_set.copy_out".into(),
-        BqOption::CopyTableSource => "data_set.copy_in".into(),
+        BqOption::CopyTableSource => "data_set.copy_in,other.copy_in$20240101".into(),
         BqOption::CopyTableWriteDisposition => WriteDisposition::WriteTruncate.into(),
         BqOption::CreateBatchBatchId => "batch-id".into(),
         BqOption::CreateBatchBatchYml => "runtimeConfig: {}".into(),
@@ -264,7 +264,9 @@ fn every_statement_option_round_trips() {
             BqOption::AuthorizeViewToDatasets => {
                 r#"{"fixture-project.analytics.model":[{"dataset":"raw","project":"fixture-project"}]}"#.into()
             }
-            BqOption::CopyTableSource => "fixture-project.data_set.copy_in".into(),
+            BqOption::CopyTableSource => {
+                "fixture-project.data_set.copy_in,fixture-project.other.copy_in$20240101".into()
+            }
             BqOption::CopyTableDestination => "fixture-project.data_set.copy_out".into(),
             BqOption::DestinationTable => "fixture-project.data_set.result".into(),
             BqOption::Labels => r#"{"cost":"abc","team":"data"}"#.into(),

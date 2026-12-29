@@ -4,7 +4,7 @@ use adbc_core::error::{Error, Result};
 use adbc_core::options::OptionValue;
 
 use super::csv_schema::load_schema;
-use super::{dataset_authorization, dataset_location, table_mutation};
+use super::{dataset_authorization, dataset_location, table_copy, table_mutation};
 use crate::cancellation::Operation;
 use crate::connection::Namespace;
 use crate::error::{invalid_argument, invalid_state};
@@ -204,7 +204,12 @@ fn checked_text(option: Key, text: String, defaults: &Namespace) -> Result<Strin
     let key = option.as_str();
     match option {
         Key::AuthorizeViewToDatasets => return dataset_authorization::checked(&text, defaults),
-        Key::CopyTableSource | Key::CopyTableDestination if !text.is_empty() => {
+        Key::CopyTableSource if !text.is_empty() => {
+            let sources = table_copy::sources(&text, defaults)?;
+            let sources: Vec<_> = sources.iter().map(QualifiedTableName::as_option_value).collect();
+            return Ok(sources.join(","));
+        }
+        Key::CopyTableDestination if !text.is_empty() => {
             return Ok(QualifiedTableName::parse_option(key, &text, defaults)?.as_option_value());
         }
         Key::UpdateColumnsDescription => return table_mutation::checked::<String>(option, &text),

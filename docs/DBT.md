@@ -102,7 +102,7 @@ out the operation. The options are those of
 | --- | --- |
 | Describe columns, or set policy tags | `adbc.bigquery.table.update_columns_description` and `.update_columns_policy_tags`, as JSON objects keyed by column path |
 | Describe a table | `adbc.bigquery.table.update_description`, alone or together with a column update |
-| Copy a table or partition | `adbc.bigquery.copy_table.source`, `.destination` and `.write_disposition` |
+| Copy tables or partitions into one | `adbc.bigquery.copy_table.source`, with commas between several, `.destination` and `.write_disposition` |
 | Load a seed | [`adbc.bigquery.ingest.csv_*`](#csv-seeds) |
 | Authorize a view | [`adbc.bigquery.dataset.authorize_view_to_datasets`](#authorized-views) |
 | Find a dataset's location | [`bigquery.dataset.get_location`](#dataset-location) |

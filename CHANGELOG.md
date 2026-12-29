@@ -4,6 +4,11 @@ Release notes for bigquery-adbc. The project is experimental and releases may br
 
 ## [Unreleased]
 
+### Added
+
+- `adbc.bigquery.copy_table.source` accepts several tables separated by commas, which one job copies
+  together. dbt sends them for a `copy` model with several sources.
+
 ## [0.11.0] - 2026-12-25
 
 ### Breaking changes

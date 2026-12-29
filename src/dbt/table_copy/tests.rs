@@ -1,11 +1,12 @@
 use adbc_core::Statement as _;
+use adbc_core::error::Status;
 use serde_json::{Value as JsonValue, json};
 
 use crate::BigQueryStatement;
 use crate::options::BigQueryStatementOption as Key;
 use crate::test_support::driver::{execute_option_only, test_statement_at};
 use crate::test_support::http::{capture_requests_responding, ok};
-use crate::test_support::options::set_option;
+use crate::test_support::options::{option_string, set_option, set_option_error};
 
 fn set_tables(statement: &mut BigQueryStatement, source: &str, destination: &str) {
     set_option(statement, Key::CopyTableSource, source);
@@ -56,13 +57,44 @@ fn a_partition_copy_submits_one_job_and_reports_its_rows() {
         request.body["configuration"],
         json!({
             "copy": {
-                "sourceTable": table("tmp_model$20240101"),
+                "sourceTables": [table("tmp_model$20240101")],
                 "destinationTable": table("model$20240101"),
                 "createDisposition": "CREATE_NEVER",
                 "writeDisposition": "WRITE_TRUNCATE",
             },
             "labels": {"dbt_invocation_id": "abc"},
         })
+    );
+}
+
+/// dbt joins the sources of a `copy` model with commas. They share one job, and so are copied together
+/// or not at all.
+#[test]
+fn several_sources_are_copied_by_one_job() {
+    let (endpoint, captured) = capture_requests_responding(1, |request| {
+        Some(ok(
+            json!({"jobReference": request.body["jobReference"], "status": {"state": "DONE"}}),
+        ))
+    });
+    let mut statement = test_statement_at(&endpoint);
+    set_tables(&mut statement, "example.com:p.raw.a,raw.b$20240101", "analytics.all");
+    statement.execute_update().unwrap();
+
+    let copy = &captured.served(1)[0].body["configuration"]["copy"];
+    let table = |project: &str, table_id: &str| json!({"projectId": project, "datasetId": "raw", "tableId": table_id});
+    assert_eq!(
+        copy["sourceTables"],
+        json!([table("example.com:p", "a"), table("fixture-project", "b$20240101")])
+    );
+
+    // A gap in the list is refused when it is set, and leaves the previous sources.
+    for gap in ["raw.a,", ",raw.a", "raw.a,,raw.b", ","] {
+        let error = set_option_error(&mut statement, Key::CopyTableSource, gap);
+        assert_eq!(error.status, Status::InvalidArguments, "{gap}");
+    }
+    assert_eq!(
+        option_string(&statement, Key::CopyTableSource),
+        "example.com:p.raw.a,fixture-project.raw.b$20240101"
     );
 }
 

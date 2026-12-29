@@ -175,6 +175,11 @@ fn copies_partitions_and_tables_without_running_a_query() {
     );
     assert_eq!(query_string(&mut reader, &layout), "day,id");
 
+    // Several sources, as a `copy` model with a list of them names them, are one copy.
+    let both = format!("{source},{target}");
+    assert_eq!(copy(&both, &created, WriteDisposition::WriteTruncate).unwrap(), 7);
+    assert_eq!(count_rows(&mut reader, &created), 7);
+
     let error = copy(&source, &created, WriteDisposition::WriteEmpty).unwrap_err();
     assert_eq!(error.status, Status::AlreadyExists);
     let missing = scratch_table("copy_missing");
