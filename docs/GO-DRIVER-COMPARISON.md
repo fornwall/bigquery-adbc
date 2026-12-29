@@ -224,5 +224,6 @@ The Go driver has none of these, so this compares with dbt's fork.
 | Identity of a notebook | [A known service account](DBT.md#python-models), or else the template's. An impersonation target comes before the credentials. | The account or user that Google names for the token. With JSON credentials it is their `client_email`, even when impersonating. |
 | Location of seeds and table copies | The destination dataset's | Left to BigQuery |
 | Authorized views | A numeric project is resolved first, and a conflicting change is merged | Compares the project as written, so a grant may be duplicated |
-| `bigquery.query.job_creation_timeout`, `bigquery.query.job_id` and `bigquery.connection.get_objects.concurrency` | `NOT_IMPLEMENTED` | Supported |
+| `bigquery.query.job_creation_timeout` | Accepted and ignored. Each request that submits a job is limited to 60 seconds and repeated. | Limits the request, after which the client has to submit the job again |
+| `bigquery.query.job_id` and `bigquery.connection.get_objects.concurrency` | `NOT_IMPLEMENTED` | Supported |
 | Clearing `csv_schema` with empty bytes | Clears it | Fails with `UNKNOWN` and keeps the old schema |

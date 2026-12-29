@@ -114,8 +114,8 @@ fn go_and_dbt_aliases_resolve() {
             "adbc.bigquery.sql.query.",
             "bigquery.query.",
             "create_disposition create_session default_dataset_id default_project_id destination_table \
-             disable_query_cache dry_run job_timeout labels link_failed_job max_billing_tier max_bytes_billed \
-             parameter_mode prefetch_concurrency priority use_storage_api_disabled_client write_disposition",
+             disable_query_cache dry_run job_creation_timeout job_timeout labels link_failed_job max_billing_tier \
+             max_bytes_billed parameter_mode prefetch_concurrency priority use_storage_api_disabled_client write_disposition",
         ),
         (
             AuthenticationType::DEFINITIONS,

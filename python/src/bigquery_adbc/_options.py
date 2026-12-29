@@ -314,6 +314,10 @@ class StatementOptions(enum.StrEnum):
     #: job.
     QUERY_LINK_FAILED_JOB = "bigquery.query.link_failed_job"
 
+    #: Accepted for compatibility and ignored, in milliseconds. The driver limits each request
+    #: that submits a job itself, and repeats it without running the query twice.
+    QUERY_JOB_CREATION_TIMEOUT = "bigquery.query.job_creation_timeout"
+
     #: Not supported, because Google deprecated billing tiers. Use
     #: `bigquery.query.max_bytes_billed`.
     QUERY_MAXIMUM_BILLING_TIER = "bigquery.query.max_billing_tier"

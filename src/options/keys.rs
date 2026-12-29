@@ -262,6 +262,10 @@ string_enum! {
         /// Accepted for compatibility and ignored. The error of a failed job always links to the
         /// job.
         LinkFailedJob => "bigquery.query.link_failed_job" | "adbc.bigquery.sql.query.link_failed_job",
+        /// Accepted for compatibility and ignored, in milliseconds. The driver limits each request that
+        /// submits a job itself, and repeats it without running the query twice.
+        JobCreationTimeout: Int =>
+            "bigquery.query.job_creation_timeout" | "adbc.bigquery.sql.query.job_creation_timeout",
         /// Not supported, because Google deprecated billing tiers. Use
         /// `bigquery.query.max_bytes_billed`.
         MaximumBillingTier: Int =>

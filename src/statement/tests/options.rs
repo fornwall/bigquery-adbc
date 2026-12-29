@@ -188,6 +188,7 @@ fn option_sample(option: BqOption) -> OptionValue {
         BqOption::DefaultDatasetId => "data_set".into(),
         BqOption::DefaultProjectId => "data-project".into(),
         BqOption::DestinationTable => "data_set.result".into(),
+        BqOption::JobCreationTimeout => 60_000.into(),
         BqOption::JobTimeout => 12_345.into(),
         BqOption::Reservation => "none".into(),
         BqOption::Labels => r#"{"team":"data","cost":"abc"}"#.into(),

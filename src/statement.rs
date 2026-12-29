@@ -73,6 +73,9 @@ pub struct BigQueryStatement {
     /// Stored and read back but inert: a failed job's error carries its console link regardless.
     /// It cannot be refused, because dbt 2.0 sets it on every BigQuery statement it executes.
     link_failed_job: bool,
+    /// Inert too: `rest::retry` already limits each submission and repeats it with the same ID. dbt sets
+    /// it on every statement of a project with the flag `bigquery_enforce_job_config`.
+    job_creation_timeout_ms: i64,
 }
 
 impl std::fmt::Debug for BigQueryStatement {
@@ -115,6 +118,7 @@ impl BigQueryStatement {
             parameter_schema: RefCell::new(None),
             progress: Arc::default(),
             link_failed_job: false,
+            job_creation_timeout_ms: 0,
         }
     }
 

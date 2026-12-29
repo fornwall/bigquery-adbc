@@ -118,6 +118,7 @@ impl Optionable for BigQueryStatement {
         match BqOption::from_name(key.as_ref()) {
             Some(BqOption::MaximumBytesBilled) => Ok(self.query_options.maximum_bytes_billed),
             Some(BqOption::JobTimeout) => Ok(self.query_options.job_timeout_ms),
+            Some(BqOption::JobCreationTimeout) => Ok(self.job_creation_timeout_ms),
             Some(BqOption::MaximumBillingTier) => Err(not_found(maximum_billing_tier_unsupported(key.as_ref()))),
             Some(BqOption::PrefetchConcurrency) => Ok(results.prefetch_concurrency),
             Some(BqOption::DataprocPoolingTimeout) => Ok(self.dbt.pooling_timeout()),
@@ -194,6 +195,7 @@ impl BigQueryStatement {
                 query.labels = json_object_value(name, &value, "a JSON object of string label values")?;
             }
             BqOption::LinkFailedJob => self.link_failed_job = boolean_value(name, value)?,
+            BqOption::JobCreationTimeout => self.job_creation_timeout_ms = override_value(name, value)?,
             // Refused before its value is parsed: no value of a removed option is valid.
             BqOption::MaximumBillingTier => {
                 return Err(not_implemented(maximum_billing_tier_unsupported(name)));
@@ -252,6 +254,7 @@ impl BigQueryStatement {
             // These read back through `get_option_int` or `get_option_bytes`.
             BqOption::CsvSchema
             | BqOption::DataprocPoolingTimeout
+            | BqOption::JobCreationTimeout
             | BqOption::JobTimeout
             | BqOption::MaximumBillingTier
             | BqOption::MaximumBytesBilled

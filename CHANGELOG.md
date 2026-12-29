@@ -8,6 +8,9 @@ Release notes for bigquery-adbc. The project is experimental and releases may br
 
 - `adbc.bigquery.copy_table.source` accepts several tables separated by commas, which one job copies
   together. dbt sends them for a `copy` model with several sources.
+- `bigquery.query.job_creation_timeout` is accepted and has no effect, because the driver has its own
+  time limit and retries for submitting a job. Newer versions of dbt set it in projects with the flag
+  `bigquery_enforce_job_config`.
 - `bigquery.auth_type` accepts `access_token`, the Go driver's name for `temporary_access_token`.
 
 ## [0.11.0] - 2026-12-25

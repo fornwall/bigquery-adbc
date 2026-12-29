@@ -204,7 +204,9 @@ Values of `bigquery.auth_type` can have the prefix `adbc.bigquery.sql.auth_type.
 `temporary_access_token` can be written `access_token`. Parameter modes can be written
 `adbc.bigquery.sql.query.parameter_mode_named` and `_positional`.
 
-`bigquery.query.link_failed_job` has no effect, because errors always link to a failed job.
+`bigquery.query.link_failed_job` has no effect, because errors always link to a failed job. Neither
+does `bigquery.query.job_creation_timeout`, in milliseconds, because the driver has its own
+[time limits and retries](QUERIES.md#retries-and-timeouts) for submitting a job.
 `bigquery.dataset.get_location` and the remaining `adbc.bigquery.` options run
 [operations for dbt](DBT.md#statement-operations).
 
