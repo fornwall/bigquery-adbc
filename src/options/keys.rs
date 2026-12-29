@@ -263,7 +263,7 @@ string_enum! {
         /// job.
         LinkFailedJob => "bigquery.query.link_failed_job" | "adbc.bigquery.sql.query.link_failed_job",
         /// Accepted for compatibility and ignored, in milliseconds. The driver limits each request that
-        /// submits a job itself, and repeats it without running the query twice.
+        /// submits a job itself, and repeats it with the same ID.
         JobCreationTimeout: Int =>
             "bigquery.query.job_creation_timeout" | "adbc.bigquery.sql.query.job_creation_timeout",
         /// Not supported, because Google deprecated billing tiers. Use
