@@ -4,6 +4,7 @@ use super::*;
 use crate::error::DETAIL_RPC_CODE;
 use crate::test_support::errors::assert_failure;
 use crate::test_support::grpc::pb;
+use crate::test_support::proxy::behind_refusing_proxy;
 
 const CONTEXT: &str = "failed to append rows";
 
@@ -220,4 +221,29 @@ fn a_transport_failure_names_its_underlying_cause() {
         Status::IO,
         &["failed to open the stream: ", &refusal.to_string()],
     );
+}
+
+/// Only the text of the HTTP client's error tells that a proxy asks for a password, so this gets it from
+/// the client itself.
+#[test]
+fn a_proxy_that_asks_for_a_password_is_no_outage() {
+    let runtime = crate::runtime::new_runtime().unwrap();
+    let send = |http: reqwest::Client| {
+        let sent = runtime.block_on(http.post("https://service.invalid/secret").send());
+        sent.unwrap_err()
+    };
+    let (refusal, _) = behind_refusing_proxy(0, send);
+    assert!(is_proxy_refusal(&refusal), "{refusal:?}");
+    let (lost, _) = behind_refusing_proxy(1, send);
+    assert!(!is_proxy_refusal(&lost), "{lost:?}");
+
+    let facts = [
+        "failed to open the stream: ",
+        "proxy authorization required",
+        "user name and password",
+        "HTTPS_PROXY",
+    ];
+    let failure = rpc_error("failed to open the stream", &RpcError::Transport(refusal));
+    assert_failure(&failure, Status::Unauthenticated, &facts);
+    assert_eq!(request_error(&lost).status, Status::IO);
 }

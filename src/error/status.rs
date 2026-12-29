@@ -5,7 +5,7 @@ use adbc_core::error::{Error, Status};
 use serde_json::{Value as Json, json};
 
 use super::credentials::credentials_error;
-use super::{DETAIL_RPC_CODE, chain, error, invalid_data, named, record_code, record_json_status_details};
+use super::{DETAIL_RPC_CODE, chain, error, invalid_data, named, record_code, record_json_status_details, with_remedy};
 use crate::rest::retry::retryable_failure;
 use crate::storage_api::{Code, RpcError, Status as RpcStatus};
 
@@ -85,11 +85,26 @@ pub(crate) fn storage_error_status(code: &str) -> Option<Status> {
     })
 }
 
+/// What to do about [`is_proxy_refusal`].
+pub(super) const PROXY_REMEDY: &str = "the HTTP proxy asks for a user name and password, or refuses the ones it got; set \
+                                       them in HTTPS_PROXY, as in http://user:password@host:port";
+
+/// Whether a proxy answered HTTP 407 instead of opening a tunnel to an HTTPS endpoint. This request was
+/// not sent, and another attempt fails too until somebody changes the settings of the proxy.
+///
+/// Only the text of the error tells, as hyper-util keeps its type private.
+pub(crate) fn is_proxy_refusal(source: &reqwest::Error) -> bool {
+    chain(source).any(|cause| cause.to_string() == "tunnel error: proxy authorization required")
+}
+
 /// Converts a request that got no answer, naming the causes that reqwest's Display omits, such as DNS,
 /// TLS and connection errors. Credentials travel in headers, which this chain does not render.
 /// Credential-builder errors are handled separately because their causes may quote secrets.
 pub(crate) fn request_error(source: &reqwest::Error) -> Error {
-    let status = if source.is_timeout() {
+    let refused_by_proxy = is_proxy_refusal(source);
+    let status = if refused_by_proxy {
+        Status::Unauthenticated
+    } else if source.is_timeout() {
         Status::Timeout
     } else {
         Status::IO
@@ -105,7 +120,12 @@ pub(crate) fn request_error(source: &reqwest::Error) -> Error {
     if !causes.is_empty() {
         detail = format!("{detail} (caused by: {})", causes.join(": "));
     }
-    error(detail, status)
+    let failure = error(detail, status);
+    if refused_by_proxy {
+        with_remedy(failure, PROXY_REMEDY)
+    } else {
+        failure
+    }
 }
 
 /// Maps a REST status code to the status [`rpc_code_status`] gives the gRPC code it canonically

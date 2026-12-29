@@ -9,10 +9,11 @@ use crate::rest::client::{build_http, http_builder};
 use crate::test_support::credentials::{
     TEST_PRIVATE_KEY, authorized_user_json, external_account_document, impersonated_document, token_grant,
 };
-use crate::test_support::errors::assert_message_omits;
+use crate::test_support::errors::{assert_failure, assert_message_omits};
 use crate::test_support::http::{
     accept, capture_requests, capture_requests_responding, ok, read_captured_request, write_response,
 };
+use crate::test_support::proxy::behind_refusing_proxy;
 use crate::types::temporal::format_epoch_millis;
 
 /// The token of what `document` describes.
@@ -322,4 +323,26 @@ fn only_a_metadata_server_supplies_its_token() {
         failure.to_string().contains("lacks the header Metadata-Flavor"),
         "{failure}"
     );
+}
+
+/// The credential is not to blame, and asking again would not help.
+#[test]
+fn a_proxy_that_asks_for_a_password_refuses_no_credential() {
+    let mut document = authorized_user_json();
+    document["token_uri"] = "https://oauth.invalid/secret".into();
+    let grant = Grant::from_document(&document, TokenSource::JsonDocument, &[], None, None);
+    let grant = grant.unwrap().unwrap();
+    let runtime = crate::runtime::new_runtime().unwrap();
+    let (minted, asked) = behind_refusing_proxy(0, |http| {
+        let exchange = Exchange::default();
+        exchange.share_pool(&http);
+        runtime.block_on(grant.mint(&exchange))
+    });
+    let failure = minted.err().unwrap();
+    assert!(!failure.is_transient());
+    let error = credentials_error("", &failure);
+    let facts = ["the token service could not be reached: ", "HTTPS_PROXY"];
+    assert_failure(&error, Status::Unauthenticated, &facts);
+    assert_message_omits(&error, &["bigquery.auth.credentials", "secret"]);
+    assert_eq!(asked, 1);
 }

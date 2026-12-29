@@ -21,7 +21,8 @@ use super::exchange::{Answer, Exchange, FORM, REQUEST_LIMIT, direct_client, form
 use super::external_account::{ExternalAccount, impersonating};
 use crate::config::document::AmbientFile;
 use crate::error::{
-    CredentialFailure, Service, TokenSource, chain, credential_refused, no_answer, no_metadata_server, rejected,
+    CredentialFailure, Service, TokenSource, chain, credential_refused, is_proxy_refusal, no_answer,
+    no_metadata_server, proxy_refusal, rejected,
 };
 use crate::lock;
 use crate::rest::escape_url_component;
@@ -433,6 +434,8 @@ impl Grant {
             }
             if error.is_builder() {
                 self.refused(&format!("the URL of {service} is not valid"))
+            } else if is_proxy_refusal(&error) {
+                proxy_refusal(service)
             } else if service == Service::MetadataServer && !found.load(Ordering::Relaxed) && leads_nowhere(&error) {
                 no_metadata_server()
             } else {

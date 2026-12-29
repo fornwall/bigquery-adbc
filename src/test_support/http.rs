@@ -2,11 +2,15 @@
 
 use std::io::{BufRead as _, BufReader, Read as _, Write as _};
 use std::net::{TcpListener, TcpStream};
-use std::sync::{OnceLock, mpsc};
+use std::sync::{Arc, OnceLock, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use rustls::pki_types::pem::PemObject as _;
+use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use serde_json::{Value as JsonValue, json};
+
+use super::credentials::{TEST_CERTIFICATE, TEST_PRIVATE_KEY};
 
 /// A `jobReference` in the driver fixtures' `EU` location.
 pub(crate) fn job_reference(project_id: &str, job_id: &str) -> JsonValue {
@@ -394,6 +398,21 @@ fn serve(
     (endpoint, CapturedServer { server, stop })
 }
 
+/// The server's side of a TLS connection, with [`TEST_CERTIFICATE`]. A client was built before, which
+/// needs the crypto provider that this takes.
+pub(crate) fn tls_server() -> rustls::ServerConnection {
+    let certificate = CertificateDer::from_pem_slice(TEST_CERTIFICATE.as_bytes()).unwrap();
+    let key = PrivateKeyDer::from_pem_slice(TEST_PRIVATE_KEY.as_bytes()).unwrap();
+    let provider = rustls::crypto::CryptoProvider::get_default().unwrap();
+    let config = rustls::ServerConfig::builder_with_provider(provider.clone())
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(vec![certificate], key)
+        .unwrap();
+    rustls::ServerConnection::new(Arc::new(config)).unwrap()
+}
+
 /// Bounds how long each retired port holds a file descriptor.
 const RETIREMENT: Duration = Duration::from_secs(10);
 
@@ -425,7 +444,7 @@ pub(crate) fn retire(listener: TcpListener) {
 pub(crate) fn keep_alive_server() -> (String, impl FnOnce() -> Vec<(usize, Option<String>)>) {
     let (listener, endpoint) = mock_listener();
     let (stop, stopped) = mpsc::channel::<()>();
-    let requests = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let requests = Arc::new(std::sync::Mutex::new(Vec::new()));
     let recorded = requests.clone();
     let server = thread::spawn(move || {
         let mut connections = Vec::new();

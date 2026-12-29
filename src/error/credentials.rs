@@ -6,6 +6,7 @@ use adbc_core::error::{Error, Status};
 use serde_json::Value;
 
 use super::error;
+use super::status::PROXY_REMEDY;
 
 /// What a token is requested with, which decides the advice when that fails.
 #[derive(Clone, Copy, Debug)]
@@ -159,6 +160,12 @@ pub(crate) fn no_answer(service: Service) -> CredentialFailure {
         failure.message = format!("{}, or outside Google Cloud, {ADC_REMEDY}", failure.message);
     }
     failure
+}
+
+/// The report that a proxy on the way to `service` refused the request, which says nothing about the
+/// credential.
+pub(crate) fn proxy_refusal(service: Service) -> CredentialFailure {
+    refused(false, format!("{service} could not be reached: {PROXY_REMEDY}"))
 }
 
 /// The report that there is no metadata server, and so no credentials. On Google Cloud it may answer

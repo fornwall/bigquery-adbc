@@ -18,10 +18,12 @@ mod status;
 
 pub(crate) use credentials::{
     ADC_REMEDY, CredentialFailure, Service, TokenSource, credential_refused, credentials_error, no_answer,
-    no_metadata_server, rejected, token_service_outage,
+    no_metadata_server, proxy_refusal, rejected, token_service_outage,
 };
 pub(crate) use options::{option_get_refusal, option_not_set, option_set_refusal};
-pub(crate) use status::{request_error, rpc_code_status, rpc_error, service_status, storage_error_status};
+pub(crate) use status::{
+    is_proxy_refusal, request_error, rpc_code_status, rpc_error, service_status, storage_error_status,
+};
 
 use status::bigquery_reason_status;
 

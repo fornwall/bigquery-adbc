@@ -297,6 +297,10 @@ on macOS and Windows. A Storage endpoint that uses plain HTTP or a private Googl
 not take effect, because a closed database hands its connections to the next one. Idle connections
 can stay open for 90 seconds after the database is closed.
 
+A proxy gets its user name and password from the URL, as in `http://user:password@host:port`, with
+special characters percent-encoded. If it refuses them, or asks for them and there are none,
+requests fail with `UNAUTHENTICATED` and are not repeated.
+
 ## Credentials in errors and options
 
 [Options](OPTIONS.md#authentication) marked as secret cannot be read back. Error messages name the

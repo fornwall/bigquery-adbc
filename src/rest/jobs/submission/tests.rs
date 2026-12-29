@@ -8,7 +8,7 @@ use adbc_core::error::{Error, Result, Status};
 use bytes::Bytes;
 use serde_json::{Value as JsonValue, json};
 
-use super::{JOB_SEARCH_CLOCK_SKEW, JOB_SEARCH_TIMEOUT, JobRequest, QueryAnswer, SubmittedJob};
+use super::{JOB_SEARCH_CLOCK_SKEW, JOB_SEARCH_TIMEOUT, JobRequest, QueryAnswer, SubmittedJob, says_may_have_run};
 use crate::cancellation::{Cancellation, OperationCancelHandle, UNCANCELLABLE};
 use crate::error::{CredentialFailure, DETAIL_JOB_ID, JobVerdict, job_verdict};
 use crate::rest::client::RestClient;
@@ -18,6 +18,7 @@ use crate::test_support::cancellation::{job_client, operation_at};
 use crate::test_support::credentials::minted_by;
 use crate::test_support::errors::assert_detail;
 use crate::test_support::http::{CapturedRequest, CapturedServer, capture_requests_responding, error_body};
+use crate::test_support::proxy::behind_refusing_proxy;
 
 const MAX_ATTEMPTS: usize = crate::rest::retry::MAX_ATTEMPTS as usize;
 
@@ -1019,4 +1020,18 @@ fn a_cancelled_query_is_not_sent_again() {
         assert_eq!(answer.unwrap_err().status, Status::Cancelled);
         script.played();
     }
+}
+
+/// The first attempt got through to BigQuery, and may have run the statement.
+#[test]
+fn a_proxy_that_refuses_a_replay_leaves_the_outcome_open() {
+    let runtime = crate::runtime::new_runtime().unwrap();
+    let (answer, asked) = behind_refusing_proxy(1, |http| {
+        let client = RestClient::for_test("https://bigquery.invalid").over(http);
+        runtime.block_on(client.query(&UNCANCELLABLE, "p", Bytes::from_static(b"{}")))
+    });
+    let failure = answer.unwrap_err();
+    assert_eq!(failure.status, Status::Unauthenticated, "{failure}");
+    assert!(says_may_have_run(&failure), "{failure}");
+    assert_eq!(asked, 2);
 }

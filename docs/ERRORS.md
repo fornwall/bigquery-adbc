@@ -24,7 +24,7 @@ the value. Text that BigQuery wrote is passed on as it is, and can quote your SQ
 | `INVALID_ARGUMENT` | `ProgrammingError` | Invalid SQL, a bad option value, or a limit such as `max_bytes_billed` |
 | `NOT_FOUND` | `ProgrammingError` | A missing table or dataset, or reading an option that is not set |
 | `ALREADY_EXISTS` | `ProgrammingError` | Creating a table that exists, or an append whose schema does not match |
-| `UNAUTHENTICATED` | `ProgrammingError` | Missing, invalid or expired credentials |
+| `UNAUTHENTICATED` | `ProgrammingError` | Missing, invalid or expired credentials, also those for a [proxy](AUTHENTICATION.md#proxies) |
 | `UNAUTHORIZED` | `ProgrammingError` | The identity lacks a permission, or billing is not enabled |
 | `INVALID_STATE` | `ProgrammingError` | A call that does not fit the current state, or an API that is not enabled in the project |
 | `NOT_IMPLEMENTED` | `NotSupportedError` | An unknown option, or something the driver does not support |

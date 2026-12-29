@@ -3,9 +3,12 @@
 use std::io::{ErrorKind, Read as _, Write as _};
 use std::net::TcpListener;
 use std::process::Command;
+use std::sync::mpsc;
 use std::thread::JoinHandle;
 
-use super::http::{accept, mock_listener};
+use serde_json::json;
+
+use super::http::{accept, mock_listener, read_captured_request, retire, tls_server, write_response};
 
 /// The endpoint for the child process to send its request to.
 const ENDPOINT: &str = "BIGQUERY_ADBC_PROXY_TEST_ENDPOINT";
@@ -92,4 +95,39 @@ fn run_child(test: &str, endpoint: &str, proxy: &str, no_proxy: Option<&str>) {
         command.env("NO_PROXY", no_proxy);
     }
     assert!(command.status().unwrap().success());
+}
+
+/// Runs `requests` with a client whose proxy asks for a password, and returns also how often the proxy
+/// was asked for a tunnel. Before that, the proxy opens `tunnels` tunnels to a service that takes one
+/// request through each and never answers it.
+pub(crate) fn behind_refusing_proxy<T>(tunnels: usize, requests: impl FnOnce(reqwest::Client) -> T) -> (T, usize) {
+    crate::runtime::install_crypto_provider();
+    let (listener, url) = mock_listener();
+    let (stop, stopped) = mpsc::channel();
+    let proxy = std::thread::spawn(move || {
+        let listener = std::mem::DropGuard::new(listener, retire);
+        let mut asked = 0;
+        while let Some(mut stream) = accept(&listener, Some(&stopped)) {
+            let Some(request) = read_captured_request(&mut stream) else {
+                continue;
+            };
+            assert!(request.line.starts_with("CONNECT "), "{}", request.line);
+            asked += 1;
+            if asked > tunnels {
+                write_response(&mut stream, 407, &json!({}));
+            } else {
+                stream.write_all(b"HTTP/1.1 200 OK\r\n\r\n").unwrap();
+                let read = rustls::Stream::new(&mut tls_server(), &mut stream).read(&mut [0; 4_096]);
+                assert!(read.unwrap() > 0);
+            }
+        }
+        asked
+    });
+    let http = crate::rest::client::http_builder()
+        .no_proxy()
+        .proxy(reqwest::Proxy::all(url).unwrap())
+        .tls_danger_accept_invalid_certs(true);
+    let outcome = requests(crate::rest::client::build_http(http).unwrap());
+    drop(stop);
+    (outcome, proxy.join().unwrap())
 }

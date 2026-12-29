@@ -9,12 +9,13 @@ use serde_json::json;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
 
-use super::{CONNECT_TIMEOUT, IdlePools, MEDIA_RESPONSE_LIMIT, RestClient, Transport, build_http, http_builder};
+use super::{CONNECT_TIMEOUT, IdlePools, MEDIA_RESPONSE_LIMIT, RestClient, build_http, http_builder};
 use crate::cancellation::UNCANCELLABLE;
 use crate::rest::request::{Body, Request};
 use crate::test_support::UNREACHABLE_ENDPOINT;
 use crate::test_support::errors::assert_failure;
 use crate::test_support::http::{capture_requests, ok};
+use crate::test_support::proxy::behind_refusing_proxy;
 
 /// The production client on a pool of its own, without the proxies that would see loopback mocks.
 fn http1_client() -> RestClient {
@@ -50,13 +51,7 @@ fn block_on_one_thread(future: impl Future<Output = ()>) {
 }
 
 fn client_on(builder: reqwest::ClientBuilder) -> RestClient {
-    RestClient {
-        transport: Arc::new(Transport {
-            http: build_http(builder.no_proxy()).unwrap(),
-            idle: None,
-        }),
-        ..RestClient::for_test(UNREACHABLE_ENDPOINT)
-    }
+    RestClient::for_test(UNREACHABLE_ENDPOINT).over(build_http(builder.no_proxy()).unwrap())
 }
 
 /// `client`, with BigQuery at `endpoint`.
@@ -573,4 +568,19 @@ fn idle_pools_are_bounded_and_not_inherited() {
     let clients: Vec<_> = (0..=IDLE_POOLS).map(|_| pooled("agent", &pools)).collect();
     drop(clients);
     assert_eq!(pools.pools.lock().unwrap().len(), IDLE_POOLS);
+}
+
+/// Asking again would not help. The request never left, so it did nothing.
+#[test]
+fn a_proxy_that_asks_for_a_password_is_asked_once() {
+    let runtime = crate::runtime::new_runtime().unwrap();
+    let (failure, asked) = behind_refusing_proxy(0, |http| {
+        let client = RestClient::for_test(UNREACHABLE_ENDPOINT).over(http);
+        let request = Request::get("https://bigquery.invalid/jobs");
+        runtime.block_on(client.call(&UNCANCELLABLE, &request, client.timing.service))
+    });
+    let failure = failure.unwrap_err();
+    assert_failure(&failure.error, Status::Unauthenticated, &["HTTPS_PROXY"]);
+    assert!(!failure.unsettled);
+    assert_eq!(asked, 1);
 }

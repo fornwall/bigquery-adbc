@@ -21,7 +21,7 @@ use tokio::sync::mpsc;
 use super::messages::Fields;
 use super::status::{Code, Status};
 use crate::config::{Credentials, ServiceEndpoints};
-use crate::error::{CredentialFailure, driver_defect};
+use crate::error::{CredentialFailure, driver_defect, is_proxy_refusal};
 use crate::rest::client::http_builder;
 
 /// How many unread bytes one call may have in flight, and all the calls on a connection together.
@@ -70,7 +70,8 @@ impl RpcError {
     pub(crate) fn is_transient(&self) -> bool {
         match self {
             Self::Credentials(source) => source.is_transient(),
-            Self::Transport(_) | Self::Truncated | Self::Timeout(_) => true,
+            Self::Transport(source) => !is_proxy_refusal(source),
+            Self::Truncated | Self::Timeout(_) => true,
             Self::Malformed => false,
             Self::Status(status) => matches!(
                 status.code(),

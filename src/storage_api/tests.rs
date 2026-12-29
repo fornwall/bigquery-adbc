@@ -1,5 +1,4 @@
 use std::cell::Cell;
-use std::sync::Arc;
 
 use http::{HeaderMap, StatusCode};
 
@@ -10,10 +9,9 @@ use crate::config::{ClientConfiguration, Credentials};
 use crate::lock;
 use crate::options::AuthenticationType;
 use crate::runtime::new_runtime;
-use crate::test_support::credentials::{TEST_CERTIFICATE, TEST_PRIVATE_KEY};
 use crate::test_support::grpc::{BodyStep, Gate, MockPlan, ScriptedBody, StorageMock, answer_calls, frame, pb};
-use crate::test_support::http::{loopback_listener, mock_listener};
-use crate::test_support::proxy::assert_bypasses_proxies;
+use crate::test_support::http::{loopback_listener, mock_listener, tls_server};
+use crate::test_support::proxy::{assert_bypasses_proxies, behind_refusing_proxy};
 use crate::test_support::{block_on_paused_clock, paused_runtime};
 
 const TABLE: &str = "projects/p/datasets/d/tables/t";
@@ -187,26 +185,13 @@ fn a_redirect_does_not_receive_the_token() {
 
 #[test]
 fn an_untrusted_certificate_is_refused() {
-    use rustls::pki_types::pem::PemObject as _;
-    use rustls::pki_types::{CertificateDer, PrivateKeyDer};
-
     let runtime = new_runtime().unwrap();
-    let certificate = CertificateDer::from_pem_slice(TEST_CERTIFICATE.as_bytes()).unwrap();
-    let key = PrivateKeyDer::from_pem_slice(TEST_PRIVATE_KEY.as_bytes()).unwrap();
-    let provider = rustls::crypto::CryptoProvider::get_default().unwrap();
-    let config = rustls::ServerConfig::builder_with_provider(provider.clone())
-        .with_safe_default_protocol_versions()
-        .unwrap()
-        .with_no_client_auth()
-        .with_single_cert(vec![certificate], key)
-        .unwrap();
     let listener = loopback_listener();
     let endpoint = format!("https://{}", listener.local_addr().unwrap());
     let server = std::thread::spawn(move || {
         let (mut socket, _) = listener.accept().unwrap();
-        let mut connection = rustls::ServerConnection::new(Arc::new(config)).unwrap();
         // Returns once the handshake has ended.
-        connection.complete_io(&mut socket)
+        tls_server().complete_io(&mut socket)
     });
     let outcome = runtime.block_on(client(&endpoint).create_pending_stream(TABLE));
     let failure = format!("{:?}", outcome.unwrap_err());
@@ -579,4 +564,19 @@ fn plain_and_private_endpoints_bypass_proxies() {
         let mut private = private_client(format!("https://bigquerystorage.googleapis.com:{port}"));
         runtime.block_on(private.create_pending_stream(TABLE)).unwrap_err();
     });
+}
+
+/// Asking again would not help, unlike after any other failure of a connection.
+#[test]
+fn a_proxy_that_asks_for_a_password_is_asked_once() {
+    let runtime = new_runtime().unwrap();
+    let (outcome, asked) = behind_refusing_proxy(0, |http| {
+        let call = async || {
+            let sent = http.post("https://storage.invalid").send().await;
+            sent.map(drop).map_err(RpcError::Transport)
+        };
+        runtime.block_on(retrying(call, Retries::again))
+    });
+    assert!(matches!(outcome, Err(RpcError::Transport(_))), "{outcome:?}");
+    assert_eq!(asked, 1);
 }

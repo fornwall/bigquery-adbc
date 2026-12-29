@@ -162,6 +162,13 @@ impl RestClient {
         })
     }
 
+    /// The same client, sending its requests over `http`.
+    #[cfg(test)]
+    pub(crate) fn over(mut self, http: reqwest::Client) -> Self {
+        self.transport = Arc::new(Transport { http, idle: None });
+        self
+    }
+
     pub(crate) fn with_unauthenticated_remedy(mut self, remedy: Option<String>) -> Self {
         self.unauthenticated_remedy = remedy.map(Arc::from);
         self
