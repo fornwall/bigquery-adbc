@@ -439,17 +439,25 @@ fn an_unfit_schema_or_target_is_refused_before_any_row() {
 }
 
 /// BigQuery can finish a statement that it was asked to cancel, or whose answer was lost, so the old
-/// rows may be gone. A statement it refused left them.
+/// rows may be gone, also if it then refuses a replay. A statement it only refused left them.
 #[test]
 fn a_failed_replace_warns_about_the_old_rows() {
     for (existing, verb, done) in [
         (matching_table(), "empty", "emptied"),
         (differing_table(), "replace", "replaced"),
     ] {
-        for status in [Status::Cancelled, Status::IO, Status::Unauthorized] {
+        let denied = (403, error_body("accessDenied", "Access Denied"));
+        for (answers, status) in [
+            (vec![None], Status::Cancelled),
+            (vec![None], Status::IO),
+            (vec![None, Some((401, json!({})))], Status::Unauthenticated),
+            (vec![Some(denied)], Status::Unauthorized),
+        ] {
+            let requests = 1 + answers.len();
+            let mut answers = answers.into_iter();
             let statement: Arc<OnceLock<Arc<Cancellation>>> = Arc::default();
             let (cancelled, existing) = (statement.clone(), existing.clone());
-            let (endpoint, server) = capture_requests_responding(2, move |request| {
+            let (endpoint, server) = capture_requests_responding(requests, move |request| {
                 if request.line.starts_with("GET") {
                     return Some(existing.clone());
                 }
@@ -457,7 +465,7 @@ fn a_failed_replace_warns_about_the_old_rows() {
                     let cancellation = cancelled.get().unwrap().clone();
                     OperationCancelHandle(cancellation).try_cancel().unwrap();
                 }
-                (status == Status::Unauthorized).then(|| (403, error_body("accessDenied", "Access Denied")))
+                answers.next().flatten()
             });
             let runtime = new_runtime().unwrap();
             let clients = ClientState::for_test_at(&endpoint);
@@ -466,7 +474,7 @@ fn a_failed_replace_warns_about_the_old_rows() {
             let failure =
                 in_context(&runtime, &clients, &operation, |context| without_rows(context, Replace)).unwrap_err();
             operation.finish();
-            server.served(2);
+            server.served(requests);
             let failed = format!("failed to {verb} BigQuery ingest target project.dataset.events");
             assert_failure(&failure, status, &[&failed]);
             let warning = format!(

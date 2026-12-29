@@ -19,7 +19,9 @@ mod reference;
 mod submission;
 
 pub(crate) use reference::{JobReference, duplicate, next_identity};
-pub(crate) use submission::{JobRequest, QueryAnswer, may_have_run, may_still_run, submission_error};
+pub(crate) use submission::{
+    JobRequest, QueryAnswer, may_have_run, may_still_run, says_may_have_run, submission_error,
+};
 
 /// The server-side wait for a query whose job reference is already registered.
 ///

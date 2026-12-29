@@ -430,10 +430,15 @@ fn explain_oversized(mut failure: Error) -> Error {
 /// `failure` ended a `jobs.query` whose statement may have run. A caller that sends it again does so
 /// under a new request ID, which would run it a second time.
 pub(crate) fn may_have_run(failure: Error) -> Error {
-    with_remedy(
-        failure,
-        "BigQuery may still have run this statement; check before running it again",
-    )
+    with_remedy(failure, MAY_HAVE_RUN)
+}
+
+const MAY_HAVE_RUN: &str = "BigQuery may still have run this statement; check before running it again";
+
+/// Whether `failure` comes from [`may_have_run`]. Its status does not tell: that can be the refusal of
+/// a replay, after the answer to an earlier attempt was lost.
+pub(crate) fn says_may_have_run(failure: &Error) -> bool {
+    failure.message.contains(MAY_HAVE_RUN)
 }
 
 /// `failure` ended the submission of job `reference`, which may still run and could not be found.
