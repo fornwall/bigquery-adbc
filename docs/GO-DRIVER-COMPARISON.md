@@ -38,7 +38,6 @@ Reasons to choose this driver:
 | Use Legacy SQL, or `max_billing_tier` | Port the query to GoogleSQL and use `max_bytes_billed`. |
 | Set `result_buffer_size`, a job creation mode, a result format or Arrow compression | Remove them. The driver decides these itself. |
 | Set credentials or a user agent on a connection | Set them on the database. |
-| Set `bigquery.auth_type` to `access_token` | Write `temporary_access_token`. The token's option is the same. |
 | Write booleans as `1`, `0`, `t` or `f` | Write `true` or `false`. |
 | Read credentials back from options | Keep them elsewhere. Neither driver returns a secret. Any other option that is not set returns `NOT_FOUND`, where the Go driver can return an empty string. |
 | Use a Storage, OAuth or other endpoint outside Google | Set `bigquery.allow_untrusted_endpoint=true`. See [where credentials may be sent](AUTHENTICATION.md#where-credentials-may-be-sent). |

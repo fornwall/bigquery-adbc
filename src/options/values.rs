@@ -25,7 +25,8 @@ string_enum! {
         ExternalAccount => "external_account" | "adbc.bigquery.sql.auth_type.external_account",
         /// The OAuth access token in `bigquery.auth.access_token`, which the driver does not
         /// refresh.
-        TemporaryAccessToken => "temporary_access_token" | "adbc.bigquery.sql.auth_type.temporary_access_token",
+        TemporaryAccessToken =>
+            "temporary_access_token" | "access_token" | "adbc.bigquery.sql.auth_type.temporary_access_token",
         /// No credentials, for an emulator.
         Anonymous => "anonymous" | "adbc.bigquery.sql.auth_type.anonymous",
     }

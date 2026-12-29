@@ -200,8 +200,9 @@ database, use only one name for each option. Three names differ in more than the
 | `adbc.bigquery.sql.storage_read_api_endpoint` | `bigquery.storage_endpoint` |
 | `adbc.bigquery.sql.auth_credentials` | `bigquery.auth.credentials` |
 
-Values of `bigquery.auth_type` can have the prefix `adbc.bigquery.sql.auth_type.`, and parameter
-modes can be written `adbc.bigquery.sql.query.parameter_mode_named` and `_positional`.
+Values of `bigquery.auth_type` can have the prefix `adbc.bigquery.sql.auth_type.`, and
+`temporary_access_token` can be written `access_token`. Parameter modes can be written
+`adbc.bigquery.sql.query.parameter_mode_named` and `_positional`.
 
 `bigquery.query.link_failed_job` has no effect, because errors always link to a failed job.
 `bigquery.dataset.get_location` and the remaining `adbc.bigquery.` options run

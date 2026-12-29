@@ -137,6 +137,16 @@ fn impersonation_requires_a_target_and_valid_duration() {
     }
 }
 
+/// The Go driver's name for an access token selects the same method.
+#[test]
+fn an_access_token_has_two_names() {
+    let database = database_with(&[("bigquery.auth_type", "access_token")]);
+    assert_eq!(
+        option_string(&database, Key::AuthenticationType),
+        "temporary_access_token"
+    );
+}
+
 /// A static access token is a secret: settable through the dbt 2.0 alias, never readable, and
 /// used exactly as configured, never replaced by the ambient identity.
 #[test]
