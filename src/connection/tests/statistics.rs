@@ -138,6 +138,32 @@ fn an_unlistable_dataset_is_left_out() {
     assert_failure(&failure.unwrap(), Status::Unauthorized, &["test-project.denied"]);
 }
 
+/// A dataset deleted after it was listed answers 404 for its tables, whether on the first page or
+/// on a later one. It drops out, with the tables already listed, and every other dataset still
+/// arrives.
+#[test]
+fn a_dataset_deleted_during_a_listing_is_left_out() {
+    for on_a_later_page in [false, true] {
+        let server = capture_requests_responding(4, move |request| {
+            let path = request.path();
+            if !path.contains("/datasets/deleted/") {
+                return Some(ok(json!({
+                    "datasets": [dataset("deleted"), dataset("kept")],
+                    "tables": [listed_table("events")]
+                })));
+            }
+            Some(if path.contains("pageToken=") == on_a_later_page {
+                (404, not_found_response())
+            } else {
+                ok(json!({"tables": [listed_table("early")], "nextPageToken": "later"}))
+            })
+        });
+        let (listed, paths) = asking(server, |c| listing(c, Some(ObjectDepth::Tables), None, Some("%"), None));
+        assert_eq!(listed, "test-project[kept[events]]");
+        assert_eq!(paths.len(), 3 + usize::from(on_a_later_page), "{paths:?}");
+    }
+}
+
 /// A dataset named outright is scanned without the initial `datasets.get`. When its
 /// `tables.list` is denied, `datasets.get` still runs so a refusal names the dataset, and a
 /// dataset the principal may get but not list drops out, as from a pattern. A 404 needs no

@@ -4,6 +4,7 @@
 use super::*;
 use crate::options::{BigQueryConnectionOption, BigQueryStatementOption, StringEnum as _};
 use crate::test_support::driver::test_connection;
+use crate::test_support::http::capture_statements;
 use crate::test_support::options::{assert_string_option, option_string, set_option, set_option_error};
 
 const CATALOG: OptionConnection = OptionConnection::CurrentCatalog;
@@ -176,6 +177,38 @@ fn a_namespace_change_reaches_existing_statements() {
     assert_eq!(described(0), "old_dataset");
     assert_eq!(described(2), "new_dataset");
     assert_eq!(default_dataset(&requests[3].body), "new_dataset");
+}
+
+/// BigQuery refuses a default dataset without an ID, so a connection without a dataset sends none:
+/// not with a query, a dry run or the statements that begin and end a transaction.
+#[test]
+fn a_connection_without_a_dataset_sends_no_default() {
+    for dataset in [None, Some("")] {
+        let done = ok(json!({"jobComplete": true, "statementType": "INSERT"}));
+        let dry_run = ok(json!({
+            "statistics": {"query": {"statementType": "INSERT"}},
+            "status": {"state": "DONE"}
+        }));
+        let begun = ok(json!({"jobComplete": true, "sessionInfo": {"sessionId": "mock-session"}}));
+        let (endpoint, requests) =
+            capture_statements(vec![done.clone(), dry_run, begun, done.clone(), done.clone(), done]);
+        let database = anonymous_database(&endpoint, Some("test-project"), dataset);
+        let mut connection = database.new_connection().unwrap();
+        let mut statement = connection.new_statement().unwrap();
+        statement.set_sql_query("INSERT dataset.table VALUES (42)").unwrap();
+        statement.execute_update().unwrap();
+        statement.execute_schema().unwrap();
+        set_option(&mut connection, OptionConnection::AutoCommit, false);
+        statement.execute_update().unwrap();
+        drop(connection);
+
+        let requests = requests.served(6);
+        assert_eq!(requests[2].sql(), "BEGIN TRANSACTION");
+        for request in requests {
+            let body = String::from_utf8(request.raw_body).unwrap();
+            assert!(!body.contains("defaultDataset"), "{body}");
+        }
+    }
 }
 
 /// The configuration is missing, not the ID malformed. The statement counterpart is

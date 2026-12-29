@@ -95,6 +95,25 @@ fn a_destination_query_returns_no_rows() {
     }
 }
 
+/// A script whose last statement returns nothing has no result schema, whichever answer says that
+/// it finished. Its result is empty and ends at once.
+#[test]
+fn a_script_without_a_result_schema_returns_no_rows() {
+    let finished = completed_job("script", json!({"statementType": "SCRIPT"}));
+    // `jobs.getQueryResults` does not report the statement type, so the job is read for it.
+    let polled = completed_job("script", json!({}));
+    let job = done_job("script", json!({"statistics": {"query": {"statementType": "SCRIPT"}}}));
+    for answers in [vec![finished], vec![running_job("script"), polled, job]] {
+        let count = answers.len();
+        let (endpoint, requests) = capture_requests(answers);
+        let mut statement = test_query_at(&endpoint, "DECLARE x INT64; SET x = 1");
+        let mut reader = statement.execute().unwrap();
+        assert!(reader.schema().fields().is_empty());
+        assert!(reader.next().is_none());
+        requests.served(count);
+    }
+}
+
 /// dbt 2.0 sends a profile's `priority: batch` on every statement, and a profile need not
 /// set `location`. The job runs where BigQuery infers, and its rows are read from there.
 #[test]
