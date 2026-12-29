@@ -27,6 +27,9 @@ print(cursor.fetchall())  # [(1, 'a'), (2, 'b')]
 
 - A query that returns rows runs the first parameter row before `execute` returns, and the rest, in
   order, as you read the result. This includes `CALL`. All executions must produce the same schema.
+- For such a query, `execute` also reads the data until it knows whether a second row follows. It
+  waits for a stream that delivers that row later. If the stream fails there, so does `execute`,
+  although the first row was executed.
 - DML, DDL and queries with a destination table run every parameter row before `execute` returns.
 - If a row fails, the error says which one and how many earlier rows were executed. Those are not
   undone, unless you run them in a [transaction](TRANSACTIONS.md) and roll back.

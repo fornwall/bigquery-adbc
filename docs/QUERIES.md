@@ -199,11 +199,19 @@ data, the read fails after at most about 5 minutes, or 8 minutes if the stream k
 ## Partitioned results
 
 Partitioned execution runs the query and returns descriptors, with which other connections,
-processes or machines can each read a part of the result.
+processes or machines can read the results. Each
+[parameter row](PARAMETERS.md#running-a-query-once-per-row) makes one partition. An ordinary query
+therefore makes one, however large its result is, and several readers cannot divide it.
+[Parallel reading](#order-and-parallelism) makes one reader faster.
 
 ```python
-partitions, schema = cursor.adbc_execute_partitions("SELECT * FROM my_dataset.events")
-for partition in partitions:
+import pyarrow as pa
+
+regions = pa.table({"region": ["EU", "US"]})
+partitions, schema = cursor.adbc_execute_partitions(
+    "SELECT * FROM my_dataset.events WHERE region = ?", regions
+)
+for partition in partitions:  # One for each region
     cursor.adbc_read_partition(partition)
     print(cursor.fetch_arrow_table().num_rows)
 ```
