@@ -7,7 +7,8 @@
 use std::fs::{self, File};
 use std::io::{self, ErrorKind, Read as _};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, mpsc};
+use std::time::Duration;
 
 use adbc_core::error::{Error, Result, Status};
 use serde_json::Value;
@@ -16,7 +17,8 @@ use super::DatabaseConfig;
 use super::credentials::quota_project;
 use super::endpoints::{IAM_CREDENTIALS, OAUTH, STS, plain_authority};
 use super::external_account::impersonation_principal;
-use super::token::exchange::Exchange;
+use super::token::exchange::{Exchange, REQUEST_LIMIT};
+use super::token::external_account::on_own_thread;
 use super::token::grant::{Grant, Kind, Supplier, text};
 use crate::diag::diag;
 use crate::error::{ADC_REMEDY, TokenSource, error, invalid_argument, unreadable_file};
@@ -28,12 +30,20 @@ use crate::options::{AuthenticationType, BigQueryDatabaseOption as O, Credential
 /// few KiB; the limit keeps a path such as `/dev/zero` from filling memory.
 const FILE_LIMIT: u64 = 1024 * 1024;
 
+/// Bounds the reading of a credential document while a connection opens. [`Exchange::read_file`] has the
+/// same limit for what is read later.
+const READ_LIMIT: Duration = if cfg!(test) {
+    Duration::from_secs(2)
+} else {
+    REQUEST_LIMIT
+};
+
 /// The credentials `bigquery.auth.credentials` describes, and the service account they act as, if
 /// the document names one.
 pub(super) fn json_credentials(settings: &DatabaseConfig) -> Result<(Supplier, Option<Arc<str>>)> {
     let configured = settings.required(O::AuthenticationCredentials)?;
     let parsed = if settings.authentication_type == AuthenticationType::JsonCredentialFile {
-        let text = read_file(Path::new(&*configured), settings.credentials_from_uri).map_err(|source| {
+        let text = read_file_in_time(Path::new(&*configured), settings.credentials_from_uri).map_err(|source| {
             let message = format!(
                 "BigQuery option bigquery.auth.credentials names a JSON credential file that could not be read (value \
                  not echoed): {source}; set it to the path of a readable file, or set bigquery.auth_type to \
@@ -109,7 +119,7 @@ pub(super) fn ambient_file_credentials(
     name: &'static str,
 ) -> Result<(Supplier, Option<Arc<str>>)> {
     let read = || {
-        let text = read_file(&path, false).map_err(|error| error.to_string())?;
+        let text = read_file_in_time(&path, false).map_err(|error| error.to_string())?;
         let document = parse(&text)?;
         let supplier = described(settings, TokenSource::AmbientFile(name), &document)?;
         Ok((text, supplier, principal(&document)))
@@ -183,6 +193,26 @@ fn gcloud_file() -> Option<PathBuf> {
 fn unusable_adc(name: &str, reason: &str) -> Error {
     let message = format!("Application Default Credentials could not be read from {name}: {reason}; {ADC_REMEDY}");
     error(message, Status::Unauthenticated)
+}
+
+/// [`read_file`] for a connection that opens, within [`READ_LIMIT`].
+///
+/// A pipe, such as that of a shell's `<(command)`, may never be written, and a network mount may not
+/// answer. The read then keeps its thread, for which nothing waits. That is not a thread of the runtime,
+/// which has a limited number of them.
+fn read_file_in_time(path: &Path, regular_only: bool) -> io::Result<String> {
+    let path = path.to_owned();
+    let (sender, answer) = mpsc::channel();
+    on_own_thread(Box::new(move || {
+        let _ = sender.send(read_file(&path, regular_only));
+    }))?;
+    answer.recv_timeout(READ_LIMIT).unwrap_or_else(|_| {
+        let reason = format!(
+            "it was not read within {} s, perhaps because nothing writes to a pipe or a network mount does not answer",
+            READ_LIMIT.as_secs()
+        );
+        Err(io::Error::new(ErrorKind::TimedOut, reason))
+    })
 }
 
 /// Reads a credential document of at most [`FILE_LIMIT`].

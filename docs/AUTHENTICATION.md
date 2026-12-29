@@ -74,6 +74,9 @@ larger than 1 MiB. The driver does not go on to the next source, which could be 
 Google refuses to issue a token, the driver reads the file again, so a new login takes effect
 without opening the database again.
 
+The variable can name a pipe, which is read once. Connecting fails if reading the file takes longer
+than 30 seconds, for example because nothing writes to the pipe.
+
 ### JSON credentials
 
 A service account key is the usual JSON credential.
@@ -93,7 +96,10 @@ with the time of the machine, whose clock may be off by at most five minutes.
 
 The document's `type` must be `service_account`, `authorized_user`, `impersonated_service_account`
 or `external_account`. Set `bigquery.auth.credentials_type` to refuse any type but the one you
-expect. A file can be at most 1 MiB.
+expect.
+
+A file can be at most 1 MiB. It can be a pipe, such as the `<(command)` of a shell. Connecting fails
+with `IO` if reading it takes longer than 30 seconds.
 
 ### User OAuth
 

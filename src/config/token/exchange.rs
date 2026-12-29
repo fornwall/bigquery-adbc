@@ -20,7 +20,7 @@ use crate::rest::retry::Schedule;
 
 /// Bounds one request, from connecting to the last byte of its answer, and the reading of a file,
 /// which can be on a network mount.
-pub(super) const REQUEST_LIMIT: Duration = Duration::from_secs(30);
+pub(in crate::config) const REQUEST_LIMIT: Duration = Duration::from_secs(30);
 /// Bounds connecting to a metadata server, which is on the same machine or next to it. Where there is
 /// none, nothing may answer at all.
 const NEARBY_LIMIT: Duration = Duration::from_secs(10);

@@ -413,7 +413,8 @@ impl Executable {
     }
 }
 
-fn on_own_thread(work: Box<dyn FnOnce() + Send>) -> io::Result<()> {
+/// Runs `work`, which can hang, on a thread that nothing waits for.
+pub(in crate::config) fn on_own_thread(work: Box<dyn FnOnce() + Send>) -> io::Result<()> {
     let thread = std::thread::Builder::new().name("bigquery-adbc".to_owned());
     thread.spawn(work).map(drop)
 }

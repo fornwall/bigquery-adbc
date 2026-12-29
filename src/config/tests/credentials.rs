@@ -184,6 +184,56 @@ fn a_configuration_hides_its_credential_in_debug() {
     );
 }
 
+/// Process substitution, `<(command)`, names a pipe that the command writes when it is ready. One that
+/// nobody writes to must not hold up the connection for ever, nor the end of the database.
+#[cfg(unix)]
+#[test]
+fn a_credential_pipe_is_read_unless_nobody_writes_to_it() {
+    let connect = |path: &str| {
+        let mut driver = crate::BigQueryDriver::try_new().unwrap();
+        let options = [
+            ("bigquery.auth_type".into(), "json_credential_file".into()),
+            ("bigquery.auth.credentials".into(), path.into()),
+        ];
+        let database = driver.new_database_with_opts(options).unwrap();
+        database.new_connection().map(drop)
+    };
+    let written = TemporaryFile::pipe("credential-pipe");
+    let path = written.0.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(50));
+        std::fs::write(path, service_account_json(EMAIL).to_string())
+    });
+    connect(written.path()).unwrap();
+
+    let silent = TemporaryFile::pipe("silent-credential-pipe");
+    let silent_ambient = TemporaryFile::pipe("silent-ambient-pipe");
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            let error = connect(silent.path()).unwrap_err();
+            let facts = [
+                "bigquery.auth.credentials",
+                "not read within",
+                "a pipe",
+                "json_credential_string",
+            ];
+            assert_failure(&error, Status::IO, &facts);
+            assert_message_omits(&error, &[silent.path()]);
+        });
+        let ambient = ambient_file_credentials(&DatabaseConfig::default(), silent_ambient.0.clone(), "the pipe");
+        let facts = [
+            "read from the pipe",
+            "not read within",
+            "GOOGLE_APPLICATION_CREDENTIALS",
+        ];
+        assert_failure(&ambient.err().unwrap(), Status::Unauthenticated, &facts);
+    });
+    // Ends the threads that still wait.
+    for pipe in [silent, silent_ambient] {
+        std::fs::write(pipe.path(), "").unwrap();
+    }
+}
+
 /// Whoever wrote a URI must not be able to hang the driver, so a file it names has to be a regular
 /// one: opening a pipe waits for a writer. An application may name a pipe or a device itself.
 #[cfg(unix)]
