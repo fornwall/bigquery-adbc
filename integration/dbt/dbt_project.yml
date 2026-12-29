@@ -11,6 +11,10 @@ macro-paths: ["macros"]
 target-path: "target"
 clean-targets: ["target", "logs", "dbt_packages"]
 
+flags:
+  # dbt then sends a time limit for creating a job with every statement, which the driver must accept.
+  bigquery_enforce_job_config: true
+
 query-comment:
   comment: "bigquery-adbc integration: {{ node.unique_id }}"
   job-label: true

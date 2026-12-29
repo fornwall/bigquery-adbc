@@ -56,6 +56,8 @@ ROW_COUNTS = {
     # The second wave copies two of three partitions.
     ("exotic_copied_partitions", "true"): 3,
     ("exotic_copied_partitions", "load_wave = 1 and order_date = date '2026-01-12'"): 1,
+    # Built once, from the first wave of two tables with three rows each.
+    ("exotic_copied_sources", "load_wave = 1"): 6,
     ("exotic_schema_sync", "current_details.amount is not null"): 5,
     ("customers_snapshot", "true"): 4,
 }
@@ -170,8 +172,10 @@ def check_incremental_jobs(
         resource = listed.to_api_repr()
         if copy := resource["configuration"].get("copy"):
             destination = copy["destinationTable"]
-            if destination["datasetId"] == dataset:
-                partition = copy["sourceTable"]["tableId"].partition("$")[2]
+            # exotic_copied_sources, from the first phase, is a copy of whole tables.
+            if destination["datasetId"] == dataset and "$" in destination["tableId"]:
+                (source,) = copy["sourceTables"]
+                partition = source["tableId"].partition("$")[2]
                 copies[destination["tableId"]] = (partition, copy["writeDisposition"], *job_options(resource))
     options = expected_job_options(copied, invocation_id, 900)
     want = {f"exotic_copied_partitions${day}": (day, "WRITE_TRUNCATE", *options) for day in ("20260110", "20260111")}

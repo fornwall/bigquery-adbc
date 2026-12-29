@@ -13,6 +13,12 @@ Release notes for bigquery-adbc. The project is experimental and releases may br
   `bigquery_enforce_job_config`.
 - `bigquery.auth_type` accepts `access_token`, the Go driver's name for `temporary_access_token`.
 
+### Changed
+
+- Patched dbt is built from dbt main at `b0c589603a`, and with the latest versions of its
+  dependencies. `copy` models work, which failed in dbt itself before, and a BigQuery profile no
+  longer needs a dataset.
+
 ## [0.11.0] - 2026-12-25
 
 ### Breaking changes

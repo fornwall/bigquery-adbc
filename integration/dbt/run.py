@@ -90,7 +90,7 @@ def run_suite(suite: Suite) -> None:
     suite.build(
         "initial",
         *("build", "--full-refresh", "--exclude", "tag:snapshot", "tag:python_model"),
-        nodes={"model": 15, "seed": 4, "test": 2, "unit_test": 1},
+        nodes={"model": 16, "seed": 4, "test": 2, "unit_test": 1},
     )
     suite.build("freshness", "source", "freshness", nodes={"source": 2})
     suite.build("replace-seeds", "seed", "--full-refresh", nodes={"seed": 4})

@@ -51,6 +51,8 @@ columns work. These points can matter:
 - **Location.** Without a location in the profile, seeds and copies need permission to read the
   destination dataset (`bigquery.datasets.get`).
 - **Timeouts and reservations** apply to table copies. dbt does not pass them on for seeds.
+- **`job_creation_timeout_seconds`** has no effect. The driver sends a submission that gets no answer
+  within 60 seconds [again](QUERIES.md#retries-and-timeouts), with the same ID.
 - **dbt itself** leaves the job IDs of seeds and copies out of its artifacts, and does not remove a
   policy tag that you delete from `persist_docs`. See [upstream issues](UPSTREAM.md#dbt).
 

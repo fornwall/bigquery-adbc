@@ -45,8 +45,8 @@ uv run --directory integration/dbt --locked python -m unittest -q -b test_run
 ## Coverage
 
 The project holds what reaches the driver: seeds, incremental models, snapshots, contracts,
-descriptions, materialized views, authorized views and partition copies. It leaves SQL that the
-driver only passes on to dbt's own tests.
+descriptions, materialized views, authorized views, and copies of partitions and of several tables.
+It leaves SQL that the driver only passes on to dbt's own tests.
 
 [run.py](run.py) lists the phases and how many nodes each must run. [checks.py](checks.py) reads the
 results back without the tested driver: column types, row counts, descriptions, grants, and the
